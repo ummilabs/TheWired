@@ -108,7 +108,7 @@ export function TrackActionPanel({
   const canManage = isOwner || isCollaborator;
   const annotationCount = useAnnotationCount(track.addressableId);
   const { saveTrack, unsaveTrack, isTrackSaved, favoriteTrack, unfavoriteTrack, isTrackFavorited } = useLibrary();
-  const { deleteTrack, deleting } = useDeleteMusic();
+  const { deleteTrack, deleting, deleteError } = useDeleteMusic();
   const { downloadTrack, removeDownload, isDownloaded, downloading } = useDownload();
 
   const saved = !isLocal && isTrackSaved(track.addressableId);
@@ -369,9 +369,9 @@ export function TrackActionPanel({
   };
 
   const handleDelete = async () => {
-    onClose();
+    if (!(await deleteTrack(track))) return;
     setConfirmDelete(false);
-    await deleteTrack(track);
+    onClose();
   };
 
   // ── Tab definitions ──
@@ -457,6 +457,7 @@ export function TrackActionPanel({
                   exporting={exporting}
                   publishing={publishing}
                   deleting={deleting}
+                  deleteError={deleteError}
                   confirmDelete={confirmDelete}
                   dmSentFlash={dmSentFlash}
                   spaceSharedFlash={spaceSharedFlash}

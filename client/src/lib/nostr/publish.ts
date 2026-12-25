@@ -76,7 +76,8 @@ function assertRepostOfPublicNote({ kind, tags, content }: UnsignedEvent): void 
   }
 }
 
-async function signWith(unsigned: UnsignedEvent, opts?: SignOptions): Promise<NostrEvent> {
+/** Sign with the logged-in account or with `opts.signer`; nothing is sent. */
+export async function signWith(unsigned: UnsignedEvent, opts?: SignOptions): Promise<NostrEvent> {
   assertSealedForEncryptedSpace(unsigned);
   assertRepostOfPublicNote(unsigned);
   if (opts?.signer) return opts.signer.signEvent(unsigned);
@@ -108,7 +109,16 @@ export async function signAndPublish(
   targetRelays?: string[],
   opts?: PublishOptions,
 ): Promise<NostrEvent> {
-  const signed = await signWith(unsigned, opts);
+  return publishSigned(await signWith(unsigned, opts), targetRelays, opts);
+}
+
+/** The second half of signAndPublish, for when something has to happen between
+ *  signing an event and sending it. */
+export async function publishSigned(
+  signed: NostrEvent,
+  targetRelays?: string[],
+  opts?: Pick<PublishOptions, "notify">,
+): Promise<NostrEvent> {
   const targets = targetsFor(signed.kind, signed.tags, targetRelays);
   const sentTo = relayManager.publish(signed, targets);
 

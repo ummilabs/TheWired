@@ -371,6 +371,12 @@ Client sends `Authorization: Nostr <base64(signed-kind-27235-event)>` -> Gateway
 ### Backend Database
 Uses Drizzle ORM with PostgreSQL under the `app` schema. Separate from the relay's `relay` schema (both in same Postgres instance). A table that holds an account's data needs a statement in `services/accountDeletionService.ts` that goes by the table's own time (`Bound`: only what is from before the request), and a row in `accountDeletionBounds.test.ts`.
 
+### Uploaded Files
+Contract: `docs/MEDIA_STORAGE.md`.
+- **An upload is written with `spoolUpload`** (`services/backend/src/lib/spoolUpload.ts`), which leaves nothing on disk when the upload breaks off or is too large, **and stored with `storeBlob`** (`services/backend/src/services/blobStore.ts`).
+- **A stored file is given up with `releaseBlob`** (same file), never by unlinking it or deleting its rows: other owners keep the file, and with the last one its cover sizes and HLS copy go too. It and `storeBlob` take turns per file, because the same bytes can be uploaded at the moment their last owner deletes them. Inside a larger transaction use its two halves: `dropClaim`, and `removeUnclaimed` after the commit.
+- **The client deletes a release on the server before it publishes the kind 5** (`useDeleteMusic`). The server finds the release's files through the relay's copy of the event, and the kind 5 removes that copy.
+
 ### Tauri IPC Commands
 Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 - **`keystore.rs`** -- key + signing: `keystore_get_public_key`, `keystore_sign_event`, `keystore_has_key`, `keystore_get_secret_key`, `keystore_delete_key`, `keystore_import_key`, `keystore_generate_key`, `keystore_clear_active`; **multi-account**: `keystore_list_accounts`, `keystore_switch_account`; **NIP-44 v2**: `keystore_nip44_encrypt/_decrypt`; **transport secrets** (bunker URIs / NWC / LLM keys): `keystore_set_secret`, `keystore_get_secret`, `keystore_delete_secret`.

@@ -1033,7 +1033,7 @@ app.analytics               -- View counts, engagement metrics, aggregations
 app.moderation              -- Active bans and mutes
 app.feeds                   -- Precomputed feed entries and metadata
 app.feed_sources            -- Per-space feed source configuration
-app.music_uploads           -- Uploaded audio/cover files (sha256, url, mime_type, file_size, duration, status)
+app.music_uploads           -- Uploaded audio files (sha256 → app.blobs and gone with it, url, mime_type, file_size, duration, status)
 app.music_revisions         -- Track revision history + release notes
 app.music_proposals         -- Draft proposed edits pending approval
 app.saved_album_versions    -- Fan's saved version per track/project + newest seen (update detection)
@@ -1043,7 +1043,9 @@ app.relay_directory         -- NIP-66/NIP-11 relay metadata (name, NIPs, RTT, us
 app.onboarding_state        -- Profile wizard completion + app tour progress
 app.nip05_checks            -- What a foreign domain said about a profile's NIP-05 address (confirmed / mismatch / unknown), and when it is asked again [migration 0064]
 app.nip05_identities        -- NIP-05 names (one per pubkey, no domain column): valid on every `NIP05_DOMAINS` host (thewired.app, soot.win), served via `.well-known/nostr.json`
-app.blossom_blobs           -- Content-addressed blob metadata (sha256, owner pubkey, visibility, mime_type, size)
+app.blobs                   -- Content-addressed blob metadata, one row per sha256 (size, MIME type, uploaded)
+app.blob_owners             -- Who uploaded a blob, and how: public / scoped / neutral [docs/MEDIA_STORAGE.md]
+app.blob_scopes             -- The spaces a scoped owner uploaded a blob into
 app.space_relays            -- Decentralized-space relay registry (space_id, relay_url, status, registered_by, last_event_at) [migration 0024]
 app.relay_tunnels           -- Cloudflare tunnel records for self-hosted relays (tunnel id, hostname, status) [migration 0025]
 app.space_channel_categories -- Channel subfolders (stable id, name, position) per space [migration 0039; docs/CHANNEL_LAYOUT.md]
@@ -1103,18 +1105,18 @@ The backend doubles as a Blossom server for content-addressed file storage:
 | `GET/HEAD /<sha256>` | BUD-01 | Blob retrieval (optionally `.<ext>` suffix) |
 | `PUT /upload` | BUD-02 | Upload blob with kind:24242 auth, returns SHA-256 descriptor |
 | `HEAD /upload` | BUD-06 | Upload preflight (size, MIME validation) |
-| `DELETE /<sha256>` | BUD-02 | Delete blob owned by signer |
-| `GET /list/<pubkey>` | BUD-02 | List blobs owned by pubkey |
+| `DELETE /<sha256>` | BUD-12 | Delete blob owned by signer |
+| `GET /list/<pubkey>` | BUD-12 | List the signer's own blobs |
 
-**Auth:** Clients sign a **kind 24242** event with `["t", "upload"|"delete"|"list"]`, `["x", <sha256>]`, `["expiration", <unix>]` tags, base64-encode, send as `Authorization: Nostr <base64>` header.
+**Auth:** Clients sign a **kind 24242** event with `["t", "upload"|"delete"|"get"|"list"]`, `["x", <sha256>]`, `["expiration", <unix>]` and `["server", <hostname>]` tags, base64-encode, send as `Authorization: Nostr <base64>` header. A `get` or `list` token only counts when a `server` tag names this server (`docs/MEDIA_STORAGE.md` §4); both routes take NIP-98 as well.
 
-**Storage:** `app.blossom_blobs` table keyed on SHA-256 with `owner_pubkey`, `visibility` (public/unlisted/protected), `mime_type`, `size`, and the filesystem `storage_path`. Music uploads route through this layer so tracks are content-addressed.
+**Storage:** the bytes are files under `BLOB_DIR`, named by their SHA-256. `app.blobs` has one row per hash (size, MIME type), `app.blob_owners` who uploaded it and how. Who may read a blob is decided per request (`services/blobReadAccess.ts`). Music uploads route through this layer so tracks are content-addressed.
 
 **Key files:**
 - `services/backend/src/routes/blossom.ts` -- Route handlers
 - `services/backend/src/db/schema/blobs.ts` -- Drizzle schema
 - `client/src/lib/api/blossom.ts` -- Upload/retrieve client
-- `client/src/lib/api/blossomAuth.ts` -- Kind 24242 event construction
+- `packages/core/src/media/blossomAuth.ts` -- Kind 24242 upload event construction
 
 ## 7.9 Voice & Video Architecture
 
@@ -1484,7 +1486,7 @@ Per-user recommendations based on listening history, genre preferences, and soci
 - **Follow graph scoring:** Boost tracks from followed artists and artists followed by follows (2-hop)
 - **Collaborative filtering:** Users with similar listening histories surface each other's favorites
 - **Redis keys:** `personalized:music:{pubkey}` (ZSET, 1hr TTL), `listening_history:{pubkey}` (ZSET)
-- **Endpoint:** `GET /music/recommended?limit=20` returns personalized track list
+- **Endpoint:** none yet. Add it together with the list it returns.
 
 ---
 
@@ -1512,9 +1514,9 @@ Per-user recommendations based on listening history, genre preferences, and soci
 ### Phase 6: Blossom Blob Storage -- COMPLETE
 
 - BUD-01/02/06/11 endpoints on the Fastify backend
-- Kind 24242 auth, content-addressed storage, visibility flags (public/unlisted/protected)
+- Kind 24242 auth, content-addressed storage
 - Music uploads now route through Blossom for content addressing
-- `app.blossom_blobs` table (migration 0018)
+- `app.blobs` and `app.blob_owners` tables (migration 0018)
 
 ### Phase 7: Discovery & Onboarding -- COMPLETE
 

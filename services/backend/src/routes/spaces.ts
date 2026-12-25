@@ -9,7 +9,7 @@ import { roleService } from "../services/roleService.js";
 import { channelService } from "../services/channelService.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
 import { loadSpaceAccess, visibleLayout } from "../services/channelAccess.js";
-import { validate, nonEmptyString, limitParam, offsetParam } from "../lib/validation.js";
+import { validate, nonEmptyString, limitParam, offsetParam, sharedImageUrl } from "../lib/validation.js";
 import { requirePubkey, requireSpaceCreator, requireSpacePermission } from "../lib/authz.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { spaceReadAccess } from "../lib/spaceReadGate.js";
@@ -24,13 +24,6 @@ const listQuerySchema = z.object({
 const idParamsSchema = z.object({
   id: nonEmptyString,
 });
-
-/** A space picture is rendered by every member's client: https only. */
-const pictureUrl = z
-  .string()
-  .max(2048)
-  .url()
-  .refine((u) => u.startsWith("https://"), { message: "picture must be an https URL" });
 
 /** New space ids: what clients generate (hex, `e2e1-<hex>`), nothing that can
  *  collide with a LiveKit room prefix. */
@@ -58,7 +51,7 @@ const createSpaceBodySchema = z.object({
   id: nonEmptyString.max(128),
   name: nonEmptyString.max(100),
   hostRelay: nonEmptyString.max(2048).url(),
-  picture: pictureUrl.optional(),
+  picture: sharedImageUrl.optional(),
   about: z.string().max(2000).optional(),
   category: z.string().max(50).optional(),
   language: z.string().max(32).optional(),
@@ -74,7 +67,7 @@ const updateSpaceBodySchema = z
   .object({
     name: nonEmptyString.max(100).optional(),
     about: z.string().max(2000).nullable().optional(),
-    picture: pictureUrl.nullable().optional(),
+    picture: sharedImageUrl.nullable().optional(),
   })
   .refine((b) => b.name !== undefined || b.about !== undefined || b.picture !== undefined, {
     message: "Nothing to update",
