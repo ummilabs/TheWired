@@ -83,7 +83,7 @@ const h = vi.hoisted(() => {
       filters: Array<Record<string, unknown>>;
       relayUrls?: string[];
       onEvent?: (event: unknown, relayUrl?: string) => void;
-      onEOSE?: (subId: string, relayUrl: string) => void;
+      onEOSE?: (subId: string, relayUrl: string, answer?: unknown[]) => void;
     };
   }
   const cfg = {
@@ -1619,7 +1619,7 @@ describe("own user data, followers and the gift-wrap subscription", () => {
     await settle();
     expect(asked()).toEqual(BOOTSTRAP_RELAYS.map((url) => [[url], batch]));
     take();
-    giftWrapSubs()[0].onEOSE?.("s", APP_RELAY);
+    giftWrapSubs()[0].onEOSE?.("s", APP_RELAY, []);
     await settle();
     expect(take()).toMatchInlineSnapshot(`
       [

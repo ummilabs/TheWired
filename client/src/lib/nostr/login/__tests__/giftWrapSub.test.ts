@@ -4,12 +4,13 @@
  * The relay layer, the pipeline, the decrypt queue and the saved state run for
  * real. The sockets are played, and so is the signer that opens the wraps.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { NostrEvent } from "@/types/nostr";
 
 declare function setImmediate(callback: () => void): unknown;
 
 const ME = "a".repeat(64);
+const FRIEND = "d".repeat(64);
 const OTHER_ACCOUNT = "c".repeat(64);
 
 const h = vi.hoisted(() => ({
@@ -17,13 +18,18 @@ const h = vi.hoisted(() => ({
   locked: new Set<string>(),
   /** The signer answers once this is done. */
   signer: Promise.resolve(),
+  /** What the signer has opened, in order. */
+  opened: [] as string[],
+  /** What is in a wrap, where that matters. */
+  inside: new Map<string, object>(),
 }));
 vi.mock("@/lib/nostr/giftWrap", () => ({
   unwrapGiftWrap: async (event: NostrEvent) => {
     await h.signer;
     if (h.locked.has(event.id)) throw new Error("Bunker timed out");
     const { id, created_at: createdAt } = event;
-    return { sender: "b".repeat(64), content: "", kind: 99, tags: [], wrapId: id, rumorId: id, createdAt };
+    h.opened.push(id);
+    return { sender: "b".repeat(64), content: "", kind: 99, tags: [], wrapId: id, rumorId: id, createdAt, ...h.inside.get(id) };
   },
 }));
 vi.mock("@/lib/nostr/loginFlow", () => ({
@@ -33,9 +39,11 @@ vi.mock("@/features/dm/dmSync", () => ({ startGiftWrapReconciliation: () => () =
 
 import { store, resetAll } from "@/store";
 import { login, setDMRelayList } from "@/store/slices/identitySlice";
+import { restoreDMState, type DMMessage } from "@/store/slices/dmSlice";
 import { clearAllUserState, getUserState, saveUserState, setActivePubkey } from "@/lib/db/userStateStore";
 import { resetEventPipelineCaches } from "@/lib/nostr/eventPipeline";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { verifyBridge } from "@/lib/nostr/verifyWorkerBridge";
 import { subscribeGiftWraps } from "../giftWrapSub";
 
 class Relay {
@@ -44,6 +52,11 @@ class Relay {
   static CLOSED = 3;
   readyState = Relay.CONNECTING;
   sent: unknown[][] = [];
+  /** What it has for us, and how much of that it sends for one REQ. */
+  stored: NostrEvent[] = [];
+  most = Infinity;
+  /** Does it answer when it is asked for what is older? */
+  goesOn = true;
   onopen: (() => void) | null = null;
   onmessage: ((e: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
@@ -53,6 +66,7 @@ class Relay {
   }
   send(data: string) {
     this.sent.push(JSON.parse(data) as unknown[]);
+    if (this.goesOn && this.asked[this.asked.length - 1]?.filter.until !== undefined) queueMicrotask(() => this.answer(...this.stored));
   }
   close() {
     this.readyState = Relay.CLOSED;
@@ -70,13 +84,15 @@ class Relay {
   }
   /** What it is asked for: the id and the filter of each REQ. */
   get asked() {
-    const reqs = this.sent.filter((f) => f[0] === "REQ") as Array<["REQ", string, { since?: number; limit?: number }]>;
+    const reqs = this.sent.filter((f) => f[0] === "REQ") as Array<["REQ", string, { since?: number; until?: number; limit?: number }]>;
     return reqs.map(([, id, filter]) => ({ id, filter }));
   }
-  /** Send these, and say that this is all. */
+  /** It has these: send the newest that it is asked for, and say that this is all. */
   answer(...wraps: NostrEvent[]) {
-    const { id } = this.asked[this.asked.length - 1];
-    for (const w of wraps) this.say("EVENT", id, w);
+    this.stored = wraps;
+    const { id, filter: { until = Infinity, limit = Infinity } } = this.asked[this.asked.length - 1];
+    const page = wraps.filter((w) => w.created_at <= until).sort((a, b) => b.created_at - a.created_at);
+    for (const w of page.slice(0, Math.min(this.most, limit))) this.say("EVENT", id, w);
     this.say("EOSE", id);
   }
 }
@@ -105,6 +121,8 @@ const wrap = (created_at = NOW - DAY): NostrEvent => ({
   sig: "0".repeat(128),
 });
 
+const idsOf = (wraps: NostrEvent[]) => wraps.map((w) => w.id).sort();
+
 /** The saved state answers on real time. */
 async function wait(ms = 1000) {
   await vi.advanceTimersByTimeAsync(ms);
@@ -119,13 +137,14 @@ async function comesBack(url: string) {
 }
 
 /** Sign in, with what this device has saved. */
-async function start(inbox: string[] = []) {
+async function start(inbox: string[] = [], messages: Parameters<typeof restoreDMState>[0] = {}) {
   relayManager.disconnectAll();
   sockets = [];
   store.dispatch(resetAll());
   resetEventPipelineCaches();
   setActivePubkey(ME);
   store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
+  store.dispatch(restoreDMState(messages));
   if (inbox.length > 0) store.dispatch(setDMRelayList({ relays: inbox, createdAt: 1 }));
   await subscribeGiftWraps(ME);
   await wait();
@@ -138,6 +157,8 @@ beforeEach(async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   h.locked.clear();
   h.signer = Promise.resolve();
+  h.opened = [];
+  h.inside.clear();
   await clearAllUserState();
   setActivePubkey(ME);
 });
@@ -264,38 +285,139 @@ describe("where reading for gift wraps goes on", () => {
     expect(await readUpTo()).toEqual({ [APP]: NOW });
   });
 
-  it("stays when more came at once than can wait for the signer", async () => {
+  it("moves when more came at once than can wait for the signer: the rest has its turn after that", async () => {
+    await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER });
     await start();
     at(APP).open();
     let open = () => {};
     h.signer = new Promise<void>((done) => (open = done));
-    at(APP).answer(...Array.from({ length: 320 }, () => wrap()));
+    const wraps = Array.from({ length: 340 }, () => wrap());
+    at(APP).answer(...wraps);
     await wait();
     open();
+    await wait(5_000);
+    expect([...h.opened].sort()).toEqual(idsOf(wraps));
+    expect(await readUpTo()).toEqual({ [APP]: NOW });
+  });
+
+  it("moves however much was dealt with before: only what is new is opened", async () => {
+    await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER });
+    const known = Array.from({ length: 320 }, () => wrap());
+    const fresh = Array.from({ length: 20 }, () => wrap());
+    await start([], { processedWrapIds: idsOf(known) });
+    at(APP).open();
+    at(APP).answer(...known, ...fresh);
+    await wait(5_000);
+    expect([...h.opened].sort()).toEqual(idsOf(fresh));
+    expect(await readUpTo()).toEqual({ [APP]: NOW });
+  });
+
+  it("does not wait for something that is no wrap we would take", async () => {
+    const altered = wrap();
+    const verify = vi.mocked(verifyBridge.verify);
+    verify.mockImplementation(async (event) => event.id !== altered.id);
+    onTestFinished(() => void verify.mockResolvedValue(true));
+    await start();
+    at(APP).open();
+    at(APP).answer(wrap(), wrap(NOW + 30 * DAY), { ...wrap(), sig: "" }, altered);
+    await wait();
+    expect(await readUpTo()).toEqual({ [APP]: NOW });
+    expect(h.opened).toHaveLength(1);
+  });
+
+  it("stays when it could not be checked whether a wrap is genuine", async () => {
+    const verify = vi.mocked(verifyBridge.verify);
+    verify.mockRejectedValue(new Error("no worker"));
+    onTestFinished(() => void verify.mockResolvedValue(true));
+    await start();
+    at(APP).open();
+    at(APP).answer(wrap());
     await wait(10 * 60_000);
     expect(await readUpTo()).toBeUndefined();
   });
 
-  it("does not wait for something that is no wrap we would take", async () => {
+  it("asks for what is older until nothing new comes, where a relay sends a part at a time", async () => {
+    await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER });
     await start();
     at(APP).open();
-    at(APP).answer(wrap(), wrap(NOW + 30 * DAY), { ...wrap(), sig: "" });
-    await wait();
+    at(APP).most = 3;
+    // Two of the same time, where a part ends.
+    const wraps = [1, 2, 3, 3, 4, 5, 6].map((days) => wrap(NOW - days * DAY));
+    at(APP).answer(...wraps);
+    await wait(5_000);
+    expect([...h.opened].sort()).toEqual(idsOf(wraps));
+    expect(at(APP).asked.map(({ filter }) => [filter.since, filter.until])).toEqual(
+      [undefined, 3, 4, 6].map((days) => [EARLIER - 3 * DAY, days && NOW - days * DAY]),
+    );
     expect(await readUpTo()).toEqual({ [APP]: NOW });
   });
 
-  it("is not saved for another account", async () => {
+  it("stays when a relay does not answer for what is older", async () => {
+    await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER });
+    await start();
+    at(APP).open();
+    at(APP).goesOn = false;
+    at(APP).answer(wrap());
+    await wait(10 * 60_000);
+    expect(h.opened).toHaveLength(1);
+    expect(await readUpTo()).toEqual({ [APP]: EARLIER });
+  });
+
+  it("stays for a relay that always sends something new, and it is not asked for ever", async () => {
+    await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER });
+    await start();
+    at(APP).open();
+    at(APP).most = 2;
+    at(APP).answer(...Array.from({ length: 200 }, (_, i) => wrap(NOW - i)));
+    await wait(10 * 60_000);
+    expect(at(APP).asked.length).toBeLessThan(150);
+    expect(await readUpTo()).toEqual({ [APP]: EARLIER });
+  });
+
+  it("moves after one batch for a relay that was never read", async () => {
+    await start();
+    at(APP).open();
+    at(APP).answer(...Array.from({ length: 250 }, () => wrap()));
+    await wait();
+    expect(h.opened).toHaveLength(200);
+    expect(at(APP).asked).toHaveLength(1);
+    expect(await readUpTo()).toEqual({ [APP]: NOW });
+  });
+
+  it("a wrap of our own is opened again while we do not know that it went out", async () => {
+    const [arrived, failed, edit] = [wrap(), wrap(), wrap()];
+    const mine = ({ id }: NostrEvent, more: Partial<DMMessage>): DMMessage => ({
+      id, wrapId: id, rumorId: id, senderPubkey: ME, content: "hi", createdAt: NOW - DAY, ...more,
+    });
+    for (const w of [arrived, failed]) h.inside.set(w.id, { sender: ME, content: "hi", kind: 14, tags: [["p", FRIEND]] });
+    await start([], {
+      messages: {
+        [FRIEND]: [mine(arrived, { status: "sent", unsent: [{ type: "edit", wrapId: edit.id, failed: true }] }), mine(failed, { status: "failed" })],
+      },
+      processedWrapIds: idsOf([arrived, failed, edit]),
+    });
+    at(APP).open();
+    at(APP).answer(arrived, failed, edit);
+    await wait();
+    expect([...h.opened].sort()).toEqual(idsOf([failed, edit]));
+    expect(store.getState().dm.messages[FRIEND].map((m) => m.status)).toEqual(["sent", "sent"]);
+  });
+
+  it.each(["while a wrap is being opened", "while the relay is asked for what is older"])("is not saved for another account that signs in %s", async (when) => {
+    await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER });
     await start();
     at(APP).open();
     let open = () => {};
-    h.signer = new Promise<void>((done) => (open = done));
+    if (when === "while a wrap is being opened") h.signer = new Promise<void>((done) => (open = done));
+    at(APP).goesOn = false;
     at(APP).answer(wrap());
     await wait();
     setActivePubkey(OTHER_ACCOUNT);
     open();
+    if (at(APP).asked.length > 1) at(APP).answer();
     await wait();
     expect(await readUpTo()).toBeUndefined();
     setActivePubkey(ME);
-    expect(await readUpTo()).toBeUndefined();
+    expect(await readUpTo()).toEqual({ [APP]: EARLIER });
   });
 });

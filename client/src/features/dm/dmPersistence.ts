@@ -27,6 +27,7 @@ interface PersistedDMState {
   messages: Record<string, DMMessage[]>;
   contacts: SavedDMContact[];
   processedWrapIds: string[];
+  keyWrapIds?: string[];
   lastReadTimestamps?: Record<string, number>;
   flags?: DMFlags;
   /** Edits / deletes still waiting for their anchor message. */
@@ -50,6 +51,7 @@ function buildPersistedState(): PersistedDMState {
     messages: trimmedMessages,
     contacts: state.contacts.map((c) => (c.isRoom ? { ...c, people: c.participants } : c)),
     processedWrapIds: state.processedWrapIds.slice(-MAX_PERSISTED_WRAP_IDS),
+    keyWrapIds: state.keyWrapIds,
     lastReadTimestamps: state.lastReadTimestamps,
     flags: state.flags,
     pendingControl: state.pendingControl,
@@ -73,6 +75,7 @@ export async function loadDMState(): Promise<void> {
       messages: persisted.messages,
       contacts: persisted.contacts,
       processedWrapIds: persisted.processedWrapIds,
+      keyWrapIds: persisted.keyWrapIds,
       lastReadTimestamps: persisted.lastReadTimestamps,
       flags: persisted.flags,
       pendingControl: persisted.pendingControl,

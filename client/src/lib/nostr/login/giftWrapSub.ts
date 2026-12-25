@@ -1,10 +1,12 @@
 import { store } from "../../../store";
+import { isWrapDone } from "../../../store/slices/dmSlice";
 import { relayManager } from "../relayManager";
+import { subscriptionManager } from "../subscriptionManager";
 import { processIncomingEvent } from "../eventPipeline";
 import { decryptQueue } from "../decryptQueue";
 import { isValidEventStructure } from "../validation";
 import { normalizeRelayUrl } from "../relayUrl";
-import { EVENT_KINDS, type NostrFilter } from "../../../types/nostr";
+import { EVENT_KINDS, type NostrEvent, type NostrFilter } from "../../../types/nostr";
 import { getActivePubkey, saveUserState, getUserState } from "../../db/userStateStore";
 import { BOOTSTRAP_RELAYS } from "../constants";
 import { startGiftWrapReconciliation } from "../../../features/dm/dmSync";
@@ -19,10 +21,55 @@ const LOOK_BACK_SEC = 3 * 24 * 60 * 60;
 /** The time each relay has been read up to. */
 const READ_UP_TO_KEY = "gift_wraps_read_up_to";
 
+/** A page that takes longer was not answered. */
+const PAGE_TIMEOUT_MS = 30_000;
+/** Where reading ends for a relay that always sends something new. */
+const MAX_PAGES = 100;
+
 /** Our DM relays (if known) plus bootstrap for transition coverage. */
 const inboxRelays = () => [
   ...new Set([...store.getState().identity.dmRelayList, ...BOOTSTRAP_RELAYS].map((url) => normalizeRelayUrl(url) ?? url)),
 ];
+
+/** Open these wraps. The decrypt queue turns away what is too much for it: that
+ *  goes there again once the queue is empty. True when none is left. */
+async function openAll(wraps: NostrEvent[], url: string, live: () => boolean): Promise<boolean> {
+  let left = wraps;
+  let before: number;
+  do {
+    before = left.length;
+    const genuine = await Promise.all(left.map((wrap) => processIncomingEvent(wrap, url)));
+    await decryptQueue.drained();
+    if (!live()) return false;
+    const { dm } = store.getState();
+    left = left.filter(({ id }, i) => genuine[i] !== false && !decryptQueue.opened.has(id) && !isWrapDone(dm, id));
+  } while (left.length > 0 && left.length < before);
+  return left.length === 0;
+}
+
+/** Open everything a relay has for `filter`. It sends only so much for one REQ,
+ *  so it is asked for what is older, until nothing new comes. */
+async function readAll(url: string, filter: NostrFilter, answer: NostrEvent[], live: () => boolean): Promise<boolean> {
+  const seen = new Set<string>();
+  let page: NostrEvent[] | undefined = answer;
+  for (let n = 0; page && n < MAX_PAGES; n++) {
+    const wraps: NostrEvent[] = page.filter((wrap) => isValidEventStructure(wrap) && !seen.has(wrap.id));
+    if (wraps.length === 0) return true;
+    if (!(await openAll(wraps, url, live))) return false;
+    if (filter.limit) return true;
+    for (const { id } of wraps) seen.add(id);
+    const until = Math.min(...wraps.map((wrap) => wrap.created_at));
+    page = undefined;
+    await subscriptionManager.subscribeOnce({
+      filters: [{ ...filter, until }],
+      relayUrls: [url],
+      timeoutMs: PAGE_TIMEOUT_MS,
+      priority: "alert",
+      onAnswer: (_url, wraps) => (page = wraps),
+    });
+  }
+  return false;
+}
 
 /** performLogin step 7g: the gift-wrap (kind:1059) subscriptions and inbox reconciliation. */
 export async function subscribeGiftWraps(pubkey: string): Promise<void> {
@@ -34,29 +81,25 @@ export async function subscribeGiftWraps(pubkey: string): Promise<void> {
   const one = saved ? undefined : await getUserState<number>("last_gift_wrap_ts");
   const readUpTo = typeof one === "number" ? Object.fromEntries(relays.map((url) => [url, one])) : { ...saved };
   const startedAt = Math.floor(Date.now() / 1000);
+  const live = () => getActivePubkey() === pubkey;
 
   for (const url of relays) {
     const filter: NostrFilter = { kinds: [EVENT_KINDS.GIFT_WRAP], "#p": [pubkey] };
     if (readUpTo[url]) filter.since = readUpTo[url] - LOOK_BACK_SEC;
-    else filter.limit = 200; // Never read: fetch a reasonable initial batch
+    else filter.limit = 200; // Never read: a reasonable initial batch is enough
 
-    /** What it sent, until it counts as read. */
-    let sent: Set<string> | null = new Set();
+    let read = false;
     relayManager.subscribe({
       filters: [filter],
       relayUrls: [url],
       priority: "alert",
-      onEvent: (event, relayUrl) => {
-        if (isValidEventStructure(event)) sent?.add(event.id);
-        void processIncomingEvent(event, relayUrl);
-      },
+      onEvent: (event, relayUrl) => void processIncomingEvent(event, relayUrl),
       // The time moves only for a relay that has sent all it had, and once we
       // have opened it. One that is slow or away is asked for the same again.
-      onEOSE: async (subId) => {
-        if (!sent || !relayManager.isReqOpen(url, subId)) return;
-        const live = () => getActivePubkey() === pubkey;
-        if (!(await decryptQueue.allOpened(sent, live)) || !live()) return;
-        sent = null;
+      onEOSE: async (subId, _url, answer) => {
+        if (read || !answer || !relayManager.isReqOpen(url, subId)) return;
+        if (!(await readAll(url, filter, answer, live)) || !live()) return;
+        read = true;
         readUpTo[url] = startedAt;
         saveUserState(READ_UP_TO_KEY, readUpTo).catch(() => {});
       },

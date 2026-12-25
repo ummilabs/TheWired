@@ -1,5 +1,5 @@
 import type { NostrEvent } from "../../../types/nostr";
-import { addDMMessage, editDMMessage, remoteDeleteDMMessage, reactDMMessage, removeDMReaction, setTyping, applyReceipt, markDMWrapProcessed } from "../../../store/slices/dmSlice";
+import { addDMMessage, editDMMessage, remoteDeleteDMMessage, reactDMMessage, removeDMReaction, setTyping, applyReceipt, markDMWrapProcessed, markDMKeyWrapProcessed } from "../../../store/slices/dmSlice";
 import { parseDMWire, sortDate, type DMPlace } from "@ishtarservices/core";
 import { DM_EXPIRATION_SECONDS } from "@ishtarservices/shared-types";
 import { queueDeliveredReceipt } from "../dmSignals";
@@ -276,12 +276,12 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
    *  web persistence opt-in): web session memory loses keys on reload, and the
    *  replayed wrap is how they come back. A failed keychain write stays unmarked. */
   function handleProjectKeyWrap(dm: UnwrappedDM, myPubkey: string): void {
+    const grant = parseProjectKeyDM(dm, myPubkey);
     const markProcessed = () => {
       if (isSecretPersistEnabled() && getState().identity.pubkey === myPubkey) {
-        dispatch(markDMWrapProcessed(dm.wrapId));
+        dispatch((grant ? markDMKeyWrapProcessed : markDMWrapProcessed)(dm.wrapId));
       }
     };
-    const grant = parseProjectKeyDM(dm, myPubkey);
     if (!grant) {
       markProcessed();
       return;

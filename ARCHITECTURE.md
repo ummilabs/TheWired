@@ -512,6 +512,7 @@ interface RootState {
     contacts: Record<pubkey, { messages: DMMessage[]; unreadCount: number }>;
     activeConversation: string | null;
     processedWrapIds: string[];  // dedup relay echoes, capped at 3000
+    keyWrapIds: string[];        // those of them with a shared-project key
   };
 
   notifications: {

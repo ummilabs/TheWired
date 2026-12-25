@@ -1,4 +1,4 @@
-import { createSlice, original, type PayloadAction } from "@reduxjs/toolkit";
+import { createSelector, createSlice, original, type PayloadAction } from "@reduxjs/toolkit";
 import { summarizeContent } from "../../lib/content/contentPreview";
 import { login } from "./identitySlice";
 import {
@@ -114,6 +114,8 @@ export const MAX_DM_REACTION_EMOJI = 16;
 const MAX_PENDING_DM_REACTION_TARGETS = 500;
 /** How far ahead of ours the clock of an honest sender may be, in seconds. */
 const CLOCK_SKEW_SEC = 60;
+/** Wraps with a shared-project key that are remembered. */
+const MAX_KEY_WRAPS = 200;
 /** Anchors with a parked edit/delete at once (oldest evicted). Exported for tests. */
 export const MAX_PENDING_DM_CONTROL_TARGETS = 500;
 /** People with a parked entry under one anchor: a room's size (oldest evicted).
@@ -203,6 +205,8 @@ interface DMState {
   processedWrapIds: string[];
   /** O(1) lookup mirror of processedWrapIds */
   processedWrapIdSet: Record<string, true>;
+  /** Those of them that brought a shared-project key. */
+  keyWrapIds: string[];
   /** Captured unread count when opening a conversation, for divider positioning */
   unreadDividers: Record<string, number>;
   /** Per-conversation timestamp of last read, synced to relays via NIP-78 */
@@ -228,6 +232,7 @@ const initialState: DMState = {
   activeConversation: null,
   processedWrapIds: [],
   processedWrapIdSet: {},
+  keyWrapIds: [],
   unreadDividers: {},
   lastReadTimestamps: {},
   mutationCounter: 0,
@@ -324,6 +329,24 @@ function markWrapProcessed(state: DMState, wrapId: string): boolean {
   }
   return true;
 }
+
+/** The wraps of what we sent and do not know to have gone out. */
+const selectUnsettledWraps = createSelector(
+  (state: DMState) => state.messages,
+  (messages) =>
+    new Set(
+      Object.values(messages).flatMap((msgs) =>
+        msgs.flatMap((m) => [...(m.status && m.status !== "sent" ? [m.wrapId] : []), ...(m.unsent ?? []).map((c) => c.wrapId)]),
+      ),
+    ),
+);
+
+/** Nothing is left to do with this wrap, whoever sends it again. Two are opened
+ *  once more: one of ours while we do not know that it went out, since a relay
+ *  that gives it back has stored it, and one with a shared-project key, since
+ *  the key may have been lost here. */
+export const isWrapDone = (state: DMState, wrapId: string): boolean =>
+  !!state.processedWrapIdSet[wrapId] && !selectUnsettledWraps(state).has(wrapId) && !state.keyWrapIds.includes(wrapId);
 
 /** Is this change to a message seen for the first time? A relay that gives one
  *  of ours back has stored it, so it was sent: like a message (addDMMessage). */
@@ -639,10 +662,15 @@ export const dmSlice = createSlice({
       state.mutationCounter += 1;
     },
 
-    /** Record a wrap that carries no message (e.g. a shared-project key DM)
-     *  so the NIP-77 inbox reconcile stops re-requesting it. */
+    /** Record a wrap that carries no message so the NIP-77 inbox reconcile
+     *  stops re-requesting it. */
     markDMWrapProcessed(state, action: PayloadAction<string>) {
       markWrapProcessed(state, action.payload);
+    },
+
+    /** The same for one that brought a shared-project key (see isWrapDone). */
+    markDMKeyWrapProcessed(state, { payload: wrapId }: PayloadAction<string>) {
+      if (markWrapProcessed(state, wrapId)) state.keyWrapIds = [...state.keyWrapIds, wrapId].slice(-MAX_KEY_WRAPS);
     },
 
     setActiveConversation(state, action: PayloadAction<string | null>) {
@@ -975,12 +1003,13 @@ export const dmSlice = createSlice({
         messages?: Record<string, DMMessage[]>;
         contacts?: SavedDMContact[];
         processedWrapIds?: string[];
+        keyWrapIds?: string[];
         lastReadTimestamps?: Record<string, number>;
         flags?: DMFlags;
         pendingControl?: Record<string, PendingDMControl[]>;
       }>,
     ) {
-      const { messages, contacts, processedWrapIds, lastReadTimestamps, flags, pendingControl } = action.payload;
+      const { messages, contacts, processedWrapIds, keyWrapIds, lastReadTimestamps, flags, pendingControl } = action.payload;
 
       if (flags) {
         const merged = mergeDMReadState(flagsToRecord(state.flags, {}), flagsToRecord(flags, {}));
@@ -1035,6 +1064,7 @@ export const dmSlice = createSlice({
           set[id] = true;
         }
         state.processedWrapIdSet = set;
+        state.keyWrapIds = keyWrapIds ?? [];
       }
 
       if (pendingControl) {
@@ -1084,6 +1114,7 @@ export const {
   dmChangeSettled,
   markDMPushMissed,
   markDMWrapProcessed,
+  markDMKeyWrapProcessed,
   setActiveConversation,
   markConversationRead,
   clearDMUnreadDivider,
