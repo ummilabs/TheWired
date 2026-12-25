@@ -26,8 +26,8 @@ import type { AIModelInfo, AIProviderConfig } from "@/types/ai";
 import type { LLMProvider } from "./types";
 import { makeOpenAICompatProvider } from "./providers/openaiCompat";
 import { makeAnthropicProvider } from "./providers/anthropic";
-import { detectLocalEngines } from "./detectLocal";
-import { MANAGED_PROVIDER_ID, pickDefaultProvider } from "./tiers";
+import { detectLocalEngines, ollamaModels } from "./detectLocal";
+import { MANAGED_PROVIDER_ID, isPassedOn, pickDefaultProvider, providerTier, runsHere } from "./tiers";
 
 const providers = new Map<string, LLMProvider>();
 const apiKeys = new Map<string, string>(); // id → key (kept here, NEVER in Redux)
@@ -172,7 +172,8 @@ export async function detectAndAddLocalEngines(): Promise<number> {
       label: engine.label,
       baseUrl: engine.baseUrl,
       keyRequired: false,
-      defaultModel: engine.models[0]?.id,
+      // A model that runs elsewhere is for the person to pick.
+      defaultModel: engine.models.find((m) => !isPassedOn(m))?.id,
     });
     added++;
   }
@@ -213,13 +214,32 @@ export async function refreshModels(id: string): Promise<AIModelInfo[]> {
   if (!provider) return [];
   const gen = generation;
   try {
-    const models = await provider.listModels();
+    const [listed, seen] = await Promise.all([provider.listModels(), askLocalEngine(id)]);
     if (gen !== generation) return [];
+    const models = listed.map((m) => ({ ...seen?.find((s) => s.id === m.id), ...m }));
     store.dispatch(setProviderModels({ providerId: id, models }));
     return models;
   } catch {
     return [];
   }
+}
+
+/** What a local engine says itself about where its models run. */
+async function askLocalEngine(id: string): Promise<AIModelInfo[] | null> {
+  const config = configs.get(id);
+  return config && providerTier(config) === 1 ? ollamaModels(config.baseUrl) : null;
+}
+
+/**
+ * Whether what this model is asked stays on this computer. A local engine is
+ * asked now: the list in the store may not be there yet, or be out of date.
+ */
+export async function runsOnThisComputer(providerId: string, model: string): Promise<boolean> {
+  const config = configs.get(providerId);
+  if (!config) return false;
+  const seen = (await askLocalEngine(providerId)) ?? [];
+  const listed = store.getState().ai.providerStatus[providerId]?.models ?? [];
+  return runsHere(config, [...seen, ...listed].find((m) => m.id === model) ?? { id: model });
 }
 
 export function getProvider(id: string): LLMProvider | undefined {

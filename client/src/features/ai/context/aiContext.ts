@@ -7,6 +7,8 @@
  * (see docs/AI_ENGINE.md §Phase 1 + the master plan §10).
  */
 import { store } from "@/store";
+import { loadSettings } from "@/features/settings/appSettingsStore";
+import { coveredText } from "@/lib/content/contentWarning";
 import { isEncryptedSpaceId, namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 import { profileCache } from "@/lib/nostr/profileCache";
 import type { NostrEvent } from "@/types/nostr";
@@ -54,6 +56,11 @@ function previewSnippet(text: string, max = 90): string {
     return "🖼 image";
   }
   return clamp(collapsed, max);
+}
+
+/** The preview is on screen: it says a content warning instead of the words. */
+function eventPreview(event: NostrEvent): string {
+  return coveredText(event, loadSettings().alwaysShowSensitive) ?? previewSnippet(event.content);
 }
 
 /** Set of pubkeys the active user has muted (so snapshots can drop them). */
@@ -124,7 +131,7 @@ export function buildNoteContext(eventId: string): AIContext | null {
   return makeContext({
     kind: "note",
     label: `Note by ${displayName(event.pubkey)}`,
-    preview: previewSnippet(event.content),
+    preview: eventPreview(event),
     parts: [renderEventLine(event)],
     refs: { eventIds: [eventId], pubkeys: [event.pubkey] },
     defaultInstruction: "Summarize this note and the key points.",
@@ -148,7 +155,7 @@ export function buildThreadContext(rootEventId: string): AIContext | null {
   return makeContext({
     kind: "thread",
     label: `Thread by ${displayName(root.pubkey)}`,
-    preview: previewSnippet(root.content),
+    preview: eventPreview(root),
     parts: [
       `Root:\n${renderEventLine(root)}`,
       replies.length ? `\nReplies (${replies.length}):` : "",
@@ -306,13 +313,18 @@ export function buildChannelContext(
   });
 }
 
-/** Arbitrary selected/quoted text. */
-export function buildSelectionContext(text: string, sourceLabel?: string): AIContext {
+/** One chat message of a space. `shown` is its text as it reads now: an edit is
+ *  an event of its own. */
+export function buildSelectionContext(event: NostrEvent, shown: string): AIContext | null {
+  if (isEncryptedSpaceContent(event)) return null;
+  const { entities, editedMessages } = store.getState().events;
+  // An edit can bring a content warning of its own.
+  const editTags = entities[editedMessages[event.id]]?.tags ?? [];
   return makeContext({
     kind: "selection",
-    label: sourceLabel ?? "Selected text",
-    preview: previewSnippet(text),
-    parts: [text],
+    label: "Space message",
+    preview: eventPreview({ ...event, content: shown, tags: [...editTags, ...event.tags] }),
+    parts: [shown],
     refs: {},
     defaultInstruction: "Explain this.",
   });

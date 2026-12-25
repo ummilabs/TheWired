@@ -152,6 +152,27 @@ fn commands_are_granted_on_the_dev_origin_and_only_the_production_origin() {
     );
 }
 
+#[test]
+fn the_http_scope_of_the_built_app_is_https_only() {
+    // A loopback entry here would give every script in the page all of this
+    // computer's ports, with any path, method and header, and every answer. A
+    // local AI engine is asked through `llm_local_request` instead
+    // (src/llm/local.rs).
+    let cap = capability(include_str!("../capabilities/localhost.json"));
+    let http = cap["permissions"]
+        .as_array()
+        .expect("permissions is a JSON array")
+        .iter()
+        .find(|permission| permission["identifier"] == "http:default")
+        .expect("the HTTP plugin's scope is declared");
+    let allowed = http["allow"].as_array().expect("the scope is a JSON array");
+    assert!(!allowed.is_empty());
+    for entry in allowed {
+        let url = entry["url"].as_str().expect("a scope entry has a url");
+        assert!(url.starts_with("https://"), "{url} is not https");
+    }
+}
+
 /// What the client's OS notification code calls: the notification plugin and
 /// its click listener (`features/notifications/osNotify.ts`), bringing the
 /// window forward on a click, and the dock / taskbar badge and attention

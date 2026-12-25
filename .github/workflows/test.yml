@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, develop]
 
+permissions:
+  contents: read
+
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
@@ -27,12 +30,15 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Run client tests
-        run: pnpm test:client
+      # The protocol package the client is built on, published to npm on its
+      # own as well.
+      - name: Run core tests
+        run: pnpm test:core
 
-      - name: Run client tests with coverage
-        if: github.event_name == 'pull_request'
-        run: pnpm test:client:coverage
+      # One run of the suite: on a pull request it also prints the coverage
+      # table.
+      - name: Run client tests
+        run: pnpm ${{ github.event_name == 'pull_request' && 'test:client:coverage' || 'test:client' }}
 
   # ── Client production build + bundle budget ────
   # The same `tsc -b && vite build` a release runs, so a Rolldown or
@@ -126,22 +132,10 @@ jobs:
   relay:
     name: Relay Tests
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        # Docker Hub's official image via AWS's public mirror: anonymous Docker
-        # Hub pulls from shared runners get rate-limited (429) and fail the job.
-        image: public.ecr.aws/docker/library/postgres:16-alpine
-        env:
-          POSTGRES_USER: thewired
-          POSTGRES_PASSWORD: thewired
-          POSTGRES_DB: thewired_relay_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+    env:
+      # Naming the database makes it required: a test that cannot reach it
+      # fails instead of being skipped (tests/common/mod.rs).
+      TEST_DATABASE_URL: postgres://thewired@localhost:5432/thewired_relay_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -153,11 +147,18 @@ jobs:
         with:
           workspaces: services/relay
 
+      - name: Start Postgres
+        run: tools/ci/start-postgres.sh thewired_relay_test
+
       - name: Run relay tests
         working-directory: services/relay
         run: cargo test
-        env:
-          TEST_DATABASE_URL: postgres://thewired:thewired@localhost:5432/thewired_relay_test
+
+      # The relay the desktop app runs in-process for self-hosted spaces: the
+      # SQLite store, and that it answers like the Postgres one.
+      - name: Run relay tests, embedded build
+        working-directory: services/relay
+        run: cargo test --features embedded
 
   # ── Tauri shell (Rust) ─────────────────────────
   # Compiles the desktop shell (and the embedded relay it links) so dependency
@@ -240,26 +241,18 @@ jobs:
           mkdir -p ../dist
           cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests:: app_update:: keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: os_auth::
 
+      # People run Ollama and LM Studio on Windows too, and a port where nothing
+      # listens, or a connection that is cut, behaves differently there.
+      - name: Tests of the requests to local AI engines
+        working-directory: client/src-tauri
+        shell: bash
+        run: |
+          cargo test --locked --features tauri/custom-protocol --lib llm::local::
+
   # ── Backend Tests (Vitest + PostgreSQL) ─────────
   backend:
     name: Backend Tests
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        # Docker Hub's official image via AWS's public mirror: anonymous Docker
-        # Hub pulls from shared runners get rate-limited (429) and fail the job.
-        image: public.ecr.aws/docker/library/postgres:16-alpine
-        env:
-          POSTGRES_USER: thewired
-          POSTGRES_PASSWORD: thewired
-          POSTGRES_DB: thewired_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -271,6 +264,9 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+
+      - name: Start Postgres
+        run: tools/ci/start-postgres.sh thewired_test
 
       - name: Create DB schemas
         run: |
@@ -300,6 +296,9 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+
+      # A documented setting has to reach the container that reads it.
+      - run: pnpm check:env
 
   # ── Supply-chain audit ─────────────────────────
   # Blocking: workflow hygiene + critical npm advisories in production deps.

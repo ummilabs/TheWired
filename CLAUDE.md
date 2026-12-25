@@ -92,7 +92,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
 │   │   └── src/               # nostr/, protocol/, db/, music/
 │   ├── landing/               # Astro marketing site
 │   └── proxy/                 # Caddy production proxy config
-├── tools/                     # Tracked command-line tools (project-notices.ts → `pnpm notices`)
+├── tools/                     # Tracked command-line tools (project-notices.ts → `pnpm notices`, check-env.ts → `pnpm check:env`)
 ├── config/livekit.yaml        # LiveKit SFU config
 ├── docs/                      # Design notes, plans, roadmaps (AI_ENGINE, DECENTRALIZED_SPACES, …)
 ├── docker-compose.yml
@@ -155,8 +155,9 @@ cd client/src-tauri && cargo build   # Build Rust binary
 
 ## Gateway Structure (`services/gateway/internal/`)
 
-- `auth/` -- NIP-98 (kind:27235) verification + middleware
-- `ratelimit/` -- Redis sliding-window per-pubkey rate limiting
+- `auth/` -- NIP-98 (kind:27235) verification + middleware; kind-24242 (Blossom) tokens go through untouched and carry no identity (the backend verifies them on upload and delete)
+- `requrl/` -- what "the URL of this request" is: the NIP-98 `u` check and the proxy both use it, so the signed path is the forwarded path. Never forward a path taken from `r.URL` directly
+- `ratelimit/` -- Redis sliding-window per-pubkey limits, plus in-process per-IP limits (IPv6 by /64) that run before signature verification
 - `proxy/` -- Reverse proxy to backend (strips `/api` prefix)
 - `cors/` -- CORS middleware
 - `logging/` -- Request logging middleware
@@ -164,9 +165,13 @@ cd client/src-tauri && cargo build   # Build Rust binary
 ## Relay Structure (`services/relay/src/`)
 
 - `nostr/` -- Event types, filter matching, schnorr verification, NIP-29 handlers
-- `protocol/` -- WebSocket message routing (REQ/EVENT/CLOSE/AUTH), subscription management, NIP-42, NIP-50
+- `protocol/` -- WebSocket message routing (REQ/EVENT/CLOSE/AUTH), subscription management, NIP-42, NIP-50, connection and publish limits
+  - Every frame to a client goes through `WsOut` (`connection.rs`), which bounds each write by a timeout: never write to the socket directly. A REQ's answer is streamed (`stored.rs`), never collected. Live events go out as `LiveEvent::shared(event)`; on the publish path use `accept_live` (`handler.rs`), which also charges the key's event budget.
 - `db/` -- **Two backends behind a `Db` enum**: PostgreSQL (`event_store.rs`, `group_store.rs`) and embedded SQLite (`sqlite.rs`, `sqlite_groups.rs`, `embedded` Cargo feature). `membership_source.rs` abstracts membership authority (relay-native vs backend). Parity-tested in `tests/db_parity.rs`.
   - `relay.events` mirrors every `["h", id]` tag into `h_tags TEXT[]` (GIN) and keeps the scalar `h_tag = h_tags[1]`; invariant `h_tag IS NULL ⇔ h_tags = '{}'`. Backend "is it public?" checks read `h_tag IS NULL`; any-of membership reads `h_tags && …`. Multi-h events: read = member of ANY listed space, publish = member of EVERY resolved space (`nostr/membership_gate.rs`, max 16). See `docs/MUSIC_VISIBILITY.md`.
+  - **Migrations** (`migrations/*.sql`, `db/migrations.rs`): `relay.schema_migrations` records each file, which then never runs again. Append a new numbered file and never edit one that shipped. A `Transaction` file runs before the relay serves; index builds go in a `Concurrent` file (`CREATE INDEX CONCURRENTLY`), which runs beside the serving relay, so no query may need its index to be correct. SQLite has its own ladder in `sqlite.rs` (`user_version`): change both.
+  - Single-letter tag filters without a column of their own (`#t`, `#a`, …) use the GIN index on `tags` through one jsonpath condition (`tag_path` in `event_store.rs`); do not add a second condition for the same tag, the planner then misjudges it.
+- `nostr/vanish.rs` -- NIP-62 (kind 62): deletes the account's events up to the request and the gift wraps addressed to it, and keeps them out (`relay.vanished`). A request has its own path past the space membership gate, so one with an `h` tag is refused: keep that. Requests stored before the relay acted on them are honoured at start. Relay events only: the backend's own tables are cleared by `DELETE /account`.
 - `music/` -- Custom music event kind handling
 
 ## Key Architecture Patterns
@@ -204,12 +209,12 @@ Optional built-ins (AI, self-hosted spaces) are gated by `featuresSlice` flags (
 Spaces run in three modes side-by-side, gated by one client predicate (`features/spaces/spaceType.ts` → `isBackendBacked`): **Platform** (backend `app.*`), **Decentralized A-lite** (Platform space on a creator-chosen `hostRelay`), **NIP-29-native** (relay-only, no backend). `space.id` IS a NIP-29 group id and chat targets an arbitrary `hostRelay`. See `docs/DECENTRALIZED_SPACES.md`.
 
 ### Encrypted Spaces (provisional, default-off feature)
-A space can be end-to-end encrypted (`features/spaces/e2ee/`, `docs/E2EE_SPACES.md`): chat travels as kind **4290** sealed events under a per-epoch space key handed out in kind **4291** key grants; the codec is `packages/core/src/crypto/spaceKeys.ts`, the contract constants `packages/shared-types/src/spaceE2ee.ts`. Load-bearing rules:
+A space can be end-to-end encrypted (`features/spaces/e2ee/`, `docs/E2EE_SPACES.md`): chat travels as kind **4290** sealed events under a per-epoch space key handed out in kind **4291** key grants; the codec is `packages/core/src/crypto/spaceKeys.ts` (imported only as `@ishtarservices/core/space-keys`; never re-export it from the package index, which puts it in the startup chunk), the contract constants `packages/shared-types/src/spaceE2ee.ts`. Load-bearing rules:
 - **Epoch keys NEVER touch Redux or IndexedDB** — only the keyring's memory + the keychain (`secretStore`). `spaceE2eeSlice` holds non-secret state only.
 - **Never publish plaintext content with an encrypted space's `h` tag.** `publish.ts` refuses to sign it; send through `sealForSpace`. The pipeline ignores plaintext kind 9 received there.
 - **The key reconcile acts on the authority's roster fetched at that moment** (`freshRoster.ts`), never the cached `memberPubkeys`, and on the key holders the relay serves (`freshHolders.ts`), never a local note.
 - **An encrypted space's id commits to its key root** (`e2e1-` + 128 bits of SHA-256 over a tag, the root and a salt; `committedSpaceId` in the codec). The guards (publish, ingest, composer, AI) decide from the id alone via `spaceIdFormat.ts` (tiny, startup-safe), feature on or off; grants in a space with any other id are ignored, and a first key is accepted only from the root the id commits to. Invite links are `/invite/<code>/<spaceId>` (`inviteLink.ts`); the join refuses a code the server resolves to another space. Keep the keyring, controller and codec off the startup path (dynamic `import()`).
-- **No encrypted-space content in AI context** (`isEncryptedSpaceContent` in `features/ai/context/aiContext.ts`).
+- **No encrypted-space content in AI context** (`isEncryptedSpaceContent` in `features/ai/context/aiContext.ts`). A context builder takes the event or the space id, never bare text, so that it can refuse; an "Ask AI" control is shown only where it would not (`useCanAskAI`).
 - **Key managers come from the epoch chain, never from the server's role list.** Accepting a grant goes through `judgeEpochGrant` (root pinned, `seq`/`prev` must link); look up `spaceE2ee.spaces` with `encryptedSpaceEntry` (own-property), since space ids are other people's strings.
 - The relay has no code for these kinds on purpose; `services/relay/tests/sealed_space_events.rs` pins that they are gated and stored like chat.
 
@@ -217,7 +222,10 @@ A space can be end-to-end encrypted (`features/spaces/e2ee/`, `docs/E2EE_SPACES.
 Toggleable AI assistant in `features/ai/`. 3-tier engine (detect local Ollama/LM Studio · managed `llama-server` · cloud keys) behind one OpenAI-compatible adapter; every backend normalizes to a `ChatChunk` stream. Load-bearing rules:
 - **API keys NEVER touch Redux** — only `llmManager` (singleton) memory + the OS keychain (`secretStore`). The `aiSlice` holds non-secret config only.
 - **The managed engine's per-launch key never leaves the native process** (not Redux, not `llmManager`, not the keychain, not argv). The webview does not connect to the engine: its requests go over IPC (`llm_request`, a fixed two-route table) and Rust makes the HTTP call. Do not add a loopback HTTP scope or a runtime capability for it. The engine binds loopback, and no engine archive or model is fetched without a pinned SHA-256.
-- **The agent never signs.** Read tools auto-run (results framed untrusted via `frameUntrustedBlock`); write tools register a `PendingWrite` and are signed ONLY on human Approve in `gate/approveWrite.ts`.
+- **An engine the person runs on this computer (Ollama, LM Studio) is asked over IPC too** (`engineFetch` → `llm_local_request`, `src-tauri/src/llm/local.rs`): the page names a port and one of three fixed routes, Rust decides the rest. The built app's HTTP scope stays https-only (`ipc_acl_tests.rs`). Before widening the command, read "Local engines over IPC" in `docs/AI_ENGINE.md`.
+- **The agent never signs.** Read tools auto-run (results framed untrusted via `frameUntrustedBlock`); write tools register a `PendingWrite` and are signed ONLY on human Approve in `gate/approveWrite.ts`. A tool call ends after 30 s or with Stop (`runTool`), so a tool hands `ctx.signal` to whatever it waits for.
+- **Direct messages go to a model on another computer only after a yes, asked at the sending**: every request of a chat passes `clearToSend` (`engine/sendCheck.ts`). Where a model runs is decided by provider and model (`runsHere`), never by the address alone.
+- **It starts with the feature and ends with the shell.** `AIRoot` loads `AIProvider`, and with it the engine, once the feature is on; `bundleHygiene.test.ts` fails when something at startup imports more. What `AIProvider` started (turns, keys in memory, the engine process) is stopped by the cleanup of its effect: logging out and switching accounts unmount the shell, so a branch for "nobody is signed in" never runs.
 - Untrusted model output: `AIMarkdown` scheme-allowlists URLs, no `rehype-raw`; images are click-to-load. See `docs/AI_ENGINE.md`.
 
 ### Error Containment (Client)
@@ -226,6 +234,12 @@ Render errors are contained by `ErrorBoundary` (`components/ui/ErrorBoundary.tsx
 - **New modal** → export it through `withModalBoundary(Inner, "label")` (`components/ui/withModalBoundary.tsx`); its fallback is a dismissible dialog.
 - **Crash log** (`lib/crash/`): a bounded, redacted ring buffer in `localStorage["wired:crashlog"]`, fed by boundaries and by global `error` / `unhandledrejection` handlers, surfaced only through "Copy diagnostics" (fallback UI + Settings → App) and `wiredDebug.crashes()`. It stays on the device. Records are built from an `Error`'s name, message and stack only and pass through `redact.ts`; never add props, state or event data to a record, and `label` must be a constant.
 - **Dev fault injection**: `wiredDebug.crash("<scope>:<label>", { id })` makes that boundary's content throw; `wiredDebug.crash()` disarms. Compiled out of production builds.
+
+### Untrusted Media and Embeds (Client)
+- **Content warnings (NIP-36)**: any view that shows an event's text or media wraps both in `<ContentWarning event={event}>` (`components/content/ContentWarning.tsx`). Covered children are not mounted, so nothing is fetched; keep work on the event's media (preloads) inside it. A one-line text preview uses `coveredText` (`lib/content/contentWarning.ts`). Every cover of one event on screen opens and closes together. The cover must not hide who posted: where the covered part is what names the author, pass that as `whileCovered`. A warning is the tag or its `L`/`l` label form (`contentWarningOf`), and a chat message is flagged when it or its edit is (`withEditTags`). Add a new view to `contentWarningSites.test.tsx`.
+- **Click to load** (Settings → App, "Load media automatically", on by default): `SmartImage`, `SmartVideo`, `InlineAudio`, `MediaGallery` and `EmbedRenderer` already wait for the click; a bare `<img>` of post media goes in `<ClickToLoad>`. Give it every URL the children may load (`url` plus `also`: other pictures, poster, fallback copies): the button names their hosts, and the click counts for those URLs only. With the setting off, `useMediaFallback` skips the author's own server list, which no button named. Pictures a post brings along (custom emoji, music, invite and link covers) show their placeholder instead; add new ones to `postCovers.test.tsx`.
+- **Frames**: `EmbedFrame` is the only `<iframe>`, for https on the hosts in `lib/content/embedPatterns.ts`. The CSP `frame-src` lists the same hosts.
+- **A URL from an event tag** goes through `httpUrl` (`@ishtarservices/core`) in the parser, before anything renders it.
 
 ### OS Notifications (Client)
 A notification is raised by dispatching `addNotification` (`notificationSlice`) and by nothing else. `osNotifyMiddleware` (`features/notifications/`) turns an entry that is really new into one OS notification, when the person has system notifications on and Do Not Disturb is off. Call sites and the toast never raise one themselves. (One native exception, outside the page on purpose: the first-close hint in "Background Mode" below.)
@@ -290,11 +304,13 @@ The startup bundle is the shell plus the landing view (space sidebar, chat / not
 - **Labelled links in articles and AI answers** follow the same rule through `lib/content/remarkRealHost.ts`: a label that reads as another site's address gets the real host printed after it. A new markdown view needs the plugin too. An embed card (`lib/content/embedPatterns.ts`) is made only for a URL whose own host is the platform's.
 - **LiveKit**: feature code imports from `lib/webrtc/livekit.ts`, never from `livekitClient.ts`. The facade answers "no room" until something connects and loads the SDK on the first `connectToRoom`. Room listeners live in `lib/webrtc/roomEvents.ts`; the sync E2EE capability check is `lib/webrtc/e2ee/support.ts` (a test keeps it equal to the SDK's).
 - **Playback** is driven by `AudioEngine` in `app/Layout.tsx`, not by the (lazy) playback bar, so a track never waits for the bar's chunk.
-- `vite.config.ts` groups the startup code into four chunks (`react`, `nostr`, `vendor`, and the app shell in the entry) with Rolldown `codeSplitting` groups tagged `$initial`; lazy chunks are left to Rolldown.
+- `vite.config.ts` groups the startup code into four chunks (`react`, `nostr`, `vendor`, and the app shell in the entry) with Rolldown `codeSplitting` groups tagged `$initial`; lazy chunks are left to Rolldown, except the icons that several of them share (`icons`).
 
 ### State Management (Client)
 - Redux is the single source of truth for all UI state
 - `eventsSlice` uses `createEntityAdapter` keyed by event ID
+- **Never select the event map in a component** (`s.events`, `s.events.entities`, `selectAll`): it changes with every incoming event. Use `useEventsByIds(ids)` (`store/eventSelectors.ts`) for an id list and `selectEventByAddress` (`eventsSlice.ts`) for a `kind:pubkey:d` address. The entity `ids` are in arrival order, not by time. `eventStoreRenders.test.tsx` counts renders and fails on a new whole-map selector
+- **Never work out an age while rendering** ("5m ago"): the view may not render again. Use `<TimeAgo at format>` (`components/ui/TimeAgo.tsx`); all labels share one timer
 - Secondary indices (`chatMessages`, `reels`, `longform`, `liveStreams`) are `Record<contextId, string[]>` pointing into the entity adapter
 - IndexedDB is the persistence layer -- write-through on event receipt, read-first on startup
 
@@ -315,6 +331,7 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 - **`relaunch.rs`** -- `app_relaunch`: restart the app (after an update). Use this, never the process plugin's `relaunch`: on macOS Tauri restarts with `open -n` while the old instance is still running, and the Dock then shows the app twice with the pinned icon looking closed. `app_relaunch` exits normally and a detached helper opens the app once the old process is gone. `useAppUpdater.relaunch.test.tsx` fails on a plugin `relaunch` import.
 - **`app_update.rs`** -- `app_update_check`, `app_update_install`: find, download and install an update. The page uses these and holds no permission on the updater plugin; tests fail on a capability that grants one and on an import of `@tauri-apps/plugin-updater`. *Why not the plugin's install:* on Windows it hides the windows, removes the tray icon and drops the single-instance lock before it starts the installer, and when the installer cannot start it leaves the app running unseen, holding port 14420, so every later launch fails on the port. This module's install only takes the tray icon out of sight before the installer starts, and shows it again when the installer did not start. *Why not the plugin's check:* on Windows the app reads its own entry of `latest.json`, `windows-x86_64-gen2`. Versions up to 0.8.2 read `windows-x86_64`, and an installer Windows refuses to start (it refuses unsigned ones on some computers) leaves them hidden for good, so `release.yml` writes that entry only when `WINDOWS_INSTALLER_CODE_SIGNED` is `"true"`; without it they are offered no update. A test compares the entry name with the workflow. *A failed install is remembered* (`update_install_failed.json` in the local data folder): for a week the check answers that this version is not to be installed unasked, the startup screen says the failure once, and Settings → App still offers the version, with a link to the installers.
 - **`llm.rs`** (+ `llm/`) -- managed AI engine (`llama-server` child process): `llm_hardware_info`, `llm_models_list`, `llm_model_download`, `llm_download_cancel`, `llm_model_delete`, `llm_engine_ensure`, `llm_server_start`, `llm_server_stop`, `llm_server_status`, `llm_request`, `llm_request_cancel`. Every new command must also be added to `app_commands.rs` and `capabilities/app-commands.json` (`ipc_acl_tests.rs` enforces it).
+- **`llm/local.rs`** -- `llm_local_request`: one of three fixed questions to an AI engine the person runs on this computer (see "AI Engine").
 
 ## Coding Conventions
 

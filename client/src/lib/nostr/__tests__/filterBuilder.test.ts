@@ -11,8 +11,10 @@ import {
   buildSpaceFeedFilter,
   buildAnnotationFilter,
   buildUserAnnotationsFilter,
+  authorRequests,
   chunkAuthorsFilter,
   splitChatFilters,
+  MAX_AUTHORS_PER_REQ,
   CHAT_REACTION_PAGE_LIMIT,
 } from "../filterBuilder";
 import { EVENT_KINDS } from "@/types/nostr";
@@ -218,5 +220,26 @@ describe("chunkAuthorsFilter", () => {
   it("respects a custom chunk size", () => {
     const filters = chunkAuthorsFilter(authors(5), { kinds: [1] }, 2);
     expect(filters.map((f) => f.authors?.length)).toEqual([2, 2, 1]);
+  });
+});
+
+describe("authorRequests — splitting a long author list over REQs", () => {
+  const authors = (n: number) => Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, "0"));
+
+  it("one REQ with one filter up to the limit", () => {
+    expect(authorRequests({ kinds: [1], authors: authors(MAX_AUTHORS_PER_REQ) })).toHaveLength(1);
+    expect(authorRequests({ kinds: [1], authors: ["a"], limit: 5 })).toEqual([[{ kinds: [1], authors: ["a"], limit: 5 }]]);
+  });
+
+  it("covers every author once, inside what our relay accepts for a filter and a frame", () => {
+    for (const [n, perFilter] of [[1_801, undefined], [5_000, undefined], [5_000, 500], [501, 500]] as const) {
+      const requests = authorRequests({ kinds: [1, 6], authors: authors(n), since: 1, limit: 50 }, perFilter);
+      expect(requests.flat().flatMap((f) => f.authors)).toEqual(authors(n));
+      for (const filters of requests) {
+        expect(filters.length).toBeLessThanOrEqual(16);
+        expect(JSON.stringify(["REQ", "x".repeat(64), ...filters]).length).toBeLessThan(128 * 1024);
+        for (const f of filters) expect(f.authors!.length).toBeLessThanOrEqual(perFilter ?? 2_000);
+      }
+    }
   });
 });

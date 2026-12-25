@@ -177,6 +177,7 @@ export function MusicSegment({ query }: { query: string }) {
             { kinds: [EVENT_KINDS.MUSIC_ALBUM], limit: ALBUM_LIMIT },
           ],
           relayUrls: [APP_RELAY],
+          priority: "view",
           timeoutMs: ONE_SHOT_TIMEOUT_MS,
         });
         if (cancelled) return;
@@ -206,6 +207,7 @@ export function MusicSegment({ query }: { query: string }) {
     const run = async (attempt: number) => {
       const { reason } = await subscriptionManager.subscribeOnce({
         filters: [{ kinds: [EVENT_KINDS.MUSIC_PLAYLIST], limit: PLAYLIST_LIMIT }],
+        priority: "view",
         timeoutMs: ONE_SHOT_TIMEOUT_MS,
       });
       if (cancelled) return;

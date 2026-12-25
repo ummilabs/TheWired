@@ -284,6 +284,34 @@ describe("the logout question stays out of the startup bundle", () => {
   });
 });
 
+describe("the assistant starts with the feature, not with the app", () => {
+  // It is off until somebody turns it on. Until then the shell needs three
+  // small things of it: AIRoot, the settings the store reads, and the context
+  // the "Ask AI" menus build. One import of anything else brings the engine,
+  // the tools and the providers back into startup, for everybody.
+  const STARTS = /^features\/ai\/(AIRoot|aiPrefs|context\/(aiContext|sendToAI|useAskAI))$/;
+
+  it("the rest of the app imports none of its engine", () => {
+    // Other screens may name what it reads of them (context/), and the check of
+    // a link's address.
+    const open = /^features\/ai\/(AIRoot|aiPrefs|context\/\w+|markdown\/safeUrl)$/;
+    const heavy = (s: string) => {
+      const part = s.replace(/^(@\/|(\.\.\/)+)(features\/)?ai\//, "features/ai/");
+      return part.startsWith("features/ai/") && !open.test(part);
+    };
+    // Settings › AI is inside the Settings route.
+    const allowed = (rel: string) => rel.startsWith("features/ai/") || rel === "features/settings/AISettingsTab.tsx";
+    expect(offenders(heavy, allowed)).toEqual([]);
+  });
+
+  it("the parts that start with the app import no other part", () => {
+    const started = FILES.map((f) => f.rel).filter((rel) => STARTS.test(rel.replace(/\.tsx?$/, "")));
+    expect(started).toHaveLength(5);
+    const other = /(^|\/)(engine|tools|gate|artifacts)\/|(^|\/)(AIProvider|conversationActions)$/;
+    expect(offenders((s) => other.test(s), (rel) => !started.includes(rel))).toEqual([]);
+  });
+});
+
 describe("the list of stored keys stays out of the startup bundle", () => {
   // The login screen is in the startup bundle and loads the list with
   // lazyView. Add Account imports it directly, and is itself loaded on demand:
@@ -347,6 +375,33 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
           rel === "lib/nostr/login/performLogin.ts",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("the encrypted-space codec stays out of the startup bundle", () => {
+  // Only the encrypted-space chunk uses it. While the core package's index
+  // re-exported it, the bundler put all of it (7.7 kB) in the entry chunk.
+  const E2EE = (rel: string) => rel.startsWith("features/spaces/e2ee/");
+  const isCodec = (s: string) => s === "@ishtarservices/core/space-keys";
+
+  it("the scanner sees who uses it", () => {
+    expect(offenders(isCodec, () => false).length).toBeGreaterThan(0);
+  });
+
+  it("it is imported only by the chunk, through its subpath", () => {
+    expect(offenders(isCodec, E2EE)).toEqual([]);
+    expect(dynamicOffenders(isCodec, () => false)).toEqual([]);
+  });
+
+  it("the core package's index does not re-export it", () => {
+    const index = import.meta.glob<string>("../../../packages/core/src/index.ts", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const texts = Object.values(index);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).not.toMatch(/crypto\/spaceKeys/);
   });
 });
 
