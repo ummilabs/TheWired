@@ -13,7 +13,8 @@ import { onboardingService } from "../services/onboardingService.js";
 import { profileCacheService, toMemberProfile, PROFILE_JOIN_CAP } from "../services/profileCacheService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { moderationService } from "../services/moderationService.js";
-import { notBanned } from "../services/spaceStanding.js";
+import { bannedAmong, notBanned } from "../services/spaceStanding.js";
+import { feedSourcesIn } from "../services/feedSources.js";
 import { leaveSpace, refreshMemberCount } from "../services/membershipService.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { requirePubkey, requireSpace, requireSpacePermission } from "../lib/authz.js";
@@ -113,11 +114,7 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
     const { channels, categories } = visibleLayout(access, allChannels, categoriesBySpace[id] ?? []);
 
     // Feed sources for read-only spaces
-    let feedPubkeys: string[] = [];
-    if (space.mode === "read") {
-      const sources = await db.select().from(spaceFeedSources).where(eq(spaceFeedSources.spaceId, id));
-      feedPubkeys = sources.map((s) => s.pubkey);
-    }
+    const feedPubkeys = space.mode === "read" ? await feedSourcesIn(id) : [];
 
     // Check if space has onboarding enabled
     const obConfig = await onboardingService.getConfig(id);
@@ -174,11 +171,7 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
     if (!params) return;
     const { id } = params;
     if (!(await gateSpaceRead(request, reply, id, "feed-sources"))) return;
-    const rows = await db
-      .select()
-      .from(spaceFeedSources)
-      .where(eq(spaceFeedSources.spaceId, id));
-    return { data: rows.map((r) => r.pubkey) };
+    return { data: await feedSourcesIn(id) };
   });
 
   /**
@@ -199,6 +192,13 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
 
     if (!(await requireSpace(id, reply))) return;
     if (!(await requireSpacePermission(id, pubkey, "MANAGE_SPACE", reply))) return;
+    // The feed would leave them out: say so now, not by an answer without them.
+    if ((await bannedAmong(id, body.pubkeys)).length > 0) {
+      return reply.status(409).send({
+        error: "Someone who is banned from this space can't be a feed source. Lift the ban first.",
+        code: "TARGET_BANNED",
+      });
+    }
 
     // Insert feed sources (ignore duplicates)
     for (const pk of new Set(body.pubkeys)) {
@@ -208,13 +208,8 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
         .onConflictDoNothing();
     }
 
-    // Return updated list
-    const rows = await db
-      .select()
-      .from(spaceFeedSources)
-      .where(eq(spaceFeedSources.spaceId, id));
     notifySpaceChanged(id, "feed");
-    return { data: rows.map((r) => r.pubkey) };
+    return { data: await feedSourcesIn(id) };
   });
 
   /** DELETE /:id/feed-sources/:pubkey — Remove a feed source (MANAGE_SPACE, as above) */

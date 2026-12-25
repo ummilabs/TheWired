@@ -3,6 +3,7 @@ import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { moderationService } from "../services/moderationService.js";
 import { permissionService } from "../services/permissionService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
+import { isFeedSource } from "../services/feedSources.js";
 import { AUDIT_PAGE_MAX, listSpaceAudit, SPACE_AUDIT_ACTIONS, type SpaceAuditAction } from "../services/auditLog.js";
 import { activeBanOf, activeMutesOf, nowSeconds } from "../services/spaceStanding.js";
 import { spacesMemberOf } from "../services/musicVisibility.js";
@@ -184,13 +185,14 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
       const expiresAt = banEnd(body, reply);
       if (expiresAt === null) return;
 
+      const inFeed = await isFeedSource(params.spaceId, body.pubkey);
       const ban = await moderationService.banMember(params.spaceId, {
         pubkey: body.pubkey,
         reason: body.reason,
         bannedBy: authPubkey,
         expiresAt,
       });
-      notifySpaceChanged(params.spaceId, ["members", "moderation"]);
+      notifySpaceChanged(params.spaceId, inFeed ? ["members", "moderation", "feed"] : ["members", "moderation"]);
       return { data: ban };
     },
   );
@@ -207,8 +209,9 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
       const standing = await activeBanOf(params.spaceId, params.pubkey);
       if (!(await requireMayUndo(params.spaceId, authPubkey, "ban", standing?.bannedBy, reply))) return;
 
+      const inFeed = await isFeedSource(params.spaceId, params.pubkey);
       await moderationService.unbanMember(params.spaceId, params.pubkey, authPubkey);
-      notifySpaceChanged(params.spaceId, "moderation");
+      notifySpaceChanged(params.spaceId, inFeed ? ["moderation", "feed"] : "moderation");
       return { data: { success: true } };
     },
   );

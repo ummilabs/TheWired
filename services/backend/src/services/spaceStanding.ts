@@ -3,7 +3,7 @@
  * neither. Reads only; moderationService.ts writes. An ended ban or mute counts
  * for nothing everywhere, whether or not its row is still there.
  */
-import { and, desc, eq, gt, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { bans, timedMutes } from "../db/schema/moderation.js";
 
@@ -33,6 +33,16 @@ export async function activeBanOf(spaceId: string, pubkey: string): Promise<BanR
     .where(and(eq(bans.spaceId, spaceId), eq(bans.pubkey, pubkey), activeBan()))
     .limit(1);
   return row ?? null;
+}
+
+/** Which of these people are banned from the space right now? */
+export async function bannedAmong(spaceId: string, pubkeys: string[]): Promise<string[]> {
+  if (pubkeys.length === 0) return [];
+  const rows = await db
+    .select({ pubkey: bans.pubkey })
+    .from(bans)
+    .where(and(eq(bans.spaceId, spaceId), inArray(bans.pubkey, pubkeys), activeBan()));
+  return rows.map((r) => r.pubkey);
 }
 
 /** Every active mute on someone: the whole-space one and per-channel ones. */

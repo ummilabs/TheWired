@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { FastifyPluginAsync, FastifyBaseLogger } from "fastify";
 import { db } from "../db/connection.js";
 import { spaces, spaceTags } from "../db/schema/spaces.js";
-import { spaceMembers, spaceFeedSources } from "../db/schema/members.js";
+import { spaceMembers } from "../db/schema/members.js";
 import { spaceChannels } from "../db/schema/channels.js";
 import { eq, and, inArray, asc, sql } from "drizzle-orm";
 import { roleService } from "../services/roleService.js";
@@ -14,6 +14,7 @@ import { requirePubkey, requireSpaceCreator, requireSpacePermission } from "../l
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { spaceReadAccess } from "../lib/spaceReadGate.js";
 import { notBanned } from "../services/spaceStanding.js";
+import { feedSourcesOf } from "../services/feedSources.js";
 import { checkHostRelayUrl } from "../lib/relayUrlGuard.js";
 import { config } from "../config.js";
 
@@ -118,16 +119,11 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     const channelRows = await db.select().from(spaceChannels)
       .where(inArray(spaceChannels.spaceId, spaceIds))
       .orderBy(asc(spaceChannels.position));
-    const feedRows = await db.select().from(spaceFeedSources)
-      .where(inArray(spaceFeedSources.spaceId, spaceIds));
+    const feedsBySpace = await feedSourcesOf(spaceIds);
 
     const channelsBySpace: Record<string, typeof channelRows> = {};
     for (const ch of channelRows) {
       (channelsBySpace[ch.spaceId] ??= []).push(ch);
-    }
-    const feedsBySpace: Record<string, string[]> = {};
-    for (const f of feedRows) {
-      (feedsBySpace[f.spaceId] ??= []).push(f.pubkey);
     }
     const [{ categoriesBySpace, revisionBySpace }, accessBySpace] = await Promise.all([
       channelLayoutService.layoutsForSpaces(spaceIds),
@@ -156,7 +152,7 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
       channels: visibleBySpace.get(s.id)?.channels ?? [],
       categories: visibleBySpace.get(s.id)?.categories ?? [],
       layoutRevision: revisionBySpace[s.id] ?? 0,
-      feedPubkeys: feedsBySpace[s.id] ?? [],
+      feedPubkeys: feedsBySpace.get(s.id) ?? [],
     }));
 
     return { data: result };
