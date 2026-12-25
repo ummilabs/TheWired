@@ -400,6 +400,17 @@ describe("a purge that runs some time after the request", () => {
     expect(indexed("addDocuments")).toEqual([]);
   });
 
+  it("puts any number of posts back into search, some at a time", async () => {
+    await pendingRequest();
+    await db.execute(sql`
+      INSERT INTO relay.events (id, pubkey, created_at, kind, content, sig)
+      SELECT 'bounds-many-' || i, ${pk}, ${sec("after")}, 1, 'after', 's' FROM generate_series(1, 450) AS i`);
+    await purge();
+    const calls = vi.mocked(getMeilisearchClient().index("events").addDocuments).mock.calls;
+    expect(calls.map(([docs]) => docs.length)).toEqual([200, 200, 50]);
+    expect(new Set(indexed("addDocuments")).size).toBe(450);
+  });
+
   it("is told of new messages from the first phone it registers, also while a step is still failing", async () => {
     await pendingRequest();
     accountDeletionService.invalidate();

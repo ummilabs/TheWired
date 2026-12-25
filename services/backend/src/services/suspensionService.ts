@@ -31,6 +31,9 @@ const CACHE_TTL_MS = 30_000;
 /** Kinds the ingester puts in the `events` search index (ingestHandlers SEARCHABLE_KINDS). */
 const SEARCHABLE_KINDS = [1, 9, 22, 30023, 34236, 30119];
 const REINDEX_LIMIT = 5000;
+/** Events in memory, and on the way to the search engine, at a time: one can
+ *  have 128 KB, and the search engine takes 100 MB at once. */
+const REINDEX_BATCH = 200;
 
 let cache: { modes: Map<string, SuspensionMode>; set: Set<string>; at: number } | null = null;
 let warned = false;
@@ -109,18 +112,13 @@ export const suspensionService = {
     }
   },
 
-  /** Put `pubkey`'s public content back in search: a suspension was lifted, or
-   *  a purge took all of its documents. Throws when the search engine fails, so
-   *  that a purge knows it is not through. */
-  async reindexSearchDocs(pubkey: string): Promise<void> {
+  /** Part of `reindexSearchDocs`: these events, as far as they are public. */
+  async reindexEvents(ids: string[]): Promise<void> {
     const ms = getMeilisearchClient();
-    const kinds = sql.join(SEARCHABLE_KINDS.map((k) => sql`${k}`), sql`, `);
     const rows = (await db.execute(
       sql`SELECT id, pubkey, created_at, kind, tags, content
           FROM relay.events
-          WHERE pubkey = ${pubkey} AND (kind IN (${kinds}) OR kind IN (31683, 33123))
-          ORDER BY created_at DESC
-          LIMIT ${REINDEX_LIMIT}`,
+          WHERE id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`,
     )) as unknown as Array<{
       id: string;
       pubkey: string;
@@ -153,6 +151,23 @@ export const suspensionService = {
     if (events.length) await ms.index("events").addDocuments(events);
     if (tracks.length) await ms.index("tracks").addDocuments(tracks);
     if (albums.length) await ms.index("albums").addDocuments(albums);
+  },
+
+  /** Put `pubkey`'s public content back in search: a suspension was lifted, or
+   *  a purge took all of its documents. Throws when the search engine fails, so
+   *  that a purge knows it is not through. */
+  async reindexSearchDocs(pubkey: string): Promise<void> {
+    const kinds = sql.join(SEARCHABLE_KINDS.map((k) => sql`${k}`), sql`, `);
+    const found = (await db.execute(
+      sql`SELECT id
+          FROM relay.events
+          WHERE pubkey = ${pubkey} AND (kind IN (${kinds}) OR kind IN (31683, 33123))
+          ORDER BY created_at DESC
+          LIMIT ${REINDEX_LIMIT}`,
+    )) as unknown as Array<{ id: string }>;
+    for (let i = 0; i < found.length; i += REINDEX_BATCH) {
+      await this.reindexEvents(found.slice(i, i + REINDEX_BATCH).map((r) => r.id));
+    }
 
     const [profile] = (await db.execute(
       sql`SELECT name, display_name, about, nip05, picture FROM app.cached_profiles WHERE pubkey = ${pubkey}`,
@@ -164,7 +179,7 @@ export const suspensionService = {
       picture: string | null;
     }>;
     if (profile) {
-      await ms.index("profiles").updateDocuments([
+      await getMeilisearchClient().index("profiles").updateDocuments([
         {
           pubkey,
           name: profile.name,
