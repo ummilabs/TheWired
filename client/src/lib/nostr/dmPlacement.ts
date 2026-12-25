@@ -177,18 +177,19 @@ const opensRoom = ({ kind, id }: DMPlace) => kind === "room" && KEY_RE.test(id) 
 /** Whom a message is addressed to, except me. */
 const addressees = (dm: OpenedDM, me: string) => [...new Set(addressOf(dm, me).named)].filter((who) => who !== me);
 
-/** Mine to several people come first: they say who is in a room. Mine to one
- *  person come last: they can be answers in a room that one of the others
- *  opens. */
+/** Who says first who is in a room: I do, then the people I know, then others.
+ *  Mine to one person come last: they can be answers in a room that one of the
+ *  others opens. */
 function rank({ dm, me }: Waiting): number {
-  if (dm.sender !== me) return 1;
-  return addressees(dm, me).length > 1 ? 0 : 2;
+  if (dm.sender === me) return addressees(dm, me).length > 1 ? 0 : 3;
+  return iKnow(dm.sender) ? 1 : 2;
 }
 
 /** File these by rank, each rank by date. */
 function fileAll(batch: Waiting[]): void {
   const here = new Set(rooms().map((c) => c.pubkey));
-  for (const w of batch.sort((a, b) => rank(a) - rank(b) || a.dm.createdAt - b.dm.createdAt)) {
+  const ranks = new Map(batch.map((w) => [w, rank(w)]));
+  for (const w of batch.sort((a, b) => ranks.get(a)! - ranks.get(b)! || a.dm.createdAt - b.dm.createdAt)) {
     // Not marked as seen, so another account's come again when it signs in.
     if (store.getState().identity.pubkey !== w.me) continue;
     try {
@@ -201,16 +202,23 @@ function fileAll(batch: Waiting[]): void {
 }
 
 /** File what waits when the backlog has been read. It takes the follow list
- *  too, because it says whom I know. */
+ *  too, because it says whom I know. While a long backlog is read, what opens no
+ *  room is filed every ten seconds: only the whole of it says who is in a room. */
 async function fileWhenRead(batch: Waiting[]): Promise<void> {
   const end = Date.now() + WAIT_MAX_MS;
-  let read = await decryptQueue.drained(WAIT_MAX_MS);
-  while (read && !followsAreHere() && Date.now() < end) read = await decryptQueue.drained(end - Date.now());
-  // Another account has signed in.
-  if (batch !== waiting) return;
-  waitedForFollows = true;
-  waiting = [];
-  fileAll(batch);
+  while (batch.length) {
+    const read = await decryptQueue.drained(WAIT_MAX_MS);
+    // Another account has signed in.
+    if (batch !== waiting) return;
+    if (read && !followsAreHere() && Date.now() < end) continue;
+    waitedForFollows ||= read;
+    const ready: Waiting[] = [];
+    for (const w of batch.splice(0)) {
+      const goesOnWaiting = !read && (opensRoom(placeOf(w.dm, w.me)) || needsFollows(w.dm, w.me));
+      (goesOnWaiting ? batch : ready).push(w);
+    }
+    fileAll(ready);
+  }
 }
 
 /** Hand `file` the conversation of a message, now or when its backlog is read. */

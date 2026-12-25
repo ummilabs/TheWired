@@ -4,7 +4,7 @@
  * store, the saved state and the sending side run for real. Only the opening of
  * a wrap is stubbed, so that a test can say who signed what, and the sockets.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { decrypt, encrypt, getConversationKey } from "nostr-tools/nip44";
 import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
@@ -142,6 +142,17 @@ async function arrive(m: Message): Promise<string> {
   );
   await vi.advanceTimersByTimeAsync(0);
   return rumorId;
+}
+/** The next wrap to arrive stays closed until this is called. */
+function closed(): () => void {
+  let open = () => {};
+  h.open = () => {
+    h.open = null;
+    return new Promise((resolve) => (open = resolve));
+  };
+  const opens = () => open();
+  onTestFinished(opens);
+  return opens;
 }
 /** What has arrived is in its place. */
 const settled = () => vi.advanceTimersByTimeAsync(1000);
@@ -550,6 +561,54 @@ describe("who is in a room", () => {
     expect(row(KAI)).toBeUndefined();
   });
 
+  describe("on a device that does not know it yet", () => {
+    /** Older than Marcus's, and names other people. */
+    const kaisWord: Message = { from: KAI, to: [ME, LUNA], g: ROOM, text: "us three", ago: 2000 };
+    const fromMarcus: Message = { ...opens, ago: 500 };
+    const isMarcusRoom = () => {
+      expect(texts(ROOM)).toEqual(["hi all"]);
+      expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA].sort());
+      expect(texts(KAI)).toEqual(["us three"]);
+      expect(row(KAI)?.isRoom).toBeFalsy();
+    };
+
+    it("is for the people I know to say, before others", async () => {
+      const hey: Message = { from: ME, to: [MARCUS], text: "hey", ago: 50 };
+      for (const order of orders([kaisWord, fromMarcus, hey])) {
+        signIn();
+        await backlog(...order);
+        isMarcusRoom();
+      }
+      for (const order of orders([kaisWord, fromMarcus])) {
+        signIn();
+        store.dispatch(setFollowList({ follows: [MARCUS], createdAt: 2 }));
+        await backlog(...order);
+        isMarcusRoom();
+      }
+    });
+
+    it("opens when the whole backlog has been read, however long that takes", async () => {
+      store.dispatch(setFollowList({ follows: [MARCUS], createdAt: 2 }));
+      await backlog({ from: ZARA, to: [ME, LUNA], g: "8".repeat(64), text: "here already", ago: 3000 });
+      await arrive(kaisWord);
+      await arrive({ from: MARCUS, to: [ME, LUNA], g: "8".repeat(64), text: "not one of them", ago: 100 });
+      await arrive({ from: ME, to: ["6".repeat(64)], text: "to somebody", ago: 90 });
+      const open = closed();
+      await arrive(fromMarcus);
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(all()).toEqual(["here already"]);
+      // What opens no room is there after ten seconds.
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(all()).toEqual(["here already", "not one of them", "to somebody"]);
+      expect(texts(MARCUS)).toEqual(["not one of them"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(all()).toHaveLength(3);
+      open();
+      await settled();
+      isMarcusRoom();
+    });
+  });
+
   it("what I wrote there goes before what others say", async () => {
     await backlog({ ...fromKai, ago: 900 }, { from: ME, to: [MARCUS, ZARA], g: ROOM, text: "mine", ago: 60 });
     expect(texts(ROOM)).toEqual(["mine"]);
@@ -734,7 +793,7 @@ describe("an answer of mine that is addressed to the room's id", () => {
 
   it("stays when somebody names the id in another room", async () => {
     const names: Message = { from: KAI, to: [ME, LUNA, ROOM], g: "8".repeat(64), text: "others", ago: 300 };
-    for (const batches of [[[opened], [names], [mine]], [[opened], [names, mine]], [[opened], [mine, names]]]) {
+    for (const batches of [[[opened], [names], [mine]], [[opened], [names, mine]], ...orders([opened, names, mine]).map((order) => [order])]) {
       signIn();
       for (const batch of batches) await backlog(...batch);
       expect(texts(ROOM)).toEqual(["hi all", "an answer"]);
@@ -804,16 +863,23 @@ describe("an answer of mine that is addressed to the room's id", () => {
       expect(texts(GROUP)).toContain("at once");
     });
 
-    it("waits where the room is here already", async () => {
+    it.each([
+      ["waits where the room is here already", 1000],
+      ["goes on waiting while the backlog is read", 60_000],
+    ])("%s", async (_what, ms) => {
       follow(MARCUS);
       await backlog(theirs);
       flushPendingSave();
       onANewComputer();
       await loadDMState();
       await settleSavedRooms();
-      await backlog(mine);
+      await arrive(mine);
+      const open = closed();
+      await arrive({ from: LUNA, to: [ME], text: "hey", ago: 50 });
+      await vi.advanceTimersByTimeAsync(ms);
       expect(all()).toEqual(["hi all"]);
       follow(MARCUS);
+      open();
       await settled();
       await isInTheRoom("hi all");
     });
