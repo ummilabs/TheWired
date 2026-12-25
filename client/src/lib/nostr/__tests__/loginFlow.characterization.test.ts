@@ -487,6 +487,10 @@ vi.mock("@/features/notifications/activity/notificationFeed", async (orig) => ({
   ...(await orig<typeof import("@/features/notifications/activity/notificationFeed")>()),
   startNotificationFeed: h.starter("startNotificationFeed"),
 }));
+vi.mock("@/features/status/listening", async (orig) => ({
+  ...(await orig<typeof import("@/features/status/listening")>()),
+  startListening: h.starter("startListening"),
+}));
 const oldPresence = vi.hoisted(() => ({ clearOldPresenceLater: vi.fn() }));
 vi.mock("@/features/voice/clearOldPresence", () => oldPresence);
 vi.mock("@/features/music/librarySync", async (orig) => ({
@@ -804,6 +808,20 @@ describe("performLogin — the bootstrap order", () => {
     oldPresence.clearOldPresenceLater.mockClear();
     await performLogin("nip07");
     await vi.waitFor(() => expect(oldPresence.clearOldPresenceLater.mock.calls).toEqual([[ME]]));
+  });
+
+  it("says again what somebody listens to who had turned that on, until they leave", async () => {
+    // The login spells the setting's name out, so as not to load this file for
+    // everybody. Here it is the name the switch in Settings saves it under.
+    const { LISTENING_KEY } = await import("@/features/status/listening");
+    setActivePubkey(ME);
+    await saveUserState(LISTENING_KEY, true);
+    setActivePubkey(null);
+    await performLogin("nip07");
+    await settle();
+    expect(take()).toContain('startListening("#a11")');
+    performCleanup();
+    expect(take()).toContain("stop:startListening()");
   });
 
   it("auto-detects the signer when no type is forced, and fails when there is none", async () => {
