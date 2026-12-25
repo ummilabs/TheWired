@@ -73,27 +73,32 @@ const HOLDS: ReadonlyArray<readonly [table: string, account: string]> = [
   ["app.blob_owners", "pubkey"],
 ];
 
-/** Requests of the relay's record that no deletion covers. One that is still
- *  worked off keeps its own request, and the choice for the spaces that came
- *  with it, until it is through. */
+/** A newer request takes the place of the deletion on record. One of DELETE
+ *  /account keeps its own, and the choice for the spaces that came with it,
+ *  until it is through. */
+const givesWay = (deletion: SQL) => sql`(${deletion}.status = 'complete' OR ${deletion}.from_relay)`;
+
+/** Requests of the relay's record that no deletion covers. */
 const uncovered = (which: SQL) => sql`
   SELECT v.pubkey, v.vanished_upto, v.event_id
   FROM relay.vanished v
   CROSS JOIN app.relay_requests_since s
   LEFT JOIN app.account_deletions d ON d.pubkey = v.pubkey
-  WHERE (d.pubkey IS NULL OR (d.status = 'complete' AND d.vanish_created_at < v.vanished_upto)) AND ${which}`;
+  WHERE (d.pubkey IS NULL OR (${givesWay(sql`d`)} AND d.vanish_created_at < v.vanished_upto)) AND ${which}`;
 
 const SINCE_THE_FIRST_LOOK = sql`(v.recorded_at >= s.since AND v.vanished_upto >= EXTRACT(EPOCH FROM s.since))`;
 const DUE = uncovered(sql`${SINCE_THE_FIRST_LOOK} AND v.recorded_at <= now() - ${WAIT}`);
 
 /** Those requests as `asked`, and as `held` the accounts among them that have
- *  something here. One semi-join per table: a few accounts are looked up by
- *  index, and for thousands each table is read once and not once per account. */
+ *  something here, or a purge that is not through. One semi-join per table: a
+ *  few accounts are looked up by index, and for thousands each table is read
+ *  once and not once per account. */
 const lookUp = (requests: SQL) => sql`
   WITH asked AS MATERIALIZED (${requests}), held AS (${sql.join(
-    HOLDS.map(([table, account]) =>
-      sql.raw(`SELECT asked.pubkey FROM asked WHERE EXISTS (SELECT 1 FROM ${table} WHERE ${account} = asked.pubkey)`),
-    ),
+    [
+      ...HOLDS.map(([table, account]) => `${table} WHERE ${account} = asked.pubkey`),
+      "app.account_deletions d WHERE d.pubkey = asked.pubkey AND d.status = 'pending'",
+    ].map((rows) => sql.raw(`SELECT asked.pubkey FROM asked WHERE EXISTS (SELECT 1 FROM ${rows})`)),
     sql` UNION `,
   )})`;
 
@@ -110,7 +115,7 @@ const record = (status: DeletionStatus, which: SQL) => sql`
          vanish_event_id = excluded.vanish_event_id, vanish_created_at = excluded.vanish_created_at,
          vanish_event = excluded.vanish_event, from_relay = TRUE, status = excluded.status,
          requested_at = excluded.requested_at, completed_at = excluded.completed_at, owned_spaces = NULL
-   WHERE a.status = 'complete' AND a.vanish_created_at < excluded.vanish_created_at
+   WHERE ${givesWay(sql`a`)} AND a.vanish_created_at < excluded.vanish_created_at
   RETURNING 1`;
 
 const rowsOf = async <T>(query: SQL) => (await db.execute(query)) as unknown as T[];

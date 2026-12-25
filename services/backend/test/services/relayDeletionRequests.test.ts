@@ -19,6 +19,7 @@ import { getRedis } from "../../src/lib/redis.js";
 import { getMeilisearchClient } from "../../src/lib/meilisearch.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { nip05Identities } from "../../src/db/schema/nip05.js";
+import { notificationPreferences } from "../../src/db/schema/notifications.js";
 import { accountDeletions } from "../../src/db/schema/reports.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { accountDeletionService } from "../../src/services/accountDeletionService.js";
@@ -240,6 +241,32 @@ describe("a request after a deletion", () => {
     await runAccountDeletions();
     expect(await spacesNow()).toEqual(["since"]);
     expect(await deletion()).toMatchObject({ status: "complete", vanishCreatedAt: at, fromRelay: true });
+  });
+});
+
+describe("a newer request while the purge of an older one has not come through", () => {
+  it("takes its place when both came through the relay", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await nameOf(pk);
+    // One step fails: nothing can be taken out of a list that is none.
+    await db.insert(notificationPreferences).values({
+      pubkey: SAGE.pubkey, watchedPubkeys: pk as never, updatedAt: new Date((now() - 2 * DAY) * 1000),
+    });
+    await relayTook(pk, { dated: DAY });
+    await runAccountDeletions();
+    expect(error).toHaveBeenCalledOnce();
+    error.mockRestore();
+    expect(await deletion()).toMatchObject({ status: "pending", vanishEventId: `rdr-${pk}-${DAY}` });
+    expect(await names()).toEqual([]);
+
+    // Nothing is left in any table, and still it is not one of the others.
+    const at = await relayTook(pk, { dated: HOUR });
+    expect(await relayDeletionRequests.clearTheRest()).toBe(0);
+    expect(await relayDeletionRequests.take()).toBe(1);
+    expect(await deletion()).toMatchObject({ status: "pending", vanishCreatedAt: at, requestedAt: new Date(at * 1000) });
+    await db.delete(notificationPreferences);
+    await runAccountDeletions();
+    expect(await deletion()).toMatchObject({ status: "complete", vanishCreatedAt: at });
   });
 });
 
