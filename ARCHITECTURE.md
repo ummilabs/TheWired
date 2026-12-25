@@ -802,40 +802,26 @@ Full NIP-57 flow per track:
 
 ```
 Step 1: UPLOAD
-  POST /api/content/upload (multipart/form-data)
-  -> Go Gateway verifies NIP-98 auth (kind:27235 event)
-  -> Fastify contentService validates file type + size
-  -> Store raw file in object storage
+  Images, video, files:   PUT /upload on a Blossom server (kind:24242 auth)
+  Music audio and covers: POST /api/music/upload, POST /api/music/upload/cover (NIP-98, multipart)
+  -> which server a file goes to depends on where it is posted (docs/MEDIA_STORAGE.md)
+  -> our server checks size and quota, reads the type from the bytes, and stores the file by its SHA-256
 
-Step 2: TRANSCODE (future work)
-  Video:
-    - Multi-bitrate: 1080p/5Mbps, 720p/2.5Mbps, 480p/1Mbps, 360p/500kbps
-    - HLS segmentation: 6-second segments, master playlist
-    - Thumbnail: frame at 25% duration
-    - Preview clip: first 15s at 480p
-  Audio:
-    - Normalize to -14 LUFS (EBU R128)
-    - 320kbps + 128kbps MP3 variants
-    - Waveform data extraction
+Step 2: TRANSCODE (music audio only, on the server, after the upload has answered)
+  -> transcodeWorker (BullMQ): one ffmpeg run writes 128 kbps and 256 kbps AAC as HLS (fMP4, 6 s segments),
+     normalized to -14 LUFS in a single pass
+  -> off unless TRANSCODE_ENQUEUE (backend) and TRANSCODE_WORKER (worker) are set
+  -> until it is done, or when it fails, players use the original file
+  Video is not transcoded: it is served as uploaded.
 
-Step 3: STORE
-  -> Primary object storage -> CDN origin
-  -> Blossom server upload (NIP-B7) -> SHA-256 addressed
-  -> Compute SHA-256 hash for each output
+Step 3: CONSTRUCT EVENT
+  The client builds the event with NIP-92 imeta tags:
+    ["imeta", "url https://.../<sha256>.mp4", "m video/mp4", "x <sha256>", "dim 1080x1920", ...]
 
-Step 4: CONSTRUCT EVENT
-  Client builds kind 21/22 event with imeta tags per NIP-71/NIP-92:
-    ["imeta", "dim 1080x1920", "url https://cdn.../1080.mp4", "x abc123...",
-     "m video/mp4", "fallback https://blossom.../abc123.mp4",
-     "bitrate 5000000", "duration 29.5"]
-  Include HLS variant: "m application/x-mpegURL"
-
-Step 5: SIGN AND PUBLISH
-  Client signs via NIP-07/Tauri -> Published to relays
-  relayIngester picks up event, indexes metadata
+Step 4: SIGN AND PUBLISH
+  The active signer signs it, and it goes to the relays of the place it is posted in.
+  The backend's ingestHandlers index it when it arrives from a relay.
 ```
-
-**Note:** Transcoding (Step 2) is planned for Phase 3. Initial implementation supports direct file upload and passthrough storage without server-side transcoding.
 
 ### 6.2 Blossom Integration (NIP-B7)
 
@@ -845,20 +831,21 @@ Discovery: On URL failure, read publisher's kind:10063, try alternate servers
 Verify: Downloaded file's SHA-256 must match event's imeta `x` field
 ```
 
-### 6.3 CDN Caching Strategy
+### 6.3 Caching
 
-| Pattern | Edge TTL | Notes |
-|---------|----------|-------|
-| `/v/*/segments/*` | 30 days, immutable | HLS segments are content-addressed |
-| `/v/*/master.m3u8` | 1 hour | Manifests may update |
-| `/tracks/*` | 30 days, immutable | Audio files |
-| `/covers/*` | 7 days, stale-while-revalidate | Album art |
-| `/thumbnails/*` | 7 days | Video thumbnails |
-| `/avatars/*` | 1 day | User avatars can change |
+Files are addressed by their SHA-256, so a public one never changes and may be kept for good.
+
+| What | Cache-Control |
+|------|---------------|
+| `/<sha256>` public | long, `immutable` |
+| `/<sha256>` that needs a grant (private music, members-only media) | `private`, 1 day |
+| `/hls/<sha256>/<rendition>/*.m4s`, `init.mp4` | 1 year, `immutable` (`private`, 1 day when it needs a grant) |
+| `/hls/<sha256>/**/*.m3u8` | `public`, 60 s (`private`, 1 day when it needs a grant) |
+| A resized cover (`?w=`) that is not rendered yet | 60 s, so the sized address does not keep the original |
 
 ### 6.4 Adaptive Bitrate Streaming
 
-HLS master playlist with 4 quality tiers. Client uses hls.js (web) or native Tauri media to auto-select based on bandwidth.
+The HLS master playlist of a track lists two renditions (128 and 256 kbps AAC). The client plays it through hls.js, or natively where the webview supports HLS (Safari's engine).
 
 ---
 
@@ -891,6 +878,9 @@ Built with **axum + tokio + sqlx**. Ships as one `thewired-relay` crate with two
 - `src/nostr/nip29/` -- NIP-29 group logic
 - `src/protocol/handler.rs` -- WebSocket message routing, broadcast after store
 - `src/protocol/subscription.rs` -- Subscription lifecycle with `matching_subs()` for broadcast
+- `src/protocol/live.rs` -- The live event shared by all connections, serialized once
+- `src/protocol/stored.rs`, `outbox.rs` -- A REQ's stored events: read in pages, written to the socket as they are read
+- `src/protocol/conn_slots.rs`, `rate_limit.rs`, `runtime.rs` -- Connection caps, per-pubkey event budget, stop signal
 - `src/protocol/nip42.rs` -- AUTH challenge/response
 - `src/protocol/nip50.rs` -- Full-text search queries
 - `src/db/event_store.rs` -- Event persistence with dynamic parameterized query building
@@ -1019,7 +1009,7 @@ relay.group_roles     -- Group roles and permissions (group_id, pubkey, role)
 relay.invite_codes    -- Group invite codes (code, group_id, creator, uses_remaining)
 ```
 
-**`app` schema** -- Managed by the Fastify backend via Drizzle ORM migrations (0001-0039):
+**`app` schema** -- Managed by the Fastify backend via SQL migrations (`services/backend/src/db/migrations/`):
 
 ```sql
 app.spaces                  -- Space directory (id, group_id, name, mode, listed, listed_at, discovery_score, messages_last_24h, active_members_24h, featured, space_mode, ingestion_tier, external_origin)
@@ -1293,9 +1283,9 @@ Use negentropy-wasm for efficient reconnect. Instead of `since`-based re-fetch (
 - Initial load of space with cached data
 - Periodic sync every 30 min for active subscriptions
 
-### 10.3 CDN Edge Caching
+### 10.3 CDN Edge Caching (Future)
 
-See Section 6.3 for full cache rule table. Key principle: media segments are immutable and content-addressed, cache aggressively (30 days). API responses are never edge-cached.
+There is no CDN: the proxy serves media itself, with the cache headers of Section 6.3. Public blobs and HLS segments are content-addressed and marked `immutable`, so an edge cache could keep them for good. Media that needs a grant is marked `private`, and API responses must never be edge-cached.
 
 ---
 
@@ -1462,12 +1452,7 @@ SAT balance: NIP-47 `get_balance` every 60 seconds.
 **Relay:**
 - `music/kinds.rs`: validation changed from content-based JSON parsing to tag-based (`title` and `d` tag presence checks)
 
-**Deferred to future phases:**
-- FFmpeg transcoding workers (multi-bitrate HLS, audio normalization)
-- Blossom server integration for decentralized file storage
-- NIP-44 encrypted private playlists
-- NIP-57 zap integration + NIP-47 NWC
-- NIP-22 comments on tracks/videos/articles
+**Deferred from this phase:** all shipped since (audio transcoding to HLS, Blossom storage, private folders and releases with NIP-44, zaps and NWC), except NIP-22 comments (Phase 14). Notes on tracks use the app's own kind:31686.
 
 ### Music Discovery Roadmap
 
@@ -1579,49 +1564,11 @@ See [§15](#15-ai-engine) and [docs/AI_ENGINE.md](./docs/AI_ENGINE.md). Phases 0
 - Artifacts panel (charts/tables/documents) as a derived projection of message text; "Ask AI" context chips + publish-out
 - Keys in OS keychain + `llmManager` memory, never Redux; per-account IndexedDB conversation store
 
-### Phase 13: Discovery UX & Scale -- TODO
-
-See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md).
-
-**Client:**
-- Join-from-Discover button + membership state on `SpaceCard`
-- Right panel discover preview (space/relay detail view)
-- Listing request submission modal for space admins
-- Communities tab (kind:34550 browser)
-- People tab (starter packs kind:39089 + 2-hop suggested follows)
-- "Friends Are In" section (spaces where your follows are members)
-- Command Palette (Cmd+K) with spaces/channels/people/actions
-- Trending/personalized feed UI (backend endpoints already exist)
-- Search UI unified local + Meilisearch API + NIP-50 federated
-- NIP-77 Negentropy sync for efficient reconnection
-- NIP-53 live streaming + live chat UI
-- Pinned messages panel per channel
-- Audit log (moderation/admin action history)
-- Announcement channels (admin-only enforcement on relay)
-- Auto-mod (keyword filters, spam detection)
-- Anti-raid protection
-- Custom per-space emoji reactions
-- Forum-style threads
-- Responsive/narrow adaptations, animation polish
-
-**Backend:**
-- `relayDirectoryWorker` (NIP-66 ingestion + NIP-11 probing)
-- `ingestHandlers` extensions for kind:10002 (relay user counts) + kind:34550 (communities)
-- Meilisearch spaces index (replace SQL `ILIKE`)
-- `spamService` full reputation model + rate anomaly detection
-- Meilisearch search ranking / boosting tuning
-- Monitoring (Prometheus + Grafana)
+### Phase 13: Discovery UX & Polish -- IN PROGRESS
 
 ### Phase 14: Monetization & Ecosystem -- TODO
 
-- NIP-57 zap splits + music-track zaps (zaps on notes/chat/articles/videos/profiles + NIP-47 NWC shipped in Phase 10)
-- NIP-22 comments on tracks/videos/articles
-- NIP-44 encrypted private playlists
-- FFmpeg transcoding workers (multi-bitrate HLS, audio normalization to -14 LUFS)
-- NIP-89 app handler registration
-- Collaborative playlists
-- Plugin/extension API
-- Mobile companion app
+What has shipped, what is partly there and what has not been started is kept in one place, so that two lists cannot drift apart: the same two phases in the [README](./README.md#phase-13-discovery-ux--polish----in-progress).
 
 ---
 
@@ -1718,7 +1665,7 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 | `client/src/lib/lightning/{nwcClient,zap,lnurl}.ts` | NIP-47 NWC client + NIP-57 zap/LNURL helpers. |
 | `client/src/lib/relay/embeddedRelay.ts` | Control surface for the in-process Tauri relay. |
 | `client/src/lib/api/` | 25 API modules including `blossom.ts`, `discover.ts`, `voice.ts`, `requestQueue.ts`. |
-| `client/src/store/index.ts` | Redux store with 20 slices (incl. `aiSlice`, `walletSlice`, `featuresSlice`). |
+| `client/src/store/index.ts` | Redux store, one slice per area (incl. `aiSlice`, `walletSlice`, `featuresSlice`). |
 
 **Client features:**
 | File | Purpose |

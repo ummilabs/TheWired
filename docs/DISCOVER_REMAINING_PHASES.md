@@ -1,5 +1,10 @@
 # Discover, Friends Feed & Sidebar — Full Feature Doc
 
+> Status: **the original plan, kept for its reasoning and design details.** What has shipped and what
+> has not is kept in the [README](../README.md), Phase 13. File names and line numbers below are from
+> when the plan was written (for example, `relayIngester` is `relayConnectionManager` +
+> `ingestHandlers` today).
+
 ---
 
 ## Completed Phases

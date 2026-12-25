@@ -59,7 +59,8 @@ reactions keep the note wording. `ingestHandlers` also bumps
 `member_engagement` counters for h-tagged kind 7s.
 
 DM reactions travel as gift wraps, so the backend only ever sees a content-free
-"new message" push for the recipient. The web client calls `POST /push/suppress`
-with each self-wrap id (messages, edits, deletes, reactions) before publishing it
-so the sender's own devices are not pushed. Mobile consumes
+"new message" push for the recipient. The sender's own devices are not pushed for
+the sender's copy (messages, edits, deletes, reactions): the relay marks it from
+the NIP-42 identity of whoever published it (`DM_WIRE_CONTRACT.md` §7.3). Clients
+no longer call `POST /push/suppress`, which does nothing now. Mobile consumes
 `GET /gif/trending|search` and `POST /gif/register-share` as-is.

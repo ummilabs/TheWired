@@ -2,6 +2,7 @@ import { lazy, memo, Suspense, useCallback, useMemo, useState, type MouseEvent }
 import { useNavigate } from "react-router-dom";
 import { MoreHorizontal, Pause, Play } from "lucide-react";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { useAppSetting } from "@/features/settings/useAppSetting";
 import { setActiveDetailId } from "@/store/slices/musicSlice";
 import { setSidebarMode } from "@/store/slices/uiSlice";
 import { useAudioPlayer } from "@/features/music/useAudioPlayer";
@@ -53,6 +54,9 @@ export const MusicPostMedia = memo(function MusicPostMedia({
     [media],
   );
 
+  // The hero is a picture: with click-to-load the gallery asks for it instead.
+  const autoLoad = useAppSetting("autoLoadMedia");
+
   // Hidden media stays mounted so re-showing doesn't re-decode it and pop in
   // at the wrong size.
   const gallery = (
@@ -63,7 +67,7 @@ export const MusicPostMedia = memo(function MusicPostMedia({
   if (refs.length === 0) return gallery;
 
   const heroRef =
-    !mediaHidden && refs.length === 1 && refs[0].type === "track" && pictureKeys.length > 0 ? refs[0] : null;
+    autoLoad && !mediaHidden && refs.length === 1 && refs[0].type === "track" && pictureKeys.length > 0 ? refs[0] : null;
   if (heroRef) {
     return (
       <MusicPostHero musicRef={heroRef} media={media} pictureKeys={pictureKeys} height={heroHeight} density={density} />

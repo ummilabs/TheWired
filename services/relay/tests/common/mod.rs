@@ -22,9 +22,13 @@
 //! cd services/relay && cargo test --test membership_gate
 //! ```
 //!
-//! Tests are skipped (with a printed warning) if `TEST_DATABASE_URL` /
-//! the default URL isn't reachable, so `cargo test` on a clean machine
-//! doesn't hard-fail.
+//! Without `TEST_DATABASE_URL`, tests are skipped (with a printed warning)
+//! when the default URL isn't reachable, so `cargo test` on a clean machine
+//! doesn't hard-fail. A database named through `TEST_DATABASE_URL` is
+//! required: when it can't be reached or prepared, the tests fail. A skipped
+//! test counts as passed, so CI would otherwise be green without running any.
+
+pub mod ws;
 
 use secp256k1::{Keypair, SecretKey};
 use sha2::{Digest, Sha256};
@@ -34,6 +38,7 @@ use tokio::sync::OnceCell;
 use thewired_relay::{
     config::Config,
     nostr::event::Event,
+    protocol::live::LiveSender,
     relay_identity::RelayIdentity,
     server::AppState,
 };
@@ -73,6 +78,21 @@ pub async fn unreachable_pool() -> PgPool {
     pool
 }
 
+/// The pool of [`setup_test_pool`], or leave the test when Postgres is not
+/// reachable.
+#[macro_export]
+macro_rules! pg_or_skip {
+    () => {
+        match $crate::common::setup_test_pool().await {
+            Ok(pool) => pool,
+            Err(e) => {
+                eprintln!("skip: {e}");
+                return;
+            }
+        }
+    };
+}
+
 /// Apply migrations once per test process, then TRUNCATE per-test state.
 ///
 /// We apply BOTH the relay's own migrations (`relay.events` etc.) AND a small
@@ -87,7 +107,20 @@ pub async fn unreachable_pool() -> PgPool {
 /// is exclusively for relay tests (default `thewired_relay_test`); we don't
 /// share it with backend tests so a stale schema from an older relay version
 /// can't poison runs.
+///
+/// An `Err` makes the caller skip its test. With `TEST_DATABASE_URL` set there
+/// is no skipping: an unreachable database or a migration that does not apply
+/// panics here.
 pub async fn setup_test_pool() -> Result<PgPool, String> {
+    match prepare_test_pool().await {
+        Err(e) if std::env::var_os("TEST_DATABASE_URL").is_some() => {
+            panic!("TEST_DATABASE_URL is set, so database tests may not be skipped: {e}")
+        }
+        prepared => prepared,
+    }
+}
+
+async fn prepare_test_pool() -> Result<PgPool, String> {
     let pool = try_connect_pool().await?;
 
     let init_pool = pool.clone();
@@ -230,6 +263,7 @@ async fn truncate_all(pool: &PgPool) -> sqlx::Result<()> {
             relay.tombstones,
             relay.deleted_events,
             relay.deleted_addresses,
+            relay.vanished,
             relay.community_authors,
             app.nip05_identities,
             app.push_devices,
@@ -503,7 +537,7 @@ pub fn sign_music_track(identity: &TestIdentity, space_ids: &[&str], slug: &str)
 
 /// Build an AppState wired to the given pool. `relay_url` matches what
 /// the production server would compute for `ws://localhost:7777`.
-pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, broadcast::Sender<Event>) {
+pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, LiveSender) {
     make_app_state_with(pool, |_| {})
 }
 
@@ -512,8 +546,8 @@ pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, broadcast::Sender<Event>)
 pub fn make_app_state_with(
     pool: PgPool,
     tweak: impl FnOnce(&mut Config),
-) -> (Arc<AppState>, broadcast::Sender<Event>) {
-    let (tx, _) = broadcast::channel::<Event>(64);
+) -> (Arc<AppState>, LiveSender) {
+    let (tx, _) = broadcast::channel(64);
     let mut config = Config {
         port: 7777,
         database_url: test_db_url(),
@@ -543,6 +577,7 @@ pub fn make_app_state_with(
         metrics: Default::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
         community: std::sync::RwLock::new(None),
+        runtime: Default::default(),
     };
     (Arc::new(state), tx)
 }
@@ -552,7 +587,7 @@ pub fn make_app_state_with(
 /// or the first response can't be parsed (means we'd need to fix the test).
 pub async fn send_event(
     state: &Arc<AppState>,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
     event: &Event,
 ) -> serde_json::Value {
     let event_json = serde_json::to_string(event).expect("serialize event");

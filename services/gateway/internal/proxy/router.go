@@ -8,6 +8,7 @@ import (
 
 	"github.com/thewired/gateway/internal/gatewayauth"
 	"github.com/thewired/gateway/internal/metrics"
+	"github.com/thewired/gateway/internal/requrl"
 )
 
 var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -31,14 +32,6 @@ func NewRouter(backendURL string, signer *gatewayauth.Signer) *Router {
 	}
 }
 
-// wirePath is the request-target path as it will be written on the outgoing
-// request line: RawPath when it is a valid encoding of Path, else the default
-// escaping of Path. This is the string the backend sees in its request URL.
-func wirePath(path, rawPath string) string {
-	u := url.URL{Path: path, RawPath: rawPath}
-	return u.EscapedPath()
-}
-
 // blossomHandler proxies Blossom endpoints to the backend unchanged.
 type blossomHandler struct {
 	target    *url.URL
@@ -47,9 +40,9 @@ type blossomHandler struct {
 }
 
 // NewBlossomHandler returns a handler that proxies Blossom endpoints to the backend.
-// Backend handles kind 24242 auth for PUT/DELETE; GET/HEAD are unauthenticated.
-// The catch-all runs the optional NIP-98 middleware, so a verified pubkey can
-// reach here too — it is signed over the unchanged path.
+// Kind-24242 tokens are left to the backend. /list/ and the blob catch-all run
+// the optional NIP-98 middleware, so a verified pubkey can reach here too — it
+// is signed over the unchanged path.
 func NewBlossomHandler(backendURL string, signer *gatewayauth.Signer) http.Handler {
 	return &blossomHandler{
 		target:    mustParseBackend(backendURL),
@@ -59,25 +52,21 @@ func NewBlossomHandler(backendURL string, signer *gatewayauth.Signer) http.Handl
 }
 
 func (b *blossomHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	b.signer.Apply(r, wirePath(r.URL.Path, r.URL.RawPath))
-	newReverseProxy(b.target, b.transport, r.URL.Path, r.URL.RawPath).ServeHTTP(w, r)
+	path := requrl.WirePath(r.URL)
+	b.signer.Apply(r, path)
+	newReverseProxy(b.target, b.transport, path).ServeHTTP(w, r)
 }
 
-// stripAPIPrefix removes the leading "/api" from both the decoded path and its
-// raw (percent-encoded) form, so an encoded "/" inside a segment survives the
-// hop to the backend. rawPath is "" when the request had no special encoding.
-func stripAPIPrefix(u *url.URL) (path, rawPath string) {
-	path = strings.TrimPrefix(u.Path, "/api")
-	if path == "" {
-		path = "/"
+// backendAPIPath is the path the backend receives for an /api request, both
+// as written on the wire and decoded. It is cut from the path NIP-98 checked
+// (requrl.WirePath), so an encoded "/" inside a segment survives the hop.
+func backendAPIPath(u *url.URL) (wire, decoded string) {
+	wire = requrl.StripFirstSegment(requrl.WirePath(u), "api")
+	decoded, err := url.PathUnescape(wire)
+	if err != nil {
+		decoded = wire
 	}
-	if u.RawPath != "" {
-		rawPath = strings.TrimPrefix(u.RawPath, "/api")
-		if rawPath == "" {
-			rawPath = "/"
-		}
-	}
-	return path, rawPath
+	return wire, decoded
 }
 
 // IsBlossomPath returns true if the path should be routed as a Blossom endpoint.
@@ -102,8 +91,7 @@ func IsBlossomPath(path string) bool {
 // Handler returns an http.Handler that proxies requests to the backend
 func (rt *Router) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Strip /api prefix (keeping any %2F-style encoding intact)
-		backendPath, backendRawPath := stripAPIPrefix(r.URL)
+		wirePath, backendPath := backendAPIPath(r.URL)
 
 		// Internal-only backend paths are never forwarded, whatever the
 		// backend happens to serve there (see IsInternalBackendPath). The
@@ -117,8 +105,8 @@ func (rt *Router) Handler() http.Handler {
 		}
 
 		// Sign the identity headers over the path the backend will see.
-		rt.signer.Apply(r, wirePath(backendPath, backendRawPath))
+		rt.signer.Apply(r, wirePath)
 
-		newReverseProxy(rt.target, rt.transport, backendPath, backendRawPath).ServeHTTP(w, r)
+		newReverseProxy(rt.target, rt.transport, wirePath).ServeHTTP(w, r)
 	})
 }

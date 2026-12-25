@@ -171,6 +171,8 @@ services:
       GATEWAY_ENV: ${GATEWAY_ENV:-${NODE_ENV:-development}}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       RATE_LIMIT_IP_PER_MIN: ${RATE_LIMIT_IP_PER_MIN:-1200}
+      RATE_LIMIT_BLOB_READ_PER_MIN: ${RATE_LIMIT_BLOB_READ_PER_MIN:-6000}
+      RATE_LIMIT_BLOSSOM_PER_MIN: ${RATE_LIMIT_BLOSSOM_PER_MIN:-300}
     depends_on:
       backend:
         condition: service_started
@@ -198,7 +200,7 @@ services:
   # if you absolutely must keep LiveKit in Docker (and then BIND_ADDR=0.0.0.0
   # so the media ports are reachable from the LAN).
   livekit:
-    image: livekit/livekit-server:latest
+    image: livekit/livekit-server:v1.14.1
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${LIVEKIT_PORT:-7880}:7880"
       - "${BIND_ADDR:-127.0.0.1}:7881:7881"

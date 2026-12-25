@@ -46,6 +46,7 @@ export function relayServesGroup(
       subId = relayManager.subscribe({
         filters: [{ kinds: [EVENT_KINDS.GROUP_METADATA], authors: [relayPubkey], "#d": [groupId], limit: 1 }],
         relayUrls: [relayUrl],
+        priority: "alert",
         onEvent: (event: NostrEvent) => {
           if (event.pubkey === relayPubkey && event.tags.some((t) => t[0] === "d" && t[1] === groupId)) finish(true);
         },
