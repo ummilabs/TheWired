@@ -14,7 +14,6 @@ import { selectAudioSource } from "./trackParser";
 import { signAndPublish, publishExisting } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { indexSpaceFeed } from "@/store/slices/eventsSlice";
-import { trackFeedTimestamp } from "@/store/slices/feedSlice";
 import { store } from "@/store";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import type { UnsignedEvent } from "@/types/nostr";
@@ -41,6 +40,7 @@ import { isGatedTags } from "@/lib/nostr/gatedTargets";
 import { getTrackImage } from "./trackImage";
 import { useResolvedArtist } from "./useResolvedArtist";
 import { useArtistZap } from "./ArtistZapButton";
+import { useAnnotationCount } from "./useAnnotations";
 
 type TabId = "actions" | "notes" | "audio" | "history";
 
@@ -105,13 +105,9 @@ export function TrackActionPanel({
     track.featuredArtists.includes(pubkey) || track.collaborators.includes(pubkey)
   );
   const canManage = isOwner || isCollaborator;
-  const annotationCount = useAppSelector((s) => {
-    const anns = s.music.annotations[track.addressableId];
-    if (!anns) return 0;
-    return anns.filter((a) => !a.isPrivate || a.authorPubkey === pubkey).length;
-  });
+  const annotationCount = useAnnotationCount(track.addressableId);
   const { saveTrack, unsaveTrack, isTrackSaved, favoriteTrack, unfavoriteTrack, isTrackFavorited } = useLibrary();
-  const { deleteTrack, deleting } = useDeleteMusic();
+  const { deleteTrack, deleting, deleteError } = useDeleteMusic();
   const { downloadTrack, removeDownload, isDownloaded, downloading } = useDownload();
 
   const saved = !isLocal && isTrackSaved(track.addressableId);
@@ -216,7 +212,7 @@ export function TrackActionPanel({
   };
 
   const handleCopyLink = () => {
-    copyToClipboard(buildMusicLink(track.addressableId));
+    copyToClipboard(buildMusicLink(track.addressableId, track.eventId));
   };
 
   const handleSendToDM = async (recipientPubkey: string) => {
@@ -253,9 +249,7 @@ export function TrackActionPanel({
       );
       const contextId = `${space.id}:${channel.id}`;
       dispatch(indexSpaceFeed({ contextId, eventId: track.eventId }));
-      dispatch(trackFeedTimestamp({ contextId, createdAt: originalEvent.created_at }));
       dispatch(indexSpaceFeed({ contextId: `${space.id}:music`, eventId: track.eventId }));
-      dispatch(trackFeedTimestamp({ contextId: `${space.id}:music`, createdAt: originalEvent.created_at }));
     } else {
       const naddr = buildNaddrReference(track.addressableId);
       if (channel.type === "chat") {
@@ -277,10 +271,8 @@ export function TrackActionPanel({
       const allModeMusic = allChannels.filter((c) => c.type === "music" && c.feedMode !== "curated");
       for (const musicCh of allModeMusic) {
         dispatch(indexSpaceFeed({ contextId: `${space.id}:${musicCh.id}`, eventId: track.eventId }));
-        dispatch(trackFeedTimestamp({ contextId: `${space.id}:${musicCh.id}`, createdAt: originalEvent.created_at }));
       }
       dispatch(indexSpaceFeed({ contextId: `${space.id}:music`, eventId: track.eventId }));
-      dispatch(trackFeedTimestamp({ contextId: `${space.id}:music`, createdAt: originalEvent.created_at }));
     }
 
     triggerSpaceShared();
@@ -372,9 +364,9 @@ export function TrackActionPanel({
   };
 
   const handleDelete = async () => {
-    onClose();
+    if (!(await deleteTrack(track))) return;
     setConfirmDelete(false);
-    await deleteTrack(track);
+    onClose();
   };
 
   // ── Tab definitions ──
@@ -460,6 +452,7 @@ export function TrackActionPanel({
                   exporting={exporting}
                   publishing={publishing}
                   deleting={deleting}
+                  deleteError={deleteError}
                   confirmDelete={confirmDelete}
                   dmSentFlash={dmSentFlash}
                   spaceSharedFlash={spaceSharedFlash}

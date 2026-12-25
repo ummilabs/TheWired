@@ -1,13 +1,11 @@
 import { useEffect } from "react";
-import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { useAppSelector } from "@/store/hooks";
 import { selectFeatureEnabled, FEATURE_AI } from "@/store/slices/featuresSlice";
-import { setPrefs } from "@/store/slices/aiSlice";
 import {
   loadProvidersForAccount,
   resetLLMManager,
 } from "./engine/llmManager";
 import { loadConversationsForAccount } from "./conversationActions";
-import { loadAIPrefs } from "./aiPrefs";
 import { loadWebSearchKey, resetWebSearch } from "./tools/webSearch";
 import { abortAllTurns } from "./engine/streamRunner";
 import { initManagedEngine, teardownManagedEngine } from "./engine/managedEngine";
@@ -18,13 +16,8 @@ import { initManagedEngine, teardownManagedEngine } from "./engine/managedEngine
  * the provider clients down on logout. Mirrors `WalletProvider`'s login effect.
  */
 export function AIProvider() {
-  const dispatch = useAppDispatch();
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const aiEnabled = useAppSelector(selectFeatureEnabled(FEATURE_AI));
-
-  useEffect(() => {
-    dispatch(setPrefs(loadAIPrefs()));
-  }, [dispatch]);
 
   useEffect(() => {
     // Any account change (login, logout, switch) must stop in-flight turns first
@@ -32,8 +25,11 @@ export function AIProvider() {
     abortAllTurns();
     if (pubkey && aiEnabled) {
       // The built-in engine registers itself as a provider, so it follows the
-      // account's own providers (desktop only; a no-op on the web).
-      void loadProvidersForAccount(pubkey).then(() => initManagedEngine());
+      // account's own providers (desktop only; a no-op on the web). It needs
+      // nothing from a keychain that can't be read.
+      void loadProvidersForAccount(pubkey)
+        .catch(() => {})
+        .then(() => initManagedEngine());
       void loadConversationsForAccount(pubkey);
       void loadWebSearchKey(pubkey);
     } else {

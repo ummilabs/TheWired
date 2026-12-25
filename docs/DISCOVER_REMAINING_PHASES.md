@@ -1,5 +1,10 @@
 # Discover, Friends Feed & Sidebar — Full Feature Doc
 
+> Status: **the original plan, kept for its reasoning and design details.** What has shipped and what
+> has not is kept in the [README](../README.md), Phase 13. File names and line numbers below are from
+> when the plan was written (for example, `relayIngester` is `relayConnectionManager` +
+> `ingestHandlers` today).
+
 ---
 
 ## Completed Phases
@@ -19,9 +24,9 @@
 | Feature | Description | Files |
 |---------|-------------|-------|
 | **Virtual Space Entry** | "Friends Feed" appears at the top of the space list with a Users icon. It's not a real NIP-29 group — it uses sentinel ID `__friends_feed__`. | `friendsFeedConstants.ts` (FRIENDS_FEED_ID, FRIENDS_FEED_CHANNELS), `SpaceList.tsx` (entry rendering) |
-| **Follow List Subscriptions** | When Friends Feed is selected, subscribes to kind:1 (notes), kind:20/21/22 (media), kind:30023 (articles) from all follow list pubkeys on read relays. | `groupSubscriptions.ts` (enterFriendsFeed, switchFriendsFeedChannel, leaveFriendsFeed, refreshFriendsFeed, loadMoreFriendsFeed) |
+| **Follow List Subscriptions** | When Friends Feed is selected, subscribes to kind:1 (notes), kind:20/21/22 (media), kind:30023 (articles) from all follow list pubkeys on read relays. | `groupSubscriptions.ts` (enterFriendsFeed, switchFriendsFeedChannel, leaveFriendsFeed) |
 | **Event Pipeline Indexing** | Events from followed authors are indexed into `__friends_feed__:notes/media/articles` in the events slice. Cross-indexes notes with media URLs into the media feed. | `eventPipeline.ts` (Friends Feed indexing block in indexEventIntoSpaceFeeds) |
-| **Feed Pagination** | Pull-to-refresh and load-more work for Friends Feed using the same infrastructure as space feeds. | `useFeedPagination.ts` (Friends Feed branch) |
+| **Feed Pagination** | Pull-to-refresh and load-more work for Friends Feed using the same infrastructure as space feeds. | `useFeedPagination.ts`, `feedPager.ts` |
 | **Channel Panel** | `FriendsFeedPanel` reuses existing `NotesFeed`, `MediaFeed`, `LongFormView` with keep-alive rendering pattern. Shows empty state when no follows. | `FriendsFeedPanel.tsx`, `App.tsx` (MainContent routing) |
 | **useSpace Integration** | `selectSpace()` handles sentinel ID — leaves previous space, opens Friends Feed subscriptions. `selectChannel()` switches subscriptions. `resolveActiveChannel()` returns hardcoded channels. | `useSpace.ts` (FRIENDS_FEED_ID branches in selectSpace, selectChannel, resolveActiveChannel) |
 

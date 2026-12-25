@@ -24,6 +24,8 @@ vi.mock("@/lib/api/blossom", () => ({
   ownBlossomOrigin: () => "http://localhost:9080",
 }));
 
+vi.mock("../OnThisComputer", () => ({ OnThisComputer: () => <p>what this computer keeps</p> }));
+
 import { StorageSettingsTab } from "../StorageSettingsTab";
 
 function state(patch: Partial<MediaPrefsState> = {}): Partial<RootState> {
@@ -56,6 +58,11 @@ describe("StorageSettingsTab", () => {
     expect(screen.getByText(/end-to-end encrypted/)).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Use my own media servers" })).toBeNull();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("says below what this computer keeps", () => {
+    renderWithProviders(<StorageSettingsTab />, { preloadedState: state() });
+    expect(screen.getByText("what this computer keeps")).toBeInTheDocument();
   });
 
   it("shows the advanced options and the fixed space/music note", () => {

@@ -8,19 +8,27 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { sql } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip44 } from "nostr-tools";
 import { db } from "../../src/db/connection.js";
+import { accountDeletions } from "../../src/db/schema/reports.js";
 import {
   RENDERABLE_KINDS,
   getPublicAddress,
   getPublicAddresses,
   getPublicEvent,
+  getPublicProfiles,
   hasLocalTrace,
   hasLocalTraceOf,
+  isAccountHidden,
   isCiphertextShaped,
   passesCodeGate,
   type PublicEvent,
 } from "../../src/services/publicEvents.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
-import { ensureRelayEventsTable, insertRelayEvent, deleteRelayEventsByPubkey } from "../helpers/relayEvents.js";
+import {
+  deleteProfiles,
+  deleteRelayEventsByPubkey,
+  ensureRelayEventsTable,
+  insertRelayEvent,
+} from "../helpers/relayEvents.js";
 
 const ALICE_SK = generateSecretKey();
 const ALICE = getPublicKey(ALICE_SK);
@@ -52,6 +60,7 @@ afterAll(async () => {
   await deleteRelayEventsByPubkey([ALICE, BOB]);
   await db.execute(sql`DELETE FROM relay.deleted_events WHERE pubkey IN (${ALICE}, ${BOB})`);
   await db.execute(sql`DELETE FROM relay.deleted_addresses WHERE pubkey IN (${ALICE}, ${BOB})`);
+  await db.execute(sql`DELETE FROM relay.vanished WHERE pubkey IN (${ALICE}, ${BOB})`);
   await db.execute(sql`DELETE FROM relay.tombstones WHERE pubkey IN (${ALICE}, ${BOB})`);
   await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey IN (${ALICE}, ${BOB})`);
   suspensionService.invalidate();
@@ -227,6 +236,58 @@ describe("getPublicAddress", () => {
   });
 });
 
+describe("getPublicProfiles", () => {
+  const names = async (pubkeys: string[], limit?: number) => (await getPublicProfiles(pubkeys, limit)).map((p) => p.name);
+  beforeEach(() => deleteProfiles([ALICE, BOB]));
+
+  it("reads the newest version of each profile, and nothing when that one can't be shown", async () => {
+    const at = now() - 1000;
+    await put(mk(0, [], JSON.stringify({ name: "alice", about: "first" }), ALICE_SK, at));
+    await put(mk(0, [], JSON.stringify({ name: "bob" }), BOB_SK, at));
+    expect((await names([ALICE, BOB])).sort()).toEqual(["alice", "bob"]);
+
+    await put(mk(0, [], JSON.stringify({ name: "alice again" }), ALICE_SK, at + 1));
+    expect(await getPublicProfiles([ALICE])).toEqual([expect.objectContaining({ pubkey: ALICE, name: "alice again", about: null })]);
+
+    await put(mk(0, [["visibility", "private"]], JSON.stringify({ name: "alice in private" }), ALICE_SK, at + 2));
+    expect(await names([ALICE, BOB])).toEqual(["bob"]);
+    await put(mk(0, [], "", ALICE_SK, at + 3));
+    expect(await names([ALICE, BOB])).toEqual(["bob"]);
+  });
+
+  it("leaves out a deleted one, and a suspended account's until that is lifted", async () => {
+    const profile = await put(mk(0, [], JSON.stringify({ name: "alice" }), ALICE_SK, now() - 900));
+    expect(await names([ALICE])).toEqual(["alice"]);
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${ALICE}, 'op')`);
+    expect(await names([ALICE])).toEqual([]);
+    await db.execute(sql`UPDATE relay.suspended_pubkeys SET lifted_at = NOW() WHERE pubkey = ${ALICE}`);
+    expect(await names([ALICE])).toEqual(["alice"]);
+    await put(mk(5, [["e", profile.id]], ""));
+    expect(await names([ALICE])).toEqual([]);
+  });
+
+  it("looks up no more than its limit, the first ones asked for", async () => {
+    await put(mk(0, [], JSON.stringify({ name: "alice" }), ALICE_SK, now() - 800));
+    await put(mk(0, [], JSON.stringify({ name: "bob" }), BOB_SK, now() - 800));
+    expect(await names([BOB, ALICE], 1)).toEqual(["bob"]);
+    expect(await names(["not a key", BOB], 1)).toEqual(["bob"]);
+    expect(await names([])).toEqual([]);
+  });
+});
+
+describe("isAccountHidden", () => {
+  it("is true while an account is suspended or shadowed", async () => {
+    expect(await isAccountHidden(ALICE)).toBe(false);
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${ALICE}, 'op')`);
+    expect(await isAccountHidden(ALICE)).toBe(true);
+    await db.execute(sql`UPDATE relay.suspended_pubkeys SET mode = 'shadowed' WHERE pubkey = ${ALICE}`);
+    expect(await isAccountHidden(ALICE)).toBe(true);
+    expect(await isAccountHidden(BOB)).toBe(false);
+    await db.execute(sql`UPDATE relay.suspended_pubkeys SET lifted_at = NOW() WHERE pubkey = ${ALICE}`);
+    expect(await isAccountHidden(ALICE)).toBe(false);
+  });
+});
+
 describe("hasLocalTrace", () => {
   it("is true for a stored or a removed id, false otherwise", async () => {
     const stored = await put(mk(1, [["h", "x"]], "private but here"));
@@ -298,5 +359,32 @@ describe("hasLocalTraceOf (a copy found elsewhere)", () => {
     const version = mk(30023, [["d", "trace-by-id"]], "Body.");
     await put(mk(5, [["e", version.id]], "", ALICE_SK, now()));
     expect(await hasLocalTraceOf(version)).toBe(true);
+  });
+
+  it("counts its author's suspension until it is lifted", async () => {
+    const note = mk(1, [], "from elsewhere");
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${ALICE}, 'op')`);
+    expect(await hasLocalTraceOf(note)).toBe(true);
+    expect(await hasLocalTraceOf(mk(1, [], "someone else's", BOB_SK))).toBe(false);
+    await db.execute(sql`UPDATE relay.suspended_pubkeys SET lifted_at = NOW() WHERE pubkey = ${ALICE}`);
+    expect(await hasLocalTraceOf(note)).toBe(false);
+  });
+
+  it("counts its author's request to vanish, for what was signed up to it", async () => {
+    const upto = now() - 500;
+    await db.execute(sql`INSERT INTO relay.vanished (pubkey, vanished_upto, event_id) VALUES (${BOB}, ${upto}, ${"b".repeat(64)})`);
+    for (const [kind, tags] of [[1, []], [30023, [["d", "trace-vanished"]]]] as Array<[number, string[][]]>) {
+      expect(await hasLocalTraceOf(mk(kind, tags, "before", BOB_SK, upto))).toBe(true);
+      expect(await hasLocalTraceOf(mk(kind, tags, "after", BOB_SK, upto + 1))).toBe(false);
+      expect(await hasLocalTraceOf(mk(kind, tags, "someone else's", ALICE_SK, upto))).toBe(false);
+    }
+  });
+
+  it("counts an account deleted through this server, for what was signed up to it", async () => {
+    const at = now() - 500;
+    await db.insert(accountDeletions).values({ pubkey: ALICE, vanishEventId: "a".repeat(64), vanishCreatedAt: at, vanishEvent: {} });
+    expect(await hasLocalTraceOf(mk(1, [], "before", ALICE_SK, at))).toBe(true);
+    expect(await hasLocalTraceOf(mk(30023, [["d", "trace-account"]], "before", ALICE_SK, at))).toBe(true);
+    expect(await hasLocalTraceOf(mk(1, [], "after", ALICE_SK, at + 1))).toBe(false);
   });
 });

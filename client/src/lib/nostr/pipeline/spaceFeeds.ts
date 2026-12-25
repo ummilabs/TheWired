@@ -1,9 +1,10 @@
 import type { NostrEvent } from "../../../types/nostr";
 import { EVENT_KINDS } from "../../../types/nostr";
-import { indexSpaceFeed, removeEventFromAllSpaceFeeds } from "../../../store/slices/eventsSlice";
-import { trackFeedTimestamp } from "../../../store/slices/feedSlice";
+import { indexSpaceFeed, removeEventFromAllSpaceFeeds, selectEventByAddress } from "../../../store/slices/eventsSlice";
 import { SPACE_CHANNEL_ROUTES } from "../../../features/spaces/spaceChannelRoutes";
+import { addressOf } from "../../../features/music/sharedKey/members";
 import { hasMediaUrls, hasEmbedUrls } from "../../media/mediaUrlParser";
+import { isReplaceable } from "../replaceable";
 import type { PipelineContext } from "./types";
 import type { Batching } from "./batching";
 
@@ -16,7 +17,7 @@ import type { Batching } from "./batching";
  */
 export function createSpaceFeedIndexer(ctx: PipelineContext, batching: Batching) {
   const { dispatch, getState, authorSetCache } = ctx;
-  const { emit } = batching;
+  const { emit, flushEventPipeline } = batching;
 
   /** Get or create a cached Set from a pubkey array (keyed by cacheKey) */
   function getCachedSet(cacheKey: string, pubkeys: string[]): Set<string> {
@@ -46,8 +47,12 @@ export function createSpaceFeedIndexer(ctx: PipelineContext, batching: Batching)
   // route contains kind 6, so the space loop below can never match it.
   spaceFeedKinds.add(EVENT_KINDS.REPOST);
 
-  /** Check if event author is a member of any active space and index accordingly */
-  function indexEventIntoSpaceFeeds(event: NostrEvent): void {
+  /** Check if event author is a member of any active space and index accordingly.
+   *  `friends`: also into the Friends Feed. */
+  function indexEventIntoSpaceFeeds(
+    event: NostrEvent,
+    friends = getState().spaces.activeSpaceId === "__friends_feed__",
+  ): void {
     // Early return: skip if event kind doesn't match any non-htag channel route
     if (!spaceFeedKinds.has(event.kind)) return;
 
@@ -83,8 +88,8 @@ export function createSpaceFeedIndexer(ctx: PipelineContext, batching: Batching)
 
     const state = getState();
 
-    // Index into Friends Feed if active and author is in follow list
-    if (state.spaces.activeSpaceId === "__friends_feed__") {
+    // Index into Friends Feed if the author is in the follow list
+    if (friends) {
       const followList = state.identity.followList;
       if (followList.length > 0) {
         const followSet = getCachedSet("friends_feed", followList);
@@ -96,19 +101,16 @@ export function createSpaceFeedIndexer(ctx: PipelineContext, batching: Batching)
             if (!route.kinds.includes(event.kind)) continue;
             const contextId = `__friends_feed__:${channelType}`;
             emit(indexSpaceFeed({ contextId, eventId: event.id }));
-            emit(trackFeedTimestamp({ contextId, createdAt: event.created_at }));
           }
           // Cross-index notes with media into media feed
           if (event.kind === EVENT_KINDS.SHORT_TEXT && (hasMediaUrls(event.content, event) || hasEmbedUrls(event.content))) {
             emit(indexSpaceFeed({ contextId: "__friends_feed__:media", eventId: event.id }));
-            emit(trackFeedTimestamp({ contextId: "__friends_feed__:media", createdAt: event.created_at }));
           }
           // Reposts go to the notes channel. Indexed unconditionally (kind 6 also
           // arrives via profile subs) — the showReposts pref gates display in the
           // selector, keeping the toggle reactive without re-indexing.
           if (event.kind === EVENT_KINDS.REPOST) {
             emit(indexSpaceFeed({ contextId: "__friends_feed__:notes", eventId: event.id }));
-            emit(trackFeedTimestamp({ contextId: "__friends_feed__:notes", createdAt: event.created_at }));
           }
         }
       }
@@ -161,14 +163,12 @@ export function createSpaceFeedIndexer(ctx: PipelineContext, batching: Batching)
             // All-mode channels with no channel tag on the event: accept (default behavior)
             const contextId = `${space.id}:${ch.id}`;
             emit(indexSpaceFeed({ contextId, eventId: event.id }));
-            emit(trackFeedTimestamp({ contextId, createdAt: event.created_at }));
           }
         }
 
         // Also index with legacy type-based format for selectors that use it
         const legacyContextId = `${space.id}:${channelType}`;
         emit(indexSpaceFeed({ contextId: legacyContextId, eventId: event.id }));
-        emit(trackFeedTimestamp({ contextId: legacyContextId, createdAt: event.created_at }));
       }
 
       // Cross-index: kind:1 notes that contain media URLs or embed links also go into the media feed
@@ -178,15 +178,30 @@ export function createSpaceFeedIndexer(ctx: PipelineContext, batching: Batching)
         if (mediaChannel) {
           const contextId = `${space.id}:${mediaChannel.id}`;
           emit(indexSpaceFeed({ contextId, eventId: event.id }));
-          emit(trackFeedTimestamp({ contextId, createdAt: event.created_at }));
         }
         // Also legacy format
         const legacyMediaContextId = `${space.id}:media`;
         emit(indexSpaceFeed({ contextId: legacyMediaContextId, eventId: event.id }));
-        emit(trackFeedTimestamp({ contextId: legacyMediaContextId, createdAt: event.created_at }));
       }
     }
   }
 
-  return { indexEventIntoSpaceFeeds };
+  /**
+   * File what a relay has sent for a feed, and apply it now. A post we knew
+   * before the feed was opened, or before its author was added, was dropped as a
+   * duplicate when it came again, so nothing has put it there yet.
+   */
+  function indexFeedAnswer(events: NostrEvent[], friends: boolean): void {
+    flushEventPipeline();
+    for (const { id } of events) {
+      const known = getState().events;
+      const event = known.entities[id];
+      // Not here: forged, or deleted. Or a newer version has taken its place.
+      if (!event || (isReplaceable(event.kind) && selectEventByAddress(known, addressOf(event)) !== event)) continue;
+      indexEventIntoSpaceFeeds(event, friends);
+    }
+    flushEventPipeline();
+  }
+
+  return { indexEventIntoSpaceFeeds, indexFeedAnswer };
 }

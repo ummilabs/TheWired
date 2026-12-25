@@ -12,6 +12,7 @@ import { getSpaceE2eeHooks } from "../spaceE2eeHooks";
 import { noteSeenOn } from "../seenOn";
 import type { PipelineContext } from "./types";
 import type { Batching } from "./batching";
+import { DELETED_BY_ID } from "./deletionIndex";
 
 const log = createLogger("pipeline");
 const latencyLog = createLogger("latency");
@@ -43,11 +44,16 @@ function logChatLatency(event: NostrEvent, relayUrl: string, receivedAt: number)
 export function createIngest(
   ctx: PipelineContext,
   batching: Batching,
-  stages: { indexEvent(event: NostrEvent, relayUrl: string): Promise<void> },
+  stages: {
+    indexEvent(event: NostrEvent, relayUrl: string): Promise<void>;
+    admitModDelete(event: NostrEvent, relayUrl: string): boolean;
+  },
 ) {
   const { deps, dispatch, getState, dedup } = ctx;
   const { emit, isBurstSource, scheduleFlush, flushEventPipeline } = batching;
-  const { indexEvent } = stages;
+  const { indexEvent, admitModDelete } = stages;
+  /** Signature checks under way: event id → whether that copy passes. */
+  const checking = new Map<string, Promise<boolean>>();
 
   /**
    * Main event processing pipeline:
@@ -55,11 +61,14 @@ export function createIngest(
    * 2. Dedup check (LRU)
    * 3. Signature verification (Web Worker)
    * 4. Dispatch to Redux + index
+   *
+   * Resolves to false for an event that is not what it says to be, and to
+   * undefined when that could not be checked.
    */
   async function processIncomingEvent(
     event: unknown,
     relayUrl: string,
-  ): Promise<void> {
+  ): Promise<boolean | undefined> {
     // Wall-clock arrival at the pipeline — used by the gated "latency" probe to
     // split transit (sender→here) from pipeline (verify+dispatch) per relay.
     const receivedAt = Date.now();
@@ -69,7 +78,7 @@ export function createIngest(
       if ((event as { kind?: number })?.kind === 9) {
         console.warn("[pipeline] kind:9 dropped — invalid structure", event);
       }
-      return;
+      return false;
     }
 
     // Step 2: Dedup
@@ -80,26 +89,33 @@ export function createIngest(
       if (event.kind === EVENT_KINDS.METADATA) {
         log.debug(`kind:0 ${shortKey(event.pubkey)} dropped as duplicate (already processed) from ${shortRelay(relayUrl)}`);
       }
-      return;
+      // The copy that came first may turn out to be altered. Then this one gets
+      // its turn, or one bad relay would keep a post from us that others have.
+      if ((await checking.get(event.id)) === false) return processIncomingEvent(event, relayUrl);
+      return true;
     }
     dedup.markSeen(event.id);
 
     // Step 3: Signature verification (Web Worker, async)
+    const check = deps.verifier.verify(event);
+    checking.set(event.id, check.catch(() => false));
     try {
-      const valid = await deps.verifier.verify(event);
+      const valid = await check;
       if (!valid) {
         if (event.kind === 9) console.warn("[pipeline] kind:9 verify FAIL", event.id.slice(0, 8));
         if (event.kind === EVENT_KINDS.METADATA) log.warn(`kind:0 ${shortKey(event.pubkey)} verify FAIL from ${shortRelay(relayUrl)} — profile rejected`);
         // Unmark so the event can be retried from another relay
         dedup.unmarkSeen(event.id);
-        return;
+        return false;
       }
     } catch (err) {
       if (event.kind === 9) console.warn("[pipeline] kind:9 verify ERROR", err);
       if (event.kind === EVENT_KINDS.METADATA) log.warn(`kind:0 ${shortKey(event.pubkey)} verify ERROR from ${shortRelay(relayUrl)}`, err);
       // Verification timeout or worker error — unmark so retry is possible
       dedup.unmarkSeen(event.id);
-      return;
+      return undefined;
+    } finally {
+      checking.delete(event.id);
     }
 
     // A copied link names the public relay this post came from (lib/share/webLinks.ts).
@@ -114,7 +130,7 @@ export function createIngest(
       if (!deps.decryptQueue.submit(event)) {
         dedup.unmarkSeen(event.id);
       }
-      return;
+      return true;
     }
 
     // Encrypted spaces (docs/E2EE_SPACES.md): the two contract kinds never enter
@@ -124,17 +140,17 @@ export function createIngest(
     if (event.kind === EVENT_KINDS.SPACE_KEY_GRANT) {
       if (!getSpaceE2eeHooks()?.onKeyGrant(event)) dedup.unmarkSeen(event.id);
       else dispatch(incrementEventCount(relayUrl));
-      return;
+      return true;
     }
     if (event.kind === EVENT_KINDS.SPACE_SEALED_EVENT) {
       const opened = getSpaceE2eeHooks()?.openSealed(event, relayUrl) ?? { status: "declined" as const };
       if (opened.status === "declined") dedup.unmarkSeen(event.id);
-      if (opened.status !== "opened") return;
-      await ingestVerifiedEvent(opened.event, relayUrl, receivedAt, true);
-      return;
+      if (opened.status === "opened") await ingestVerifiedEvent(opened.event, relayUrl, receivedAt, true);
+      return true;
     }
 
     await ingestVerifiedEvent(event, relayUrl, receivedAt, false);
+    return true;
   }
 
   /**
@@ -156,14 +172,8 @@ export function createIngest(
     // Decided from the id: only a committed id can be an encrypted space.
     if (!sealed && !SPACE_E2EE_PLAINTEXT_KINDS.includes(event.kind) && namesEncryptedSpace(event.tags)) return;
 
-    // Step 3b: Reject re-delivered deleted notes/reposts/polls
-    if (
-      (event.kind === EVENT_KINDS.SHORT_TEXT || event.kind === EVENT_KINDS.REPOST ||
-        event.kind === EVENT_KINDS.POLL) &&
-      getState().events.deletedNoteIds[event.id]
-    ) {
-      return;
-    }
+    // Step 3b: Reject re-delivered deleted posts
+    if (DELETED_BY_ID.has(event.kind) && getState().events.deletedNoteIds[event.id]) return;
 
     // Step 3c: Reject re-delivered deleted addressable events (music tracks/albums/etc.)
     // External relays may not process "a" tag deletions, so they re-deliver events
@@ -187,8 +197,10 @@ export function createIngest(
     if (pendingDeleters && pendingDeleters.length > 0) {
       const authorized = pendingDeleters.includes(event.pubkey);
       dispatch(clearPendingDeletion(event.id));
-      if (authorized && (event.kind === EVENT_KINDS.SHORT_TEXT || event.kind === EVENT_KINDS.REPOST)) {
+      if (authorized && DELETED_BY_ID.has(event.kind)) {
         dispatch(trackDeletedNote(event.id));
+        // A poll in a space is part of the chat there.
+        if (event.kind === EVENT_KINDS.POLL && event.tags.some((t) => t[0] === "h")) dispatch(hideMessage(event.id));
         deps.persistence.deleteEvent(event.id).catch(() => {});
         return;
       }
@@ -199,13 +211,18 @@ export function createIngest(
       }
       // An un-react (kind:5 for a kind:7) that arrived before the reaction it
       // retracts — relays don't order across kinds. Drop the reaction instead of
-      // folding it into the aggregate, or the pill would reappear.
-      if (authorized && event.kind === EVENT_KINDS.REACTION) {
+      // folding it into the aggregate, or the pill would reappear. The same for
+      // a poll vote.
+      if (authorized && (event.kind === EVENT_KINDS.REACTION || event.kind === EVENT_KINDS.POLL_RESPONSE)) {
         return;
       }
       // Otherwise (unauthorized deleter, or a kind we don't pre-suppress) fall
       // through and index the event normally.
     }
+
+    // Step 3e: A moderator delete from someone who may not send it, or cannot be
+    // told apart yet, goes no further: nothing of it reaches the store.
+    if (event.kind === EVENT_KINDS.MOD_DELETE_EVENT && !admitModDelete(event, relayUrl)) return;
 
     // Step 4: Dispatch to store (buffered on the burst path — see flushEventPipeline).
     // Reactions (kind:7) and zap receipts (kind:9735) are NOT stored as full

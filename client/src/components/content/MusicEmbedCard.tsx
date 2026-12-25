@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useContext, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useCallback, useContext, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useStore } from "react-redux";
 import { AudioLines, Disc3, FolderOpen, Loader2, Lock, MoreHorizontal, Music, Pause, Play } from "lucide-react";
@@ -10,16 +10,19 @@ import { useAudioPlayer } from "@/features/music/useAudioPlayer";
 import { useResolvedMusic } from "@/features/music/useResolvedMusic";
 import { getTrackImage } from "@/features/music/trackImage";
 import { useResolvedArtist, resolveArtistDetailTarget } from "@/features/music/useResolvedArtist";
-import { RequestAccessButton } from "@/features/music/RequestAccessButton";
+import { LazyRequestAccessButton } from "@/features/music/LazyRequestAccessButton";
+import { useAppSetting } from "@/features/settings/useAppSetting";
 import { resolveMusic } from "@/lib/api/music";
 import { processIncomingEvent } from "@/lib/nostr/eventPipeline";
 import { EVENT_KINDS } from "@/types/nostr";
 import type { MusicAlbum, MusicPlaylist, MusicTrack, MusicView, ProjectType } from "@/types/music";
+import { lazyModal } from "../ui/lazyView";
 import { EmbedDepthContext } from "./embedDepth";
 import { coverKey, MusicEmbedShapeContext, NoteMediaContext } from "./musicEmbedContext";
 
-const LazyMusicEmbedMenu = lazy(() =>
-  import("./MusicEmbedMenu").then((m) => ({ default: m.MusicEmbedMenu })),
+export const LazyMusicEmbedMenu = lazyModal(
+  () => import("./MusicEmbedMenu").then((m) => ({ default: m.MusicEmbedMenu })),
+  "music-embed-menu",
 );
 
 interface MusicEmbedCardProps {
@@ -91,6 +94,8 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
   const item = track ?? album ?? playlist;
   const trackRefs = album?.trackRefs ?? playlist?.trackRefs;
   const image = track ? getTrackImage(track, albums) : (album?.imageUrl ?? playlist?.imageUrl);
+  // With click-to-load the card keeps its placeholder: the cover is anyone's URL.
+  const shownImage = useAppSetting("autoLoadMedia") ? image : undefined;
   const rawArtist = track?.artist ?? album?.artist ?? "";
   const artistPubkeys = track?.artistPubkeys ?? album?.artistPubkeys;
   const artist = useResolvedArtist(rawArtist, artistPubkeys);
@@ -189,9 +194,7 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
   };
 
   const menu = menuOpen && (track || album) && (
-    <Suspense fallback={null}>
-      <LazyMusicEmbedMenu track={track} album={album} onClose={() => setMenuOpen(false)} />
-    </Suspense>
+    <LazyMusicEmbedMenu track={track} album={album} onClose={() => setMenuOpen(false)} />
   );
 
   // ── Not resolved (yet) ──
@@ -227,7 +230,7 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
             </p>
           </div>
         </div>
-        {unavailable && type !== "playlist" && <RequestAccessButton targetRef={addressableId} className="pl-1" />}
+        {unavailable && type !== "playlist" && <LazyRequestAccessButton targetRef={addressableId} className="pl-1" />}
       </div>
     );
   }
@@ -248,8 +251,8 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
           onKeyDown={onKey}
           className="group/poster relative mt-2 block h-[220px] w-[220px] cursor-pointer overflow-hidden rounded-xl border border-border bg-card text-left"
         >
-          {image ? (
-            <img src={image} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
+          {shownImage ? (
+            <img src={shownImage} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
           ) : (
             <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-primary/30 via-card to-surface">
               <Disc3 size={56} className="text-heading/30" />
@@ -295,8 +298,8 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
   }
 
   const cover = (size: string, iconSize: number) =>
-    image && !coverShownAbove ? (
-      <img src={image} alt="" loading="lazy" className={`${size} shrink-0 rounded-lg object-cover`} />
+    shownImage && !coverShownAbove ? (
+      <img src={shownImage} alt="" loading="lazy" className={`${size} shrink-0 rounded-lg object-cover`} />
     ) : coverShownAbove ? null : (
       <div className={`flex ${size} shrink-0 items-center justify-center rounded-lg bg-card`}>
         {type === "playlist" ? (

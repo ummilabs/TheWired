@@ -89,6 +89,52 @@ describe("CLOSED auth-required → AUTH → re-REQ (docs/DM_WIRE_CONTRACT.md §7
     expect(reqs[1][1]).toBe("dm");
   });
 
+  it("asks a slow signer once per challenge, and again only if no signature came", async () => {
+    const { conn, ws, onAuth } = connect();
+    const signed = await onAuth("chal-s");
+    onAuth.mockClear();
+    const answers: ((e: typeof signed | null) => void)[] = [];
+    onAuth.mockImplementation(() => new Promise((resolve) => answers.push(resolve as (typeof answers)[number])));
+    conn.subscribe("a", [{ kinds: [1059] }]);
+    conn.subscribe("b", [{ kinds: [9] }]);
+    ws.receive(["AUTH", "chal-s"]);
+    ws.receive(["CLOSED", "a", "auth-required: x"]);
+    ws.receive(["CLOSED", "b", "auth-required: x"]);
+    conn.tryAuth(); // the replay after login
+    expect(onAuth).toHaveBeenCalledTimes(1);
+
+    answers[0](null); // asked before the signer was there
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuth).toHaveBeenCalledTimes(2);
+    answers[1](null); // nobody asked again
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuth).toHaveBeenCalledTimes(2);
+
+    conn.tryAuth();
+    conn.tryAuth();
+    expect(onAuth).toHaveBeenCalledTimes(3);
+    answers[2](signed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.frames().filter((f) => f[0] === "AUTH")).toHaveLength(1);
+    expect(onAuth).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks about a new challenge once the question about the old one is answered", async () => {
+    const { ws, onAuth } = connect();
+    const [old, next] = [await onAuth("chal-old"), await onAuth("chal-new")];
+    onAuth.mockClear();
+    let answer!: (e: typeof old) => void;
+    onAuth.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    ws.receive(["AUTH", "chal-old"]);
+    ws.receive(["AUTH", "chal-mid"]);
+    ws.receive(["AUTH", "chal-new"]);
+    expect(onAuth).toHaveBeenCalledTimes(1); // one prompt on screen
+    answer(old);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuth.mock.calls.map(([challenge]) => challenge)).toEqual(["chal-old", "chal-new"]);
+    expect(ws.frames().filter((f) => f[0] === "AUTH")).toEqual([["AUTH", next]]);
+  });
+
   it("gives up holding after the wedge timeout so a broken AUTH can't starve the sub", async () => {
     const { conn, ws } = connect();
     conn.subscribe("dm", [{ kinds: [1059] }]);

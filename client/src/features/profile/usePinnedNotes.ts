@@ -3,11 +3,13 @@ import { useAppSelector } from "@/store/hooks";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
-import { eventsSelectors } from "@/store/slices/eventsSlice";
+import { useEventsByIds } from "@/store/eventSelectors";
 import { EVENT_KINDS } from "@/types/nostr";
 import type { NostrEvent } from "@/types/nostr";
 import { useAuthorWriteRelays } from "./useProfileNotes";
-import { isNewerEvent, isTrustedPinList, pinnedIdsFromTags } from "./pinList";
+import { isTrustedList } from "@/lib/nostr/ownLists";
+import { isNewerEvent } from "@/lib/nostr/replaceable";
+import { PIN_LIST_KIND, pinnedIdsFromTags } from "./pinList";
 
 /**
  * Hook to fetch and resolve pinned notes for a profile.
@@ -62,10 +64,11 @@ export function usePinnedNotes(pubkey: string) {
         { kinds: [EVENT_KINDS.PINNED_NOTES], authors: [pubkey], limit: 1 },
       ],
       relayUrls,
+      priority: "lookup",
       onEvent: (event: NostrEvent) => {
         // Signed by the author and not dated far ahead: a forged future copy
         // from any relay the author lists would otherwise hide the real one.
-        if (!isTrustedPinList(event, pubkey)) return;
+        if (!isTrustedList(event, PIN_LIST_KIND, pubkey)) return;
         // Only accept newer replaceable events
         if (latest.current && !isNewerEvent(event, latest.current)) return;
         latest.current = event;
@@ -87,29 +90,22 @@ export function usePinnedNotes(pubkey: string) {
   const pinnedNoteIds = isMe ? ownPinnedIds : foreignPinnedIds;
 
   // Resolve pinned events from the Redux store, newest pin first
-  const allEvents = useAppSelector((s) => s.events);
-  const pinnedEvents = useMemo(() => {
-    const events: NostrEvent[] = [];
-    for (let i = pinnedNoteIds.length - 1; i >= 0; i--) {
-      const event = eventsSelectors.selectById(allEvents, pinnedNoteIds[i]);
-      if (event) events.push(event);
-    }
-    return events;
-  }, [pinnedNoteIds, allEvents]);
+  const newestFirst = useMemo(() => [...pinnedNoteIds].reverse(), [pinnedNoteIds]);
+  const pinnedEvents = useEventsByIds(newestFirst);
 
   // Fetch any missing pinned events from relays (these are kind:1 notes,
   // which flow through the pipeline and get added to Redux automatically)
   useEffect(() => {
     if (pinnedNoteIds.length === 0) return;
 
-    const missingIds = pinnedNoteIds.filter(
-      (id) => !eventsSelectors.selectById(allEvents, id),
-    );
+    const loaded = new Set(pinnedEvents.map((e) => e.id));
+    const missingIds = pinnedNoteIds.filter((id) => !loaded.has(id));
     if (missingIds.length === 0) return;
 
     const subId = subscriptionManager.subscribe({
       filters: [{ ids: missingIds }],
       relayUrls,
+      priority: "lookup",
     });
 
     return () => {

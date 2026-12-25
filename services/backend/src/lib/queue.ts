@@ -47,6 +47,19 @@ export function getTranscodeQueue(): Queue<TranscodeJobData> {
   return queue;
 }
 
+/**
+ * Queue the transcode of an audio file. Its sha is the job's id, so uploads of
+ * the same bytes share one job. BullMQ also ignores an id it remembers from a
+ * finished job; that would leave a file that was deleted and uploaded again
+ * without a ladder, so that memory goes first. A job that is running cannot be
+ * removed, and serves this upload too.
+ */
+export async function enqueueTranscode(data: TranscodeJobData): Promise<void> {
+  const transcodes = getTranscodeQueue();
+  await transcodes.remove(data.sha256);
+  await transcodes.add("transcode", data, { jobId: data.sha256 });
+}
+
 export async function closeTranscodeQueue(): Promise<void> {
   if (queue) {
     await queue.close();

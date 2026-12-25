@@ -32,9 +32,10 @@ function currentItem(addressableId: string) {
 }
 
 async function authed(url: string, method: string, body?: unknown): Promise<Response> {
-  const headers: Record<string, string> = await buildAuthHeaders(url, method);
-  if (body !== undefined) headers["Content-Type"] = "application/json";
-  return fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const sent = body === undefined ? undefined : JSON.stringify(body);
+  const headers: Record<string, string> = await buildAuthHeaders(url, method, { body: sent });
+  if (sent !== undefined) headers["Content-Type"] = "application/json";
+  return fetch(url, { method, headers, body: sent });
 }
 
 function rowFromApi(raw: Record<string, unknown>): SavedAlbumVersion | null {

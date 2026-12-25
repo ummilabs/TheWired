@@ -4,12 +4,14 @@ import { screen, act } from "@testing-library/react";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { login } from "@/store/slices/identitySlice";
 import { listenAccessRequested, listenRequestsHydrated } from "@/store/slices/musicSlice";
-import { LISTEN_REQUEST_COOLDOWN_SEC } from "../listenRequestWire";
+import { LISTEN_REQUEST_COOLDOWN_SEC } from "@ishtarservices/shared-types";
 
+const lookForAnswer = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../listenRequests", () => ({
   requestListenAccess: () => async () => {},
   forgetListenAccessRequest: () => async () => {},
   hydrateListenAccessRequests: () => async () => {},
+  checkListenAccessRequests: () => lookForAnswer,
   loadIncomingListenRequests: () => async () => {},
 }));
 
@@ -52,5 +54,37 @@ describe("RequestAccessButton", () => {
       );
     });
     expect(screen.getByRole("button", { name: /ask again/i })).toBeInTheDocument();
+  });
+
+  it("says that the artist declined, and offers Ask Again 7 days after that", () => {
+    const { store } = renderWithProviders(<RequestAccessButton targetRef={REF} />);
+    signIn(store, ME);
+    const now = Math.floor(Date.now() / 1000);
+    const declined = (declinedAt: number) =>
+      act(() => {
+        const record = { requestedAt: now - LISTEN_REQUEST_COOLDOWN_SEC - 60, eventId: "x", declinedAt };
+        store.dispatch(listenAccessRequested({ targetRef: REF, record }));
+      });
+    declined(now - 60);
+    expect(screen.getByText("Declined by the artist")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    declined(now - LISTEN_REQUEST_COOLDOWN_SEC);
+    expect(screen.getByRole("button", { name: /ask again/i })).toBeInTheDocument();
+  });
+
+  it("looks for an answer until there is one, however long ago they asked", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const requestedAt = now - LISTEN_REQUEST_COOLDOWN_SEC - 60;
+    const { store } = renderWithProviders(<RequestAccessButton targetRef={REF} />);
+    signIn(store, ME);
+    const remember = (record: { requestedAt: number; eventId: string; declinedAt?: number }) =>
+      act(() => {
+        store.dispatch(listenAccessRequested({ targetRef: REF, record }));
+      });
+    lookForAnswer.mockClear();
+    remember({ requestedAt, eventId: "x", declinedAt: now - 60 });
+    expect(lookForAnswer).not.toHaveBeenCalled();
+    remember({ requestedAt, eventId: "x" });
+    expect(lookForAnswer).toHaveBeenCalledTimes(1);
   });
 });

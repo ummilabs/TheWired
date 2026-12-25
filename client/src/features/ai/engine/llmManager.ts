@@ -33,6 +33,9 @@ const providers = new Map<string, LLMProvider>();
 const apiKeys = new Map<string, string>(); // id → key (kept here, NEVER in Redux)
 const configs = new Map<string, AIProviderConfig>();
 let activePubkey: string | null = null;
+/** Whether the account's stored list has been read. It is stored as a whole, so before that
+ *  a save would replace it. */
+let listRead = false;
 /**
  * Bumped by every load and reset. Async paths re-check it after EVERY await and
  * bail when superseded — otherwise a load still in flight across an account
@@ -60,7 +63,7 @@ function buildProvider(config: AIProviderConfig): LLMProvider {
 }
 
 async function persistConfigs(): Promise<void> {
-  if (!activePubkey) return;
+  if (!activePubkey || !listRead) return;
   // The built-in engine is runtime state, never a stored provider: its address
   // and key change on every launch.
   const list = [...configs.values()].filter((c) => c.id !== MANAGED_PROVIDER_ID);
@@ -76,16 +79,22 @@ function syncReduxConfigs(): void {
   store.dispatch(setProviders([...configs.values()]));
 }
 
-/** Load every stored provider for the active account (on login / account switch). */
+/** Load every stored provider for the active account (on login / account switch).
+ *  Rejects when the keychain can't be read. */
 export async function loadProvidersForAccount(pubkey: string): Promise<void> {
   const gen = ++generation; // supersede any load still in flight (audit #49)
-  activePubkey = pubkey;
-  providers.clear();
+  // The built-in engine is in no stored list: it stays when the same account's is read again.
+  const kept = activePubkey === pubkey ? MANAGED_PROVIDER_ID : null;
+  for (const map of [providers, configs]) {
+    for (const id of map.keys()) if (id !== kept) map.delete(id);
+  }
   apiKeys.clear();
-  configs.clear();
+  activePubkey = pubkey;
+  listRead = false;
 
   const raw = await getSecret(llmProvidersKey(pubkey));
   if (gen !== generation) return; // superseded while reading the blob
+  listRead = true;
   if (raw) {
     try {
       const blob = JSON.parse(raw) as StoredConfig;
@@ -93,7 +102,7 @@ export async function loadProvidersForAccount(pubkey: string): Promise<void> {
         if (config.id === MANAGED_PROVIDER_ID) continue; // reserved id
         configs.set(config.id, config);
         if (config.keyRequired) {
-          const key = await getSecret(llmApiKeySecret(pubkey, config.id));
+          const key = await getSecret(llmApiKeySecret(pubkey, config.id)).catch(() => null);
           if (gen !== generation) return; // superseded mid-keychain-read
           if (key) apiKeys.set(config.id, key);
         }
@@ -105,7 +114,20 @@ export async function loadProvidersForAccount(pubkey: string): Promise<void> {
   }
   syncReduxConfigs();
   // Verify each provider in the background (populates status + model lists).
-  for (const id of configs.keys()) void testProvider(id);
+  for (const id of configs.keys()) if (id !== MANAGED_PROVIDER_ID) void testProvider(id);
+}
+
+/** For what goes by the stored list, or saves it: see that it has been read. The keychain can
+ *  have been locked at login. Returns the account. */
+async function needList(): Promise<string> {
+  const pubkey = activePubkey;
+  if (!pubkey) throw new Error("Log in before configuring AI providers.");
+  if (!listRead) await loadProvidersForAccount(pubkey).catch(() => {});
+  // Unread also when another load came in between.
+  if (!listRead || activePubkey !== pubkey) {
+    throw new Error("Your saved AI providers can't be read. Unlock your keychain and try again.");
+  }
+  return pubkey;
 }
 
 /** Add or update a provider. Persists the (optional) key to the keychain. */
@@ -113,10 +135,10 @@ export async function upsertProvider(
   input: Omit<AIProviderConfig, "id"> & { id?: string },
   apiKey?: string | null,
 ): Promise<string> {
-  if (!activePubkey) throw new Error("Log in before configuring AI providers.");
   if (input.id === MANAGED_PROVIDER_ID) {
     throw new Error("The built-in engine is managed from Settings → AI.");
   }
+  const pubkey = await needList();
   const gen = generation;
   const id = input.id ?? nanoid(8);
   const config: AIProviderConfig = { ...input, id };
@@ -126,10 +148,10 @@ export async function upsertProvider(
     const trimmed = apiKey?.trim() ?? "";
     if (trimmed) {
       apiKeys.set(id, trimmed);
-      await setSecret(llmApiKeySecret(activePubkey, id), trimmed);
+      await setSecret(llmApiKeySecret(pubkey, id), trimmed);
     } else {
       apiKeys.delete(id);
-      await deleteSecret(llmApiKeySecret(activePubkey, id));
+      await deleteSecret(llmApiKeySecret(pubkey, id));
     }
   }
   // Account switched / reset while the keychain write was in flight: don't
@@ -158,9 +180,11 @@ export async function removeProvider(id: string): Promise<void> {
   }
 }
 
-/** Detect local engines (Ollama / LM Studio) and add any not already present. */
+/** Detect local engines (Ollama / LM Studio) and add any not already present. Rejects when
+ *  the saved ones can't be read. */
 export async function detectAndAddLocalEngines(): Promise<number> {
   const detected = await detectLocalEngines();
+  if (detected.length > 0) await needList();
   let added = 0;
   for (const engine of detected) {
     const exists = [...configs.values()].some(
@@ -302,6 +326,7 @@ export function resetLLMManager(): void {
   apiKeys.clear();
   configs.clear();
   activePubkey = null;
+  listRead = false;
   store.dispatch(setProviders([]));
   store.dispatch(clearProviderStatus());
 }

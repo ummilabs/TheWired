@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { NostrEvent } from "../../../types/nostr";
 
 // --- Mocks (hoisted before profileCache imports them) ---
@@ -15,6 +16,12 @@ vi.mock("../relayManager", () => ({
   },
 }));
 
+// No Web Worker in tests: the same check on this thread.
+vi.mock("../verifyWorkerBridge", async () => {
+  const { verifyEventSync } = await import("../verifyEvent");
+  return { verifyBridge: { verify: vi.fn(async (event: NostrEvent) => verifyEventSync(event)) } };
+});
+
 vi.mock("../../db/profileStore", () => ({
   getProfile: vi.fn(async () => undefined), // IDB miss by default
   putProfile: vi.fn(async () => {}),
@@ -27,6 +34,7 @@ vi.mock("../../api/profiles", async (importOriginal) => {
 
 import { profileCache } from "../profileCache";
 import { relayManager } from "../relayManager";
+import { verifyBridge } from "../verifyWorkerBridge";
 import { batchProfiles } from "../../api/profiles";
 import { getProfile } from "../../db/profileStore";
 
@@ -256,5 +264,137 @@ describe("profileCache IDB read coalescing", () => {
     profileCache.subscribe(PK.b, () => {});
     profileCache.subscribe(PK.a, () => {}); // duplicate — coalesced
     expect(getProfileMock).toHaveBeenCalledTimes(2); // a, b
+  });
+});
+
+describe("profileCache — more profiles than one REQ may ask for", () => {
+  const pks = Array.from({ length: 1_100 }, (_, i) => i.toString(16).padStart(64, "0"));
+  const authorsOf = (call: number) => subscribeMock.mock.calls[call][0].filters[0].authors as string[];
+  const eose = async (call: number) => {
+    const opts = subscribeMock.mock.calls[call][0];
+    for (const url of opts.relayUrls) opts.onEOSE("sub_test", url);
+    await wait(0); // the profiles that came before it are checked first
+  };
+  beforeEach(() => {
+    // Every relay asked is connected, so a batch ends when all have answered.
+    (relayManager.getAllConnections as unknown as Mock).mockReturnValue({ get: () => ({ getStatus: () => "connected" }) });
+  });
+  afterEach(() => {
+    (relayManager.getAllConnections as unknown as Mock).mockReturnValue(new Map());
+  });
+  const askAll = async () => {
+    const stops = pks.map((pk) => profileCache.subscribe(pk, () => {}));
+    await vi.waitFor(() => expect(subscribeMock).toHaveBeenCalled(), { timeout: 5_000 });
+    return () => stops.forEach((stop) => stop());
+  };
+
+  it("asks for 500 at a time, one REQ after the other, and for everyone in the end", async () => {
+    const stop = await askAll();
+    expect(subscribeMock).toHaveBeenCalledTimes(1);
+    expect(authorsOf(0)).toHaveLength(500);
+    await eose(0);
+    expect(subscribeMock).toHaveBeenCalledTimes(2);
+    await eose(1);
+    expect(subscribeMock).toHaveBeenCalledTimes(3);
+    expect(authorsOf(2)).toHaveLength(100);
+    await eose(2);
+    expect(subscribeMock).toHaveBeenCalledTimes(3);
+    expect(new Set([0, 1, 2].flatMap(authorsOf)).size).toBe(1_100);
+    stop();
+  });
+
+  it("skips a later profile that arrived meanwhile, and asks nothing more after a logout", async () => {
+    const stop = await askAll();
+    const later = pks.find((pk) => !authorsOf(0).includes(pk))!;
+    profileCache.handleProfileEvent(kind0(later, 10, "early"));
+    await eose(0);
+    expect(authorsOf(1)).not.toContain(later);
+    profileCache.clear();
+    await eose(1);
+    expect(subscribeMock).toHaveBeenCalledTimes(2);
+    stop();
+  });
+});
+
+describe("profileCache — a profile from a relay counts only with its author's signature", () => {
+  const key = generateSecretKey();
+  const author = getPublicKey(key);
+  const closeMock = relayManager.closeSubscription as unknown as Mock;
+  const profile = (name: string, created_at: number): NostrEvent => ({
+    ...finalizeEvent({ kind: 0, created_at, tags: [], content: JSON.stringify({ name }) }, key),
+  });
+  /** What the relays of this lookup do. */
+  const asked = async () => {
+    const stop = profileCache.subscribe(author, () => {});
+    await vi.waitFor(() => expect(subscribeMock).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    const opts = subscribeMock.mock.calls[0][0];
+    return {
+      stop,
+      relays: opts.relayUrls as string[],
+      sends: (event: unknown, relay: string) => opts.onEvent(event, relay),
+      isDone: (relay: string) => opts.onEOSE("sub_test", relay),
+    };
+  };
+  beforeEach(() => {
+    closeMock.mockClear();
+    (verifyBridge.verify as unknown as Mock).mockClear();
+    (relayManager.getAllConnections as unknown as Mock).mockReturnValue({ get: () => ({ getStatus: () => "connected" }) });
+  });
+  afterEach(() => {
+    (relayManager.getAllConnections as unknown as Mock).mockReturnValue(new Map());
+  });
+
+  it("leaves a made-up profile out, however new it claims to be, and goes on looking", async () => {
+    const lookup = await asked();
+    lookup.sends({ ...profile("made up", 900), sig: "0".repeat(128) }, lookup.relays[0]);
+    lookup.sends({ ...profile("real", 100), content: JSON.stringify({ name: "changed" }) }, lookup.relays[0]);
+    lookup.sends({ kind: 0, pubkey: author }, lookup.relays[0]);
+    await wait(0);
+    expect(profileCache.getCached(author)).toBeNull();
+    expect(closeMock).not.toHaveBeenCalled();
+
+    lookup.sends(profile("real", 100), lookup.relays[1]);
+    await wait(0);
+    expect(profileCache.getCached(author)?.name).toBe("real");
+    expect(closeMock).toHaveBeenCalledTimes(1);
+    lookup.stop();
+  });
+
+  it("takes the right copy after a spoilt one of the same event, and checks one event once", async () => {
+    const lookup = await asked();
+    const real = profile("real", 100);
+    lookup.sends({ ...real, sig: "0".repeat(128) }, lookup.relays[0]);
+    lookup.sends(real, lookup.relays[1]);
+    lookup.sends(real, lookup.relays[2]);
+    await wait(0);
+    expect(profileCache.getCached(author)?.name).toBe("real");
+    expect(verifyBridge.verify).toHaveBeenCalledTimes(2);
+    lookup.stop();
+  });
+
+  it("waits for the check when every relay is done", async () => {
+    const lookup = await asked();
+    let checked = (_valid: boolean) => {};
+    (verifyBridge.verify as unknown as Mock).mockReturnValueOnce(new Promise<boolean>((done) => { checked = done; }));
+    lookup.sends(profile("real", 100), lookup.relays[0]);
+    for (const relay of lookup.relays) lookup.isDone(relay);
+    await wait(0);
+    expect(closeMock).not.toHaveBeenCalled();
+    checked(true);
+    await wait(0);
+    expect(profileCache.getCached(author)?.name).toBe("real");
+    expect(closeMock).toHaveBeenCalledTimes(1);
+    lookup.stop();
+  });
+
+  it("does not take a profile whose check failed to run", async () => {
+    const lookup = await asked();
+    (verifyBridge.verify as unknown as Mock).mockRejectedValueOnce(new Error("Verification timeout"));
+    lookup.sends(profile("real", 100), lookup.relays[0]);
+    for (const relay of lookup.relays) lookup.isDone(relay);
+    await wait(0);
+    expect(profileCache.getCached(author)).toBeNull();
+    expect(closeMock).toHaveBeenCalledTimes(1);
+    lookup.stop();
   });
 });

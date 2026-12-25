@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { failureReason } from "./failureReason.js";
 import { getRedis } from "./redis.js";
 import { jobLockSkips, runInstrumentedJob } from "./metrics/index.js";
 
@@ -162,7 +163,7 @@ export function startLockedInterval(opts: LockedIntervalOptions): { stop: () => 
     } catch (err) {
       // Workers already log their own failures; this is the backstop so one
       // bad pass can never kill the interval.
-      console.error(`[workerLock] ${name} failed:`, (err as Error).message);
+      console.error(`[workerLock] ${name} failed:`, failureReason(err));
     }
   }
 

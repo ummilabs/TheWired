@@ -12,7 +12,6 @@ import { FRIENDS_FEED_ID } from "../friends/friendsFeedConstants";
 import { FeedPrefsButton } from "../friends/FeedPrefsButton";
 import { EVENT_KINDS } from "../../types/nostr";
 import type { NostrEvent } from "../../types/nostr";
-import { EnhancedVideoPlayer } from "../media/EnhancedVideoPlayer";
 import { useZap } from "../wallet/WalletProvider";
 import { parseVideoEvent, selectVideoSource } from "../media/imetaParser";
 import { orientationFromDimString } from "../../components/media";
@@ -23,16 +22,33 @@ import { extractMediaUrls, stripMediaUrls } from "../../lib/media/mediaUrlParser
 import { tokenizeEventMediaUrl } from "../../lib/media/eventMedia";
 import { useMediaGrant } from "../../lib/media/mediaGrant";
 import { matchEmbed, type EmbedMatch, type EmbedPlatform } from "../../lib/content/embedPatterns";
+import { httpUrl } from "@ishtarservices/core";
 import { downloadMedia } from "../../components/ui/MediaLightbox";
 import { useAnchoredScrollRestore } from "../../hooks/useAnchoredScrollRestore";
 import { readFeedScroll, writeFeedScroll } from "../../hooks/feedScrollMemory";
 import { MEDIA_GRID_COLUMNS, toRows, useGridColumns } from "../../hooks/useGridColumns";
 import { useFeedPagination } from "./useFeedPagination";
 import { FeedToolbar } from "./FeedToolbar";
+import { useNoteActions } from "./useNoteActions";
+import { useNoteEngagement } from "./useNoteEngagement";
+import { useEngagementRange } from "../profile/engagementCollector";
+import { useAppSetting } from "../settings/useAppSetting";
+import { ContentWarning } from "../../components/content/ContentWarning";
+import { EmbedFrame } from "../../components/content/EmbedFrame";
 import { LoadMoreButton } from "./LoadMoreButton";
 import { VirtualFeed, type VirtualFeedHandle } from "../../components/virtual/VirtualFeed";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 import { ModalBoundary } from "@/components/ui/ModalBoundary";
+import { lazyView } from "@/components/ui/lazyView";
+import { PanelLoading } from "@/components/ui/LazyFallbacks";
+
+// Only the expanded view plays video with it: not part of startup.
+const EnhancedVideoPlayer = lazyView(
+  () => import("../media/EnhancedVideoPlayer").then((m) => ({ default: m.EnhancedVideoPlayer })),
+  <div className="flex aspect-video w-full">
+    <PanelLoading />
+  </div>,
+);
 
 const feedLog = createLogger("feed");
 
@@ -74,7 +90,7 @@ function eventToMediaItems(event: NostrEvent): MediaItem[] {
   if (event.kind === EVENT_KINDS.PICTURE) {
     const url =
       event.tags.find((t) => t[0] === "url")?.[1] ?? event.content.trim();
-    if (!url || !url.startsWith("http")) return [];
+    if (!httpUrl(url)) return [];
     return [{ key: `${event.id}:img`, type: "image", url: tokenizeEventMediaUrl(url, event), event }];
   }
 
@@ -201,6 +217,8 @@ const ImageThumbnail = memo(function ImageThumbnail({
   onClick: () => void;
 }) {
   const [errored, setErrored] = useState(false);
+  // Click-to-load: the tile opens the picture, so it holds an icon till then.
+  const autoLoad = useAppSetting("autoLoadMedia");
 
   return (
     <div className="flex flex-col overflow-hidden rounded-lg border border-border bg-surface">
@@ -208,7 +226,7 @@ const ImageThumbnail = memo(function ImageThumbnail({
         onClick={onClick}
         className="group relative w-full shrink-0"
       >
-        {errored ? (
+        {errored || !autoLoad ? (
           <div className="flex aspect-square w-full items-center justify-center bg-surface">
             <ImageIcon size={32} className="text-muted" />
           </div>
@@ -392,7 +410,8 @@ const VideoThumbnail = memo(function VideoThumbnail({
   onClick: () => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const hasPoster = !!item.thumbnailUrl;
+  const autoLoad = useAppSetting("autoLoadMedia");
+  const hasPoster = autoLoad && !!item.thumbnailUrl;
   // Non-sticky window: mount the frame loader only while on/near screen, unmount
   // when it scrolls well away — that's what releases the queue slot + connection.
   const near = useNearViewport(containerRef, "600px", false);
@@ -425,7 +444,7 @@ const VideoThumbnail = memo(function VideoThumbnail({
               loading="lazy"
               className="h-full w-full object-cover"
             />
-          ) : near ? (
+          ) : near && autoLoad ? (
             <LazyVideoFrame url={item.url} />
           ) : (
             <div className="flex h-full w-full items-center justify-center bg-surface">
@@ -476,7 +495,7 @@ const EmbedThumbnail = memo(function EmbedThumbnail({
 }) {
   const embed = item.embed!;
   const style = PLATFORM_ICONS[embed.platform];
-  const hasThumb = embed.platform === "youtube";
+  const hasThumb = useAppSetting("autoLoadMedia") && embed.platform === "youtube";
 
   return (
     <div className="flex flex-col overflow-hidden rounded-lg border border-border bg-surface">
@@ -560,14 +579,10 @@ function ExpandedEmbedView({
         {embed.embedUrl && !iframeError ? (
           <div className="w-full max-w-3xl">
             <div className={getEmbedAspect(embed.platform)}>
-              <iframe
-                src={embed.embedUrl}
+              <EmbedFrame
+                embed={embed}
                 title={`${PLATFORM_LABELS[embed.platform]} embed`}
                 className="absolute inset-0 h-full w-full rounded-lg"
-                sandbox="allow-scripts allow-same-origin allow-popups"
-                loading="lazy"
-                allowFullScreen
-                allow="autoplay; encrypted-media"
                 onError={() => setIframeError(true)}
               />
             </div>
@@ -627,6 +642,17 @@ function ExpandedVideoView({
 }) {
   const { profile } = useProfile(item.event.pubkey);
   const { openZap } = useZap();
+  const { like, canInteract } = useNoteActions(item.event);
+  const { liked } = useNoteEngagement(item.event.id);
+  // The grid does not follow reactions. Ask for this event's, so a like given
+  // earlier or elsewhere shows, and pressing Like takes it back.
+  const likeRelay = useAppSelector((s) => {
+    const space = s.spaces.list.find((sp) => sp.id === s.spaces.activeSpaceId);
+    return space?.mode === "read-write" ? space.hostRelay : undefined;
+  });
+  const likeRelays = useMemo(() => (likeRelay ? [likeRelay] : undefined), [likeRelay]);
+  const reportVisible = useEngagementRange(likeRelays, item.event.id);
+  useEffect(() => reportVisible([item.event.id], 0), [reportVisible, item.event.id, likeRelays]);
   const authorName =
     profile?.display_name ||
     profile?.name ||
@@ -667,6 +693,8 @@ function ExpandedVideoView({
               : "aspect-video w-full"
           }
           onZap={() => openZap({ recipientPubkey: item.event.pubkey, event: item.event })}
+          liked={liked}
+          onLike={canInteract ? like : undefined}
         />
       </div>
       {text && (
@@ -786,7 +814,7 @@ export function rowIndexOfTile(rows: readonly { items: { key: string }[] }[], ti
 export function MediaFeed() {
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const isFriendsFeed = activeSpaceId === FRIENDS_FEED_ID;
-  // The Feed gets mute/hidden/word filtering; spaces keep the plain selector.
+  // The Feed also leaves out accounts hidden on this device.
   const mediaEvents = useAppSelector(
     isFriendsFeed ? selectFriendsFeedMediaEvents : selectSpaceMediaEvents,
   );
@@ -794,11 +822,6 @@ export function MediaFeed() {
   const [activeItem, setActiveItem] = useState<MediaItem | null>(null);
   const [filter, setFilter] = useState<FilterTab>("all");
   const { meta, refresh, loadMore } = useFeedPagination("media");
-  // The media channel only subscribes to dedicated media kinds (20/21/22/34235),
-  // so note-derived media + embeds only appear once kind:1 notes are fetched and
-  // cross-indexed (eventPipeline). Ensure notes are fetched too — this is a no-op
-  // when they're already loaded (guarded on event count), so it doesn't refetch.
-  useFeedPagination("notes");
   const { scrollPaddingClass } = usePlaybackBarSpacing();
 
   // Media URLs are tokenized at parse time; re-derive when the grant lands.
@@ -911,18 +934,37 @@ export function MediaFeed() {
       >
         {row.items.map((item) => (
           <ItemBoundary key={item.key} id={item.key} label="media-tile" noun="media">
-            {item.type === "embed" ? (
-              <EmbedThumbnail item={item} onClick={() => handleExpand(item)} />
-            ) : item.type === "video" ? (
-              <VideoThumbnail item={item} onClick={() => handleExpand(item)} />
-            ) : (
-              <ImageThumbnail item={item} onClick={() => handleExpand(item)} />
-            )}
+            <ContentWarning
+              event={item.event}
+              shape="square"
+              whileCovered={
+                <div className="p-2">
+                  <AuthorBadge pubkey={item.event.pubkey} />
+                </div>
+              }
+            >
+              {item.type === "embed" ? (
+                <EmbedThumbnail item={item} onClick={() => handleExpand(item)} />
+              ) : item.type === "video" ? (
+                <VideoThumbnail item={item} onClick={() => handleExpand(item)} />
+              ) : (
+                <ImageThumbnail item={item} onClick={() => handleExpand(item)} />
+              )}
+            </ContentWarning>
           </ItemBoundary>
         ))}
       </div>
     ),
     [handleExpand],
+  );
+
+  const loadMoreButton = (
+    <LoadMoreButton
+      isLoading={meta.isLoadingMore}
+      hasMore={meta.hasMore}
+      onLoadMore={loadMore}
+      error={meta.loadMoreError}
+    />
   );
 
   return (
@@ -967,10 +1009,11 @@ export function MediaFeed() {
       {/* Grid */}
       <div ref={attachScroller} className={`flex-1 overflow-y-auto p-4 ${scrollPaddingClass}`}>
         {filteredItems.length === 0 ? (
-          <div className="flex h-full items-center justify-center">
+          <div className="flex h-full flex-col items-center justify-center">
             <p className="text-sm text-muted">
               No media yet from space members
             </p>
+            {meta.hasMore && !meta.isRefreshing && loadMoreButton}
           </div>
         ) : (
           <>
@@ -989,12 +1032,7 @@ export function MediaFeed() {
               }
             />
             {/* Everything fetched is in the grid; older media comes from the relay. */}
-            <LoadMoreButton
-              isLoading={meta.isLoadingMore}
-              hasMore={meta.hasMore}
-              onLoadMore={loadMore}
-              error={meta.loadMoreError}
-            />
+            {loadMoreButton}
           </>
         )}
       </div>

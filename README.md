@@ -2,7 +2,7 @@
 
 Decentralized Nostr-native media platform -- streaming, messaging, music, voice/video calls, long-form content, zaps, an AI assistant, and self-hostable spaces in a desktop app. Built with Tauri v2, React 19, and the Nostr protocol.
 
-Current version: **v0.7.2**. Auto-updating Tauri desktop app with macOS, Windows, and Linux builds.
+Auto-updating Tauri desktop app with macOS, Windows, and Linux builds: see [Releases](https://github.com/ummilabs/TheWired/releases) for the current version.
 
 ## Architecture
 
@@ -20,7 +20,7 @@ Current version: **v0.7.2**. Auto-updating Tauri desktop app with macOS, Windows
 | LiveKit | - | 7880 | WebRTC SFU for voice/video channels |
 | Embedded Relay | Rust (in-client) | 7787 | Optional self-hosted NIP-29 relay running in-process (SQLite), exposed via Cloudflare tunnel |
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design document. Feature deep-dives: [docs/AI_ENGINE.md](./docs/AI_ENGINE.md), [docs/DECENTRALIZED_SPACES.md](./docs/DECENTRALIZED_SPACES.md), [docs/NIP17_GROUP_ROOMS.md](./docs/NIP17_GROUP_ROOMS.md), [docs/DM_WIRE_CONTRACT.md](./docs/DM_WIRE_CONTRACT.md), [docs/E2EE_CALLS.md](./docs/E2EE_CALLS.md), [docs/MEDIA_STORAGE.md](./docs/MEDIA_STORAGE.md), [docs/MUSIC_VISIBILITY.md](./docs/MUSIC_VISIBILITY.md), [docs/MUSIC_LIBRARY_SYNC.md](./docs/MUSIC_LIBRARY_SYNC.md).
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design document. Feature deep-dives: [docs/AI_ENGINE.md](./docs/AI_ENGINE.md), [docs/DECENTRALIZED_SPACES.md](./docs/DECENTRALIZED_SPACES.md), [docs/NIP17_GROUP_ROOMS.md](./docs/NIP17_GROUP_ROOMS.md), [docs/DM_WIRE_CONTRACT.md](./docs/DM_WIRE_CONTRACT.md), [docs/VOICE_CONTRACT.md](./docs/VOICE_CONTRACT.md), [docs/E2EE_CALLS.md](./docs/E2EE_CALLS.md), [docs/MEDIA_STORAGE.md](./docs/MEDIA_STORAGE.md), [docs/MUSIC_VISIBILITY.md](./docs/MUSIC_VISIBILITY.md), [docs/MUSIC_LIBRARY_SYNC.md](./docs/MUSIC_LIBRARY_SYNC.md).
 
 ## Requirements
 
@@ -47,7 +47,8 @@ See [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for full
 ```bash
 git clone https://github.com/ummilabs/TheWired.git
 cd TheWired
-cp .env.example .env   # Edit .env with your credentials
+cp .env.example .env                                     # Docker stack: set LIVEKIT_API_SECRET
+cp services/backend/.env.example services/backend/.env   # the backend, which runs outside Docker
 pnpm install
 ```
 
@@ -135,22 +136,23 @@ DX, so `pnpm dev` is preferred for active development.
 | `pnpm dev:down` | Stop the managed app processes (infra stays up) |
 | `pnpm dev:down:infra` | Stop Postgres + Redis + Meilisearch |
 | `pnpm reports:list` / `show` / `resolve` / `lift` / `restore` | Operator CLI for the user-report queue (same service functions as the admin routes) |
+| `pnpm music:rebuild-index` | Write the music search index, its counts and the profile ranking fields again from Postgres. Host only: maintenance has no HTTP route |
 | `pnpm build` | Build all packages |
 | `pnpm typecheck` | TypeScript check all packages |
 | `cd client && pnpm tauri build` | Production desktop app bundle |
 
 ## Testing
 
-The project has a test suite covering every service plus the shared `core` package. Approximate sizes as of v0.7.2:
+The project has a test suite covering every service plus the shared `core` package. Approximate sizes in December 2026:
 
 | Suite | Tests | Needs |
 |-------|-------|-------|
-| `packages/core` (Vitest) | ~260 | Nothing |
-| Client (Vitest) | ~1,950 | Nothing |
-| Backend (Vitest + Fastify inject) | ~790 | PostgreSQL |
-| Gateway (Go) | 84 | Nothing |
-| Relay (Rust) | ~140 unit + ~60 integration | Integration tests need PostgreSQL |
-| Client E2E (Playwright) | 11 | Full stack |
+| `packages/core` (Vitest) | ~530 | Nothing |
+| Client (Vitest) | ~5,100 | Nothing |
+| Backend (Vitest + Fastify inject) | ~2,150 | PostgreSQL |
+| Gateway (Go) | ~200 | Nothing |
+| Relay (Rust) | ~400, and ~450 with the `embedded` feature | Integration tests need PostgreSQL |
+| Client E2E (Playwright) | ~25 | Full stack |
 
 ### Quick Start
 
@@ -221,7 +223,7 @@ No setup required -- uses Go stdlib `testing` + `net/http/httptest`. Covers NIP-
 pnpm test:relay             # or: cd services/relay && cargo test
 ```
 
-Unit tests (inline `#[cfg(test)]` modules) need no setup. They cover event serialization, schnorr verification, filter matching, the membership / moderation / gift-wrap gates, NIP-42 and the SQLite backend. The integration tests in `services/relay/tests/` need PostgreSQL (default test DB, or `TEST_DATABASE_URL`) and skip with a printed warning when it is unreachable. `db_parity.rs` runs the same operations through the SQLite and Postgres backends and checks they agree; its SQLite half always runs.
+Unit tests (inline `#[cfg(test)]` modules) need no setup. They cover event serialization, schnorr verification, filter matching, the membership / moderation / gift-wrap gates, NIP-42 and the SQLite backend. The integration tests in `services/relay/tests/` need PostgreSQL. They skip with a printed warning when the default test DB is unreachable; a database named through `TEST_DATABASE_URL` is required, and they fail without it. `db_parity.rs` runs the same operations through the SQLite and Postgres backends and checks they agree; its SQLite half always runs.
 
 #### Core package (Vitest)
 
@@ -265,15 +267,15 @@ Tests run automatically on push and pull request via GitHub Actions (`.github/wo
 
 | Job | What runs | Infrastructure |
 |-----|-----------|----------------|
-| **Client** | `pnpm test:client` + coverage | None |
+| **Client** | `pnpm test:core`, then `pnpm test:client` (with coverage on pull requests) | None |
 | **Client Build + Bundle Budget** | `tsc -b && vite build`, then per-chunk raw/gzip sizes against `client/bundle-budget.json` (table in the job summary) | None |
 | **Client Accessibility** | `pnpm lint` (jsx-a11y ratchet), then axe + keyboard checks in Chromium | None (Vite dev server only) |
 | **Gateway** | `go test ./... -v -count=1` | None |
-| **Relay** | `cargo test` (unit + integration) | PostgreSQL (service container) |
-| **Backend** | `pnpm test:backend` (Fastify inject) | PostgreSQL (service container) |
+| **Relay** | `cargo test` (unit + integration), then again with `--features embedded` | PostgreSQL (`tools/ci/start-postgres.sh`) |
+| **Backend** | `pnpm test:backend` (Fastify inject) | PostgreSQL (`tools/ci/start-postgres.sh`) |
 | **Typecheck** | `pnpm typecheck` | None |
 
-All jobs run in parallel. Backend and relay tests get a fresh PostgreSQL 16 container per run. The `core` package tests and the full-stack Playwright E2E specs are not in CI yet; the accessibility spec is, because it runs without a backend.
+All jobs run in parallel. Backend and relay tests get a fresh PostgreSQL 16 container per run. The full-stack Playwright E2E specs are not in CI yet; the accessibility spec is, because it runs without a backend.
 
 The bundle budget (`client/bundle-budget.json`) has a tight line for the startup payload (`initial:js`: the entry script plus its modulepreloads), totals for JS and CSS, a line for each deliberately large lazy chunk (the media SDK, HLS), and a per-file ceiling for every other lazy chunk. A PR fails when a line is exceeded, for example when a static import pulls a lazy library back into startup, or when a line no longer matches anything in the build. If a change is intended, edit the budget in the same PR; `pnpm size:client --update` re-records the existing lines from the current build. The accessibility gates and their baseline are described in [`docs/A11Y_BASELINE.md`](docs/A11Y_BASELINE.md).
 
@@ -300,6 +302,7 @@ TheWiredV1/
 │   │   │   ├── emoji/             # Emoji picker, custom emoji sets
 │   │   │   ├── friends/           # Friends Feed virtual space (follow list aggregation, feed prefs)
 │   │   │   ├── identity/          # Login, multi-account switcher, profile card
+│   │   │   ├── links/             # Links that open the app (nostr:, thewired:)
 │   │   │   ├── listenTogether/    # Synced playback sessions (now playing, vote-skip, DJ transfer)
 │   │   │   ├── longform/          # Kind:30023 article reader + rich editor (drafts stay local in IndexedDB)
 │   │   │   ├── media/             # Video playback (HLS via hls.js) + shared MediaStage tile layout for calls/voice
@@ -358,7 +361,7 @@ TheWiredV1/
 │   │       ├── services/          # Business logic (35 service modules)
 │   │       ├── workers/           # Background jobs (9 workers + ingestHandlers)
 │   │       ├── db/schema/         # Drizzle ORM tables (app schema, 40+ tables)
-│   │       ├── db/migrations/     # SQL migrations (0001-0035)
+│   │       ├── db/migrations/     # SQL migrations
 │   │       ├── middleware/        # Auth context, error handler, Blossom auth
 │   │       ├── scripts/           # Operator CLIs (reports) + backfills (transcodes, cover variants)
 │   │       └── lib/               # Redis, Meilisearch, Nostr utils, transcode, media tokens, SSRF guard
@@ -421,7 +424,6 @@ TheWiredV1/
 | livekit-server-sdk | Voice/video room tokens + management |
 | web-push | Web push notifications |
 | zod | Request validation |
-| pino | Structured logging |
 
 ### Relay (Rust)
 | Crate | Purpose |
@@ -458,10 +460,10 @@ TheWiredV1/
 | 30023 | NIP-23 | Long-form articles |
 | 1068 / 1018 | NIP-88 | Polls / poll responses |
 | 1111 | NIP-22 | Comments (rendered when embedded; no comment UI yet) |
+| 62 | NIP-62 | Request to vanish (the relay deletes the account's events and keeps them out) |
 | 1984 | NIP-56 | Reports (ingested by the backend into the moderation queue) |
 | 30311 | NIP-53 | Live streams (indexed; no player UI yet) |
-| 1311 | NIP-53 | Live chat (used in voice/video channels) |
-| 30312 / 10312 | NIP-53 | Interactive room metadata / room presence (voice channels) |
+| 1311 | NIP-53 | Live chat (voice/video channels subscribe to it; nothing shows or sends it yet) |
 | 1059 | NIP-17 | Gift wraps (encrypted DMs, friend requests, call invites, group rooms) |
 | 13 | NIP-17 | Seals (intermediate encryption layer) |
 | 14 / 15 | NIP-17 | Rumors: DM message / encrypted file message |
@@ -660,7 +662,8 @@ Real-time voice and video via LiveKit SFU, plus 1:1 DM WebRTC calls.
 
 **Backend:**
 - `livekitService`: token generation, room management
-- `/voice` routes: `POST /voice/token` (room join), `GET /voice/rooms/:id/participants`, presence helpers
+- `/voice` routes: tokens for channels and calls, who is in a channel (`GET /voice/rooms/:spaceId`), kick and mute ([docs/VOICE_CONTRACT.md](./docs/VOICE_CONTRACT.md))
+- `temporaryChannelSweep` worker: removes a temporary channel after ten minutes without anybody in it
 - LiveKit service added to `docker-compose.yml` (port 7880, TURN on 7881/7882)
 - `config/livekit.yaml` for SFU configuration
 
@@ -685,11 +688,12 @@ Real-time voice and video via LiveKit SFU, plus 1:1 DM WebRTC calls.
 Content-addressed decentralized file storage built into the Fastify backend.
 
 - **BUD-01:** `GET/HEAD /<sha256>` blob retrieval with protected blob access
-- **BUD-02:** `PUT /upload`, `DELETE /<sha256>`, `GET /list/<pubkey>`
+- **BUD-02:** `PUT /upload`
+- **BUD-12:** `DELETE /<sha256>`, `GET /list/<pubkey>` (the signer's own)
 - **BUD-06:** `HEAD /upload` preflight
 - **BUD-11:** Kind 24242 auth tokens (signed Nostr events)
-- `app.blossom_blobs` table (migration 0018): SHA-256 keyed, visibility flags, owner pubkey
-- Client `lib/api/blossom.ts` + `blossomAuth.ts` for kind-24242 signed uploads
+- `app.blobs` table (migration 0018), one row per SHA-256, and `app.blob_owners` for who uploaded it
+- Client `lib/api/blossom.ts` + core `media/blossomAuth.ts` for kind-24242 signed uploads
 - Music uploads now write through Blossom storage layer (content-addressed)
 
 ### Phase 7: Discovery & Onboarding -- COMPLETE
@@ -747,6 +751,7 @@ Expanded from basic upload/playback into a full artist + release workflow.
 - **Auto-updater:** Tauri updater with branded overlay, runs on startup
 - **GitHub Releases CI:** Multi-platform builds (macOS, Windows, Linux ARM/x64) + signed updates
 - **NIP-05 identities:** `app.nip05_identities` table (migration 0017), `.well-known/nostr.json` route; one name is valid on thewired.app and soot.win (`NIP05_DOMAINS`), the profile's kind 0 picks which is shown
+- **Confirmed addresses:** the backend asks the domain of a profile's NIP-05 address whether it names that person (`app.nip05_checks`, migration 0064). The app shows a check mark on a confirmed address and hides one that names somebody else
 - **Custom branding:** Logo assets, landing page (Astro) set in Space Grotesk + Geist
 - **Resizable panels:** Drag handles between Sidebar / Center / RightPanel
 - **Collapsible sidebar:** Compact + expanded modes
@@ -840,7 +845,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 - **NIP-77 negentropy:** relay and client support it, but only the DM inbox uses it; channel and feed reconnects don't
 - **Announcement channels:** the `admin_only` flag, badge and read filter exist; posting is not enforced on the relay or in the composer
 - **Custom emoji per space:** the picker, emoji reactions and emoji tags on send work, but the emoji-set subscription and `EmojiSetManager` are not mounted
-- **NIP-53:** live chat runs inside voice/video channels; there's no live-stream channel or player UI
+- **NIP-53:** voice/video channels subscribe to live chat, but there's no UI for it; no live-stream channel or player UI either
 
 **Not started**
 - **Meilisearch spaces index:** space search still uses SQL `ILIKE`
@@ -867,7 +872,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 - **Video transcoding** and two-pass loudness measurement
 - **NIP-89 app handler registration**
 - **Plugin/extension API**
-- **Monitoring** (Prometheus + Grafana; today there are only health endpoints)
+- **Monitoring dashboards.** The backend and the gateway export Prometheus metrics with example alert rules ([docs/METRICS.md](./docs/METRICS.md)); there are no dashboards.
 - **`spamService` reputation model** (the table and service exist with no callers) and rate anomaly detection
 
 ## License

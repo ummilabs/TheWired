@@ -1,5 +1,8 @@
 import type { NostrEvent } from "../../types/nostr";
 
+/** How far ahead of our clock an event may be dated, in seconds. */
+export const MAX_FUTURE_S = 900;
+
 /** Validate structural integrity of a Nostr event (fast, no crypto) */
 export function isValidEventStructure(event: unknown): event is NostrEvent {
   if (!event || typeof event !== "object") return false;
@@ -24,9 +27,8 @@ export function isValidEventStructure(event: unknown): event is NostrEvent {
     }
   }
 
-  // Reject events too far in the future (>15 min)
   const now = Math.floor(Date.now() / 1000);
-  if (e.created_at > now + 900) return false;
+  if (e.created_at > now + MAX_FUTURE_S) return false;
 
   return true;
 }

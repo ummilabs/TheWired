@@ -87,6 +87,17 @@ describe("gift wrap round trip", () => {
     expect(Math.abs(dm.createdAt - now)).toBeLessThanOrEqual(5);
   });
 
+  it("draws those timestamps from the secure generator", async () => {
+    const guessable = vi.spyOn(Math, "random");
+    try {
+      const { wrap } = await createGiftWrappedDM(ctxOf(makeTestIdentity()), "when?", makeTestIdentity().pubkey);
+      expect(wrap.kind).toBe(KIND_GIFT_WRAP);
+      expect(guessable).not.toHaveBeenCalled();
+    } finally {
+      guessable.mockRestore();
+    }
+  });
+
   it("a third party cannot unwrap (fails closed)", async () => {
     const alice = makeTestIdentity();
     const bob = makeTestIdentity();
@@ -352,9 +363,10 @@ describe("quiet marker (contract 1.7.0)", () => {
     "friend_request_accept",
     "friend_request_remove",
     "call_decline",
-    "call_missed",
   ];
-  const LOUD_TYPES: Array<Exclude<DMControlType, "dm_reaction">> = ["call_invite", "friend_request"];
+  // `call_missed` left the quiet set in 1.8.0: it is the push that turns
+  // "is calling you" into "missed call".
+  const LOUD_TYPES: Array<Exclude<DMControlType, "dm_reaction">> = ["call_invite", "call_missed", "friend_request"];
 
   it("a receipt's recipient wrap carries [\"quiet\"] after p and expiration, and unwraps unchanged", async () => {
     const alice = makeTestIdentity();
