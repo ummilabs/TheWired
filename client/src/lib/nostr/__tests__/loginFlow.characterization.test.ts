@@ -766,7 +766,6 @@ describe("performLogin — the bootstrap order", () => {
         "nip07Signer.getPublicKey()",
         "setActivePubkey("#a11")",
         "dispatch identity/login {"pubkey":"#a11","signerType":"nip07"}",
-        "getProfile("#a11")",
         "relayManager.replayAuth()",
         "loadAndApplyDisabledRelays()",
         "getUserState("relay_list")",
@@ -903,13 +902,15 @@ describe("performLogin — the bootstrap order", () => {
     const mine = { pubkey: ME, created_at: NOW - 60, content: "", sig: SIG };
     await saveUserState("own_list:10001", { ...mine, id: hex64(0xe901), kind: 10001, tags: [["e", hex64(0x91)], ["e", hex64(0x92)]] });
     await saveUserState("own_list:10000", { ...mine, id: hex64(0xe900), kind: 10000, tags: [["p", hex64(0xbad)], ["word", "gm"]] });
+    await saveUserState("own_list:0", { ...mine, id: hex64(0xe902), kind: 0, tags: [], content: JSON.stringify({ name: "me", display_name: "Me" }) });
     await saveUserState("active_space", "native1");
     await saveUserState("last_gift_wrap_ts", NOW - 1000);
     await saveUserState("deletedMessageIds", { [hex64(0xd1)]: true });
     setActivePubkey(null);
     take();
 
-    h.cfg.storedProfile = { name: "me", display_name: "Me", created_at: 5 };
+    // The cache of everybody's profiles has no signatures: a login does not ask it.
+    h.cfg.storedProfile = { name: "not signed", created_at: NOW };
     h.cfg.spaces = [spaceRow("plat1"), spaceRow("native1", { spaceType: "nip29-native", channelSource: "relay" })];
     h.cfg.mySpaces = [mySpaceEntry("plat1")];
     h.cfg.members = new Map([["plat1", [{ pubkey: ME }, { pubkey: OTHER }]]]);
@@ -951,11 +952,11 @@ describe("performLogin — the bootstrap order", () => {
         "tauriSigner.getPublicKey()",
         "setActivePubkey("#a11")",
         "dispatch identity/login {"pubkey":"#a11","signerType":"tauri_keystore"}",
-        "getProfile("#a11")",
         "relayManager.replayAuth()",
         "loadAndApplyDisabledRelays()",
-        "dispatch identity/setProfile {"profile":{"name":"me","display_name":"Me","created_at":5},"createdAt":5}",
         "getUserState("relay_list")",
+        "dispatch identity/setProfile {"profile":{"name":"me","display_name":"Me","created_at":1767225540},"createdAt":1767225540,"isKept":true}",
+        "profileCache.handleProfileEvent("event:#e902")",
         "dispatch identity/setRelayList {"entries":[{"url":"wss://mine.example","mode":"read+write"},{"url":"wss://write-only.example","mode":"write"}],"createdAt":0}",
         "relayManager.reconcileUserRelays([{"url":"wss://mine.example","mode":"read+write"},{"url":"wss://write-only.example","mode":"write"}])",
         "getUserState("dm_relay_list")",
@@ -1218,7 +1219,6 @@ describe("NIP-46 bunker login", () => {
         "nip46Signer.getPublicKey()",
         "setActivePubkey("#a11")",
         "dispatch identity/login {"pubkey":"#a11","signerType":"nip46"}",
-        "getProfile("#a11")",
         "setSecret("nip46_#a11", "{\\"bunkerUri\\":\\"bunker://abc?relay=wss://b.example\\",\\"clientSecretHex\\":\\"#1111111111111111111111111111111111111111111111111111111111111111\\"}")",
         "relayManager.replayAuth()",
         "loadAndApplyDisabledRelays()",
@@ -1566,8 +1566,6 @@ describe("own user data, followers and the gift-wrap subscription", () => {
     await settle();
     expect(take()).toMatchInlineSnapshot(`
       [
-        "dispatch identity/setProfile {"profile":{"name":"me","lud06":"keepme","created_at":1767225540},"createdAt":1767225540}",
-        "profileCache.handleProfileEvent("event:#e001")",
         "dispatch identity/setFollowList {"follows":["#c4f","#a17"],"createdAt":1767225540}",
         "saveUserState("follow_list", ["#c4f","#a17"])",
         "takeOwnList("event:#e004", "#a11")",
@@ -1576,22 +1574,28 @@ describe("own user data, followers and the gift-wrap subscription", () => {
         "takeOwnList("event:#e005", "#a11")",
         "dispatch identity/setPinnedNotes {"noteIds":["#91"],"createdAt":1767225540}",
         "saveUserState("pinned_notes", ["#91"])",
-        "dispatch identity/setProfile {"profile":{"name":"me2","created_at":1767225595},"createdAt":1767225595}",
+        "dispatch identity/setProfile {"profile":{"name":"me","lud06":"keepme","created_at":1767225540},"createdAt":1767225540,"isKept":false}",
+        "profileCache.handleProfileEvent("event:#e001")",
+        "dispatch identity/setProfile {"profile":{"name":"me2","created_at":1767225595},"createdAt":1767225595,"isKept":false}",
+        "profileCache.handleProfileEvent("event:#e007")",
+        "dispatch identity/setProfile {"profile":{"name":"me2","created_at":1767225595},"createdAt":1767225595,"isKept":false}",
         "profileCache.handleProfileEvent("event:#e007")",
       ]
     `);
   });
 
   it("EOSE marks the profile checked and, with no kind 3 found, the follow list as checked-and-empty", async () => {
+    h.cfg.signerPubkey = OTHER; // has no profile
     await performLogin("nip07");
     await settle();
     take();
     userDataSub().onEOSE?.("s", APP_RELAY);
     ownProfileSub().onEOSE?.("s", APP_RELAY);
+    await settle();
     expect(take()).toMatchInlineSnapshot(`
       [
-        "dispatch identity/markProfileChecked",
         "dispatch identity/setFollowList {"follows":[],"createdAt":1}",
+        "dispatch identity/markProfileChecked",
         "dispatch identity/markProfileChecked",
       ]
     `);

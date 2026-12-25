@@ -72,7 +72,7 @@ describe("identitySlice", () => {
     expect(store.getState().identity.profile?.name).toBe("V1");
   });
 
-  // ─── profileChecked (Save-gating signal) ───────
+  // ─── profileChecked (a relay has answered) ─────
 
   it("starts with profileChecked false", () => {
     const store = createTestStore();
@@ -85,17 +85,19 @@ describe("identitySlice", () => {
     expect(store.getState().identity.profileChecked).toBe(true);
   });
 
-  it("marks profileChecked true even when a stale duplicate is rejected", () => {
-    // A late stale echo must still flip the gate (we HAVE seen a profile), but
-    // must not overwrite the fresher one.
+  it("the copy kept on this computer is shown, and does not count as an answer", () => {
     const store = createTestStore();
-    store.dispatch(setProfile({ profile: { name: "Fresh" }, createdAt: 200 }));
+    store.dispatch(setProfile({ profile: { name: "Kept" }, createdAt: 200, isKept: true }));
+    expect(store.getState().identity.profile?.name).toBe("Kept");
+    expect(store.getState().identity.profileChecked).toBe(false);
+
+    // A relay that is behind has answered all the same.
     store.dispatch(setProfile({ profile: { name: "Stale" }, createdAt: 100 }));
-    expect(store.getState().identity.profile?.name).toBe("Fresh");
+    expect(store.getState().identity.profile?.name).toBe("Kept");
     expect(store.getState().identity.profileChecked).toBe(true);
   });
 
-  it("markProfileChecked flips the gate without setting a profile (new user / EOSE)", () => {
+  it("markProfileChecked says that a relay has answered without a profile", () => {
     const store = createTestStore();
     store.dispatch(markProfileChecked());
     expect(store.getState().identity.profileChecked).toBe(true);

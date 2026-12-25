@@ -15,6 +15,7 @@ import { loadAndApplyDisabledRelays } from "../relayList";
 import { EVENT_KINDS, type NostrEvent } from "../../../types/nostr";
 import { saveUserState, getUserState } from "../../db/userStateStore";
 import { ownListKey, takeOwnList } from "../ownLists";
+import { keptOwnList, takeOwnList as takeNewest } from "../ownListStore";
 import { adoptMuteList } from "../../../features/mutes/adoptMuteList";
 import { pinnedIdsFromTags } from "../../../features/profile/pinList";
 import { profileCache } from "../profileCache";
@@ -27,22 +28,40 @@ import { loginState } from "./state";
 
 const idLog = createLogger("identity");
 
-/** Ingest the logged-in user's own kind:0 from any subscription: parse it (which
- *  preserves fields we don't model, e.g. lud06), reconcile through the freshness
- *  guard, and keep the shared profile cache in sync. */
-export function ingestOwnProfileEvent(event: NostrEvent, pubkey: string): void {
-  if (event.pubkey !== pubkey || event.kind !== EVENT_KINDS.METADATA) return;
-  const profile = parseProfile(event);
+/** Show a version of the person's own profile (kind:0). Only one with their
+ *  signature gets here (ownListStore): the next save is made on what is shown. */
+function showOwnProfile(pubkey: string, newest: NostrEvent | null, isKept: boolean): void {
+  // The account may have been left meanwhile.
+  if (!newest || store.getState().identity.pubkey !== pubkey) return;
+  const profile = parseProfile(newest);
   if (!profile) {
     idLog.warn(`own kind:0 had invalid JSON content — profile not updated`);
     return;
   }
   const latency = loginState.loginStartedAt ? `${(performance.now() - loginState.loginStartedAt).toFixed(0)}ms after login` : "";
   idLog.info(
-    `own kind:0 received → "${profile.display_name || profile.name || "unnamed"}" ${latency} — dispatching to identity slice`,
+    `own kind:0 ${isKept ? "kept here" : "received"} → "${profile.display_name || profile.name || "unnamed"}" ${latency} — dispatching to identity slice`,
   );
-  store.dispatch(setProfile({ profile, createdAt: event.created_at }));
-  profileCache.handleProfileEvent(event);
+  store.dispatch(setProfile({ profile, createdAt: newest.created_at, isKept }));
+  profileCache.handleProfileEvent(newest);
+}
+
+/** performLogin: the copy kept on this computer, before a relay has answered. */
+export async function showKeptProfile(pubkey: string): Promise<void> {
+  showOwnProfile(pubkey, await keptOwnList(pubkey, EVENT_KINDS.METADATA), true);
+}
+
+/** Take in a copy that a relay has sent, or that was just saved, and show the
+ *  newest one. */
+export async function takeOwnProfile(pubkey: string, event: NostrEvent): Promise<void> {
+  if (event.kind === EVENT_KINDS.METADATA) showOwnProfile(pubkey, await takeNewest(event, pubkey), false);
+}
+
+/** A relay has sent all it has of the profile. */
+export async function ownProfileAnswered(pubkey: string): Promise<void> {
+  // The store works in order: by then the copies that it sent are shown.
+  await keptOwnList(pubkey, EVENT_KINDS.METADATA);
+  if (store.getState().identity.pubkey === pubkey) store.dispatch(markProfileChecked());
 }
 
 /** Take in a copy of the person's mute or pin list and show the newest one. It
@@ -75,10 +94,9 @@ export function subscribeUserData(
       if (event.pubkey !== pubkey) return;
 
       switch (event.kind) {
-        case EVENT_KINDS.METADATA: {
-          ingestOwnProfileEvent(event, pubkey);
+        case EVENT_KINDS.METADATA:
+          void takeOwnProfile(pubkey, event);
           break;
-        }
         case EVENT_KINDS.FOLLOW_LIST: {
           const follows = event.tags
             .filter((t) => t[0] === "p" && t[1])
@@ -94,9 +112,7 @@ export function subscribeUserData(
       }
     },
     onEOSE: () => {
-      // We've heard back from the relays — whether or not a kind:0 was found, the
-      // profile editors can now safely build a republish (no real profile to clobber).
-      store.dispatch(markProfileChecked());
+      void ownProfileAnswered(pubkey);
       // If no kind:3 was found on relays (new user or contact list not on these
       // relays), mark the follow list as loaded so follow actions aren't blocked.
       // createdAt: 1 is a sentinel meaning "checked relays, confirmed empty" —
