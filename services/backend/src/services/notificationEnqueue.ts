@@ -46,7 +46,7 @@ type Prefs = typeof notificationPreferences.$inferSelect;
 
 /** Pure: does this user's preference row let this notification through?
  *  Missing row = everything on, except reposts: those are off until a client
- *  that knows the switch turns them on. Exported for tests. */
+ *  that knows the switch turns them on (null = none ever sent it). Exported for tests. */
 export function preferencesAllow(
   p: Prefs | undefined,
   type: string,

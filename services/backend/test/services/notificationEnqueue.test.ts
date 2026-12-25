@@ -75,7 +75,7 @@ describe("preferencesAllow (pure)", () => {
     mutedSpaces: [] as string[],
     replies: true,
     reactions: true,
-    reposts: false,
+    reposts: null as boolean | null,
     zaps: true,
     releases: true,
     friendRequests: true,
@@ -136,6 +136,7 @@ describe("preferencesAllow (pure)", () => {
     // Nothing on record, or a client that never sent the field.
     expect(preferencesAllow(undefined, "reaction", repost)).toBe(false);
     expect(preferencesAllow(base, "reaction", repost)).toBe(false);
+    expect(preferencesAllow({ ...base, reposts: false }, "reaction", repost)).toBe(false);
     expect(preferencesAllow({ ...base, reposts: true }, "reaction", repost)).toBe(true);
     // Neither switch speaks for the other.
     expect(preferencesAllow({ ...base, reposts: true, reactions: false }, "reaction", repost)).toBe(true);
