@@ -49,6 +49,8 @@ class DecryptQueue {
   /** Has this session read everything the app relay had stored for us? The
    *  inbox reconcile sets it (features/dm/dmSync.ts). */
   caughtUp = false;
+  /** When a wrap came in, or had been opened, last. */
+  private lastAt = 0;
 
   /** Wired once by eventPipeline at module init. */
   setHandler(handler: WrapHandler): void {
@@ -58,7 +60,8 @@ class DecryptQueue {
   /** Returns false if the queue is saturated (caller should unmark for retry). */
   submit(event: NostrEvent): boolean {
     if (this.queue.length >= MAX_PENDING) return false;
-    this.queue.push({ event, receivedAt: Math.floor(Date.now() / 1000) });
+    this.lastAt = Date.now();
+    this.queue.push({ event, receivedAt: Math.floor(this.lastAt / 1000) });
     this.pump();
     return true;
   }
@@ -84,6 +87,12 @@ class DecryptQueue {
     return this.active + this.queue.length === 0;
   }
 
+  /** Is there nothing more to come of what was stored for us? When the app relay
+   *  is away, or stopped half way, `quietMs` without a wrap are the end of it. */
+  hasAll(quietMs: number): boolean {
+    return this.caughtUp || Date.now() - this.lastAt >= quietMs;
+  }
+
   /** Have all of these been opened? Waits for the ones on their way. */
   async allOpened(ids: Iterable<string>, live: () => boolean): Promise<boolean> {
     const done = () => [...ids].every((id) => this.opened.has(id));
@@ -104,6 +113,7 @@ class DecryptQueue {
           /* handler self-handles errors; never let one wrap wedge the queue */
         })
         .finally(() => {
+          this.lastAt = Date.now();
           this.active--;
           this.pump();
         });

@@ -1065,10 +1065,10 @@ export const dmSlice = createSlice({
             .filter((c) => cleaned[c.pubkey])
             .map(({ people = [], ...c }) => ({
               ...c,
-              lastMessageAt: slow ? c.lastMessageAt : Math.min(c.lastMessageAt, now),
               // Earlier versions counted me in.
               ...(c.participants &&
                 fitRoom({ ...c, participants: (people.length ? people : c.participants).filter((p) => p !== state.myPubkey) })),
+              lastMessageAt: slow ? c.lastMessageAt : Math.min(c.lastMessageAt, now),
             }));
         }
       } else if (contacts) {

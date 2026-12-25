@@ -80,6 +80,7 @@ import { flushPendingSave as saveFriends, loadFriendRequestState } from "../frie
 import { processIncomingEvent, resetEventPipelineCaches } from "../eventPipeline";
 import { getDB } from "@/lib/db/database";
 import { putProfile } from "@/lib/db/profileStore";
+import { decryptQueue } from "../decryptQueue";
 import { notePerson, settleSavedRooms } from "../dmPlacement";
 import { profileCache } from "../profileCache";
 
@@ -190,6 +191,8 @@ function signIn(pubkey = ME) {
   store.dispatch(login({ pubkey, signerType: "nip07" }));
   // It has been read, and there is nobody on it.
   store.dispatch(setFollowList({ follows: [], createdAt: 1 }));
+  // The app relay has sent everything it had stored for me.
+  decryptQueue.caughtUp = true;
 }
 async function start() {
   signIn();
@@ -609,6 +612,43 @@ describe("who is in a room", () => {
       await settled();
       isMarcusRoom();
     });
+
+    describe("and the app relay has more for me than has come so far", () => {
+      beforeEach(() => {
+        store.dispatch(setFollowList({ follows: [MARCUS], createdAt: 2 }));
+        decryptQueue.caughtUp = false;
+      });
+
+      it("is not opened by a stranger: whoever began it can be in the rest", async () => {
+        await backlog(kaisWord);
+        await vi.advanceTimersByTimeAsync(8000);
+        expect(all()).toEqual([]);
+        await backlog(fromMarcus);
+        isMarcusRoom();
+      });
+
+      it("is opened by somebody I know at once, and what others wrote there is in it", async () => {
+        await backlog({ from: ZARA, to: [ME, MARCUS], g: ROOM, text: "hi marcus", ago: 100 }, fromMarcus);
+        expect(texts(ROOM)).toEqual(["hi all", "hi marcus"]);
+      });
+
+      it("is opened by a stranger when everything has come", async () => {
+        await backlog(kaisWord);
+        decryptQueue.caughtUp = true;
+        await settled();
+        expect(texts(ROOM)).toEqual(["us three"]);
+      });
+
+      it("is opened by a stranger when nothing has come for ten seconds", async () => {
+        await backlog(kaisWord);
+        await vi.advanceTimersByTimeAsync(8000);
+        await backlog({ from: LUNA, to: [ME], text: "hey", ago: 50 });
+        await vi.advanceTimersByTimeAsync(8000);
+        expect(all()).toEqual(["hey"]);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(texts(ROOM)).toEqual(["us three"]);
+      });
+    });
   });
 
   it("what I wrote there goes before what others say", async () => {
@@ -779,6 +819,16 @@ describe("an answer of mine that is addressed to the room's id", () => {
     });
   });
 
+  it("stays when whoever opened the room comes with the last part of a long backlog", async () => {
+    follow(MARCUS);
+    decryptQueue.caughtUp = false;
+    await backlog({ from: ZARA, to: [ME, MARCUS], g: ROOM, text: "and now?", ago: 200 }, mine);
+    await vi.advanceTimersByTimeAsync(8000);
+    await backlog(theirs);
+    expect(texts(ROOM)).toEqual(["hi all", "and now?", "an answer"]);
+    expect(await answer(ROOM)).toEqual({ to: [MARCUS, ZARA].sort(), g: ROOM });
+  });
+
   it("is none when it was written here while the room opened", async () => {
     await backlog({ ...mine, to: [LUNA] });
     follow(MARCUS);
@@ -836,6 +886,7 @@ describe("an answer of mine that is addressed to the room's id", () => {
       store.dispatch(resetAll());
       resetEventPipelineCaches();
       store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+      decryptQueue.caughtUp = true;
     };
     const order = orders([theirs, mine]);
 
@@ -1170,6 +1221,26 @@ describe("rooms that were saved before the rules", () => {
       expect(await answer(ROOM)).toEqual({ to: [MARCUS, ZARA].sort(), g: ROOM });
     },
   );
+
+  it("a list that came with a message that is gone does not count", async () => {
+    const left = [said(MARCUS, "from marcus", 500), said(ZARA, "from zara", 450), said(ME, "mine", 400), said(MARCUS, "again", 300)];
+    await had(ROOM, [KAI, ME, LUNA], left);
+    expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA].sort());
+    expect(await answer(ROOM)).toEqual({ to: [MARCUS, ZARA].sort(), g: ROOM });
+  });
+
+  it("a date far ahead is not when the room began, nor when it got its name", async () => {
+    await had(
+      ROOM,
+      [MARCUS, ME, ZARA],
+      [said(MARCUS, "from marcus", 500), said(ME, "mine", 400), said(MARCUS, "from next year", -31_536_000)],
+      { subject: "Trip" },
+    );
+    expect(row(ROOM)?.openedAt).toBeLessThanOrEqual(now());
+    await vi.advanceTimersByTimeAsync(5000);
+    await backlog({ from: ZARA, to: [ME, MARCUS], g: ROOM, subject: "Later", text: "after it" });
+    expect(row(ROOM)).toMatchObject({ subject: "Later", lastMessagePreview: "after it" });
+  });
 
   it("a list from somebody I have answered there counts", async () => {
     await had(ROOM, [MARCUS, ME, ZARA], [said(MARCUS, "one", 500), said(ME, "mine", 400), said(MARCUS, "two", 300)]);

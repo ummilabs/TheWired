@@ -202,21 +202,31 @@ function fileAll(batch: Waiting[]): void {
 }
 
 /** File what waits when the backlog has been read. It takes the follow list
- *  too, because it says whom I know. While a long backlog is read, what opens no
- *  room is filed every ten seconds: only the whole of it says who is in a room. */
+ *  too, because it says whom I know. While a long backlog is read, what goes to
+ *  no new room is filed every ten seconds.
+ *
+ *  A room that I or somebody I know opens is there as soon as what has come is
+ *  opened. One that only strangers open waits until the app relay has sent all
+ *  it had: whoever began the room can be in the rest. */
 async function fileWhenRead(batch: Waiting[]): Promise<void> {
   const end = Date.now() + WAIT_MAX_MS;
+  let left = 0;
   while (batch.length) {
     const read = await decryptQueue.drained(WAIT_MAX_MS);
     // Another account has signed in.
     if (batch !== waiting) return;
     if (read && !followsAreHere() && Date.now() < end) continue;
     waitedForFollows ||= read;
+    const all = read && decryptQueue.hasAll(WAIT_MAX_MS);
+    // Nothing has come since the last look.
+    if (read && !all && batch.length === left) continue;
+    const placed = batch.splice(0).map((w) => ({ w, place: placeOf(w.dm, w.me) }));
+    const opening = placed.filter(({ place }) => opensRoom(place));
+    const known = new Set(opening.filter(({ w }) => read && rank(w) < 2).map(({ place }) => place.id));
+    const later = new Set(opening.map(({ place }) => place.id).filter((id) => !all && !known.has(id)));
     const ready: Waiting[] = [];
-    for (const w of batch.splice(0)) {
-      const goesOnWaiting = !read && (opensRoom(placeOf(w.dm, w.me)) || needsFollows(w.dm, w.me));
-      (goesOnWaiting ? batch : ready).push(w);
-    }
+    for (const { w, place } of placed) (later.has(place.id) || (!read && needsFollows(w.dm, w.me)) ? batch : ready).push(w);
+    left = batch.length;
     fileAll(ready);
   }
 }
@@ -247,8 +257,9 @@ export function resetPlacement(): void {
 
 /** Whom such a room keeps. Its list is the one its last message brought, so it
  *  counts when the author of that does: me, somebody I know, or somebody I have
- *  answered there. Otherwise the writers count for whom this holds. If there
- *  are none, it is those who wrote after me: they have what I wrote. */
+ *  answered there. An author who is not on it did not bring it: that was a
+ *  message that is gone. Otherwise the writers count for whom this holds. If
+ *  there are none, it is those who wrote after me: they have what I wrote. */
 function peopleOf(list: string[], messages: DMMessage[]): string[] {
   const { identity, dm } = store.getState();
   const me = identity.pubkey;
@@ -260,8 +271,10 @@ function peopleOf(list: string[], messages: DMMessage[]): string[] {
     messages.some((m) => m.senderPubkey === who && mine.some((a) => a.createdAt >= m.createdAt && nth(a) >= nth(m)));
 
   const writers = [...new Set(messages.map((m) => m.senderPubkey))].filter((who) => who !== me);
-  const last = messages.reduce<DMMessage | undefined>((a, b) => (a && nth(a) > nth(b) ? a : b), undefined);
-  if (!last || iKnow(last.senderPubkey) || answered(last.senderPubkey)) return [...new Set([...list, ...writers.filter(iKnow)])];
+  const last = messages.reduce<DMMessage | undefined>((a, b) => (a && nth(a) > nth(b) ? a : b), undefined)?.senderPubkey;
+  if (!last || last === me || (list.includes(last) && (iKnow(last) || answered(last)))) {
+    return [...new Set([...list, ...writers.filter(iKnow)])];
+  }
   const sure = writers.filter((who) => iKnow(who) || answered(who));
   return sure.length || !mine.length ? sure : writers;
 }
