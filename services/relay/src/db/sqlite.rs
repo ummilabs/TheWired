@@ -14,7 +14,7 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use crate::nostr::access;
-use crate::nostr::event::Event;
+use crate::nostr::event::{is_addressable_kind as is_addressable, is_replaceable_kind as is_replaceable, Event};
 use crate::nostr::filter::Filter;
 use crate::nostr::report_gate::KIND_REPORT;
 use crate::nostr::vanish::{VanishOutcome, KIND_VANISH};
@@ -377,13 +377,6 @@ pub async fn connect_memory() -> anyhow::Result<SqlitePool> {
     ensure_deleted_events_author_key(&pool).await?;
     ensure_group_history(&pool).await?;
     Ok(pool)
-}
-
-fn is_replaceable(kind: i32) -> bool {
-    kind == 0 || kind == 3 || (10000..20000).contains(&kind)
-}
-fn is_addressable(kind: i32) -> bool {
-    (30000..40000).contains(&kind)
 }
 
 

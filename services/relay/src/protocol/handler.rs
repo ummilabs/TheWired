@@ -474,10 +474,10 @@ async fn handle_event(
         return vec![ok_frame(&event.id, false, &reason)];
     }
 
-    // Mass mentions (`RELAY_MAX_P_TAGS`), `e`/`p` values the relay would act
-    // on that are not ids or keys, more spaces than one event may name, and
-    // music proposals and notes that do not say which release they are about.
-    // Read from the event alone, like the limits above.
+    // Mass mentions (`RELAY_MAX_P_TAGS`), `e` and `p` tags that name no event
+    // and no key, more spaces than one event may name, and music proposals and
+    // notes that do not say which release they are about. Read from the event
+    // alone, like the limits above.
     if let Some(reason) = crate::nostr::event::p_tag_violation(&event, state.config.max_p_tags)
         .or_else(|| crate::nostr::event::hex_tag_violation(&event))
         .or_else(|| crate::nostr::membership_gate::h_tag_violation(&event))

@@ -5,7 +5,7 @@ use sqlx::{PgPool, Postgres};
 
 use crate::db::{community, moderation, pool};
 use crate::nostr::access;
-use crate::nostr::event::Event;
+use crate::nostr::event::{is_addressable_kind as is_addressable, is_replaceable_kind as is_replaceable, Event};
 use crate::nostr::filter::Filter;
 use crate::nostr::firehose::{self, FirehosePolicy};
 use crate::nostr::report_gate::KIND_REPORT;
@@ -29,16 +29,6 @@ const MAX_INDEXED_TAG_VALUES: usize = 25;
 /// Longest a NIP-62 deletion may run: an account's whole history goes in one
 /// transaction, which can outlast the per-REQ statement timeout.
 const VANISH_STATEMENT_TIMEOUT: &str = "5min";
-
-/// Replaceable event kinds: only one event per pubkey+kind (NIP-01)
-fn is_replaceable(kind: i32) -> bool {
-    kind == 0 || kind == 3 || (10000..20000).contains(&kind)
-}
-
-/// Addressable event kinds: only one event per pubkey+kind+d_tag (NIP-01)
-fn is_addressable(kind: i32) -> bool {
-    (30000..40000).contains(&kind)
-}
 
 /// Store an event in the database.
 /// Handles replaceable (kinds 0, 3, 10000-19999) and addressable (kinds 30000-39999)
