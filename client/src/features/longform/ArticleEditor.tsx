@@ -63,6 +63,8 @@ interface ArticleEditorProps {
   /** Called with the published article's naddr so the route can open it. */
   onPublished: (naddr: string) => void;
   onCancel: () => void;
+  /** Set when another article is to open in this place. Called as soon as it can. */
+  onReplace?: () => void;
 }
 
 type ViewMode = "rich" | "markdown" | "preview";
@@ -84,6 +86,7 @@ export function ArticleEditor({
   resumeDraftId,
   onPublished,
   onCancel,
+  onReplace,
 }: ArticleEditorProps) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const spaces = useAppSelector((s) => s.spaces.list);
@@ -91,9 +94,8 @@ export function ArticleEditor({
   // Each "Write article" session owns one device-local draft record. Resuming
   // from the Drafts list reuses that record's id; a fresh write mints a new one.
   // AI seeds and edits don't autosave (they'd clobber an unrelated draft), so
-  // their id is never persisted to. Decided once, like the text it is about: the
-  // assistant can hand over another one while this one is open.
-  const [ownsDraft] = useState(mode === "new" && !seed);
+  // their id is never persisted to.
+  const ownsDraft = mode === "new" && !seed;
   const activeDraftId = useMemo(
     () => resumeDraftId || nanoid(),
     [resumeDraftId],
@@ -220,13 +222,19 @@ export function ArticleEditor({
     enabled: ownsDraft && hydrated && !publishing,
   });
 
-  const [askToLeave, setAskToLeave] = useState(false);
-  const leave = () => {
+  // The way out that waits for an answer.
+  const [askToLeave, setAskToLeave] = useState<(() => void) | null>(null);
+  const leave = (goOn: () => void) => {
     // Without the audience: its picker chooses a channel by itself.
     const fields = ["title", "summary", "image", "tags", "content"] as const;
-    if (!ownsDraft && fields.some((name) => draftFields[name] !== start[name])) setAskToLeave(true);
-    else onCancel();
+    if (!ownsDraft && fields.some((name) => draftFields[name] !== start[name])) setAskToLeave(() => goOn);
+    else goOn();
   };
+  useEffect(() => {
+    if (onReplace) leave(onReplace);
+    // Once for each article that wants in.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onReplace]);
 
   const discardDraft = useCallback(() => {
     if (ownsDraft) void deleteDraft(activeDraftId);
@@ -358,7 +366,7 @@ export function ArticleEditor({
       {/* Top bar */}
       <div className="flex items-center gap-3 border-b border-border px-4 py-2.5">
         <button
-          onClick={leave}
+          onClick={() => leave(onCancel)}
           className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm text-soft transition-colors hover:bg-surface-hover hover:text-heading"
         >
           <ArrowLeft size={16} />
@@ -541,13 +549,13 @@ export function ArticleEditor({
       </div>
 
       <ConfirmDialog
-        open={askToLeave}
+        open={askToLeave !== null}
         title="Leave without saving?"
         body="Your changes are not saved. If you leave now, they are lost."
         confirmLabel="Leave"
         danger
-        onConfirm={onCancel}
-        onClose={() => setAskToLeave(false)}
+        onConfirm={() => askToLeave?.()}
+        onClose={() => setAskToLeave(null)}
       />
     </div>
   );

@@ -60,13 +60,12 @@ function makeArticlesChannel(over: Partial<SpaceChannel> = {}): SpaceChannel {
 function renderEditor(props?: Partial<Parameters<typeof ArticleEditor>[0]>) {
   const onPublished = vi.fn();
   const onCancel = vi.fn();
-  const editor = (more?: typeof props) => (
+  const { unmount } = render(
     <Provider store={store}>
-      <ArticleEditor mode="new" onPublished={onPublished} onCancel={onCancel} {...props} {...more} />
-    </Provider>
+      <ArticleEditor mode="new" onPublished={onPublished} onCancel={onCancel} {...props} />
+    </Provider>,
   );
-  const { rerender, unmount } = render(editor());
-  return { onPublished, onCancel, unmount, handOver: (seed: ArticleSeed) => rerender(editor({ seed })) };
+  return { onPublished, onCancel, unmount };
 }
 
 function fillTitleAndBody() {
@@ -394,16 +393,5 @@ describe("ArticleEditor — what is saved", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     discarded.unmount();
     expect(await getDraftsForAccount(PK)).toEqual([]);
-  });
-
-  it("goes on saving a new article when the assistant hands over a text meanwhile", async () => {
-    const { handOver } = renderEditor();
-    typeTitle("Mine");
-    handOver(SEED);
-    expect(screen.getByDisplayValue("Mine")).toBeTruthy();
-    expect(note()).toContain("Drafts save automatically");
-    await waitFor(async () => expect((await getDraftsForAccount(PK)).map((d) => d.title)).toEqual(["Mine"]), {
-      timeout: 2000,
-    });
   });
 });
