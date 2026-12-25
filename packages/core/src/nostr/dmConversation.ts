@@ -15,9 +15,9 @@ const KEY_RE = /^[0-9a-f]{64}$/;
  *  once for every one of them; NIP-17 advises against larger groups. */
 export const MAX_ROOM_OTHERS = 10;
 
-/** An answer in a room is addressed to its people. One of mine from before this
- *  date (the day after release 0.7.0) can carry the room's id instead. */
-export const ROOM_ANSWERS_NAME_PEOPLE_SINCE = Date.UTC(2026, 8, 30) / 1000;
+/** An answer in a room is addressed to its people. Versions before this date
+ *  address it to the room's id, and to nobody else. */
+export const ROOM_ANSWERS_NAME_PEOPLE_SINCE = Date.UTC(2027, 5, 1) / 1000;
 
 /** What an app keeps about a conversation of several people. */
 export interface DMRoom {
@@ -28,7 +28,7 @@ export interface DMRoom {
   /** The date of the message `subject` came with. */
   subjectAt?: number;
   /** When it began here: the date of the message that opened it, or of an older
-   *  one of mine. */
+   *  one of mine that names its people. */
   openedAt?: number;
   /** For each person when they came into the room, and who named them. Absent
    *  for people who were noted before this was. */
@@ -70,10 +70,15 @@ export function addressOf(dm: Pick<UnwrappedDM, "sender" | "tags" | "createdAt">
 }
 
 export type DMPlace =
-  /** The chat with one person. `claims` is the room the message named although
-   *  its sender is not in it: it moves there once a member names them. */
+  /** The chat with one person. `claims` is a room the message may belong to:
+   *  - one it named although its sender is not in there. It moves once a member
+   *    names them;
+   *  - the id of this chat itself, for a message of mine that can be an answer
+   *    in a room which is not here yet. When I or somebody I know opens that
+   *    room, the chat becomes it. */
   | { kind: "person"; id: string; claims?: string }
-  /** `names`: the people this message shows in the room, except me. */
+  /** `names`: the people this message shows in the room, except me. None for an
+   *  answer of mine that is addressed to the room's id. */
   | { kind: "room"; id: string; names: string[] };
 
 /**
@@ -82,7 +87,8 @@ export type DMPlace =
  *  - It names nobody but me, or not even me: the chat with its sender. One of
  *    mine that names one person: the chat with that person, whatever goes by
  *    their key here. It shows that the key is theirs, so the caller gives a
- *    room of that id its other id first (rule 8).
+ *    room of that id its other id first (rule 8). Only one from before
+ *    `ROOM_ANSWERS_NAME_PEOPLE_SINCE` can be an answer in the room of that id.
  *  - It names several people: the room of exactly these people. The id is made
  *    of their keys, so a `g` tag can only repeat it.
  *  - It names several people and a random id. A room I know by that id takes
@@ -90,12 +96,15 @@ export type DMPlace =
  *    id I do not know opens a room, unless it is somebody's key.
  *
  * `isPerson` tells whether an id is known to be somebody's key. A random id
- * looks just like one, so nothing in the id itself can tell.
+ * looks just like one, so nothing in the id itself can tell. `holdsAnswers`
+ * tells whether answers of mine to a room's id can be in this room (rule 2).
+ * Without it none are.
  */
 export function placeDM(
   msg: DMAddress,
   rooms: Readonly<Record<string, DMRoom>>,
   isPerson: (id: string) => boolean,
+  holdsAnswers: (id: string) => boolean = () => false,
 ): DMPlace {
   const { me } = msg;
   const sender = msg.sender.toLowerCase();
@@ -106,9 +115,10 @@ export function placeDM(
   const names = [...new Set([sender, ...named])].filter((p) => p !== me);
   if (names.length < 2) {
     const id = names[0] ?? me;
-    // An old answer in a room says nothing about who is in there.
-    const answer = mine && msg.at < ROOM_ANSWERS_NAME_PEOPLE_SINCE && roomOf(rooms, id);
-    return answer ? { kind: "room", id, names: [] } : { kind: "person", id };
+    if (!mine || id === me || msg.at >= ROOM_ANSWERS_NAME_PEOPLE_SINCE) return { kind: "person", id };
+    // It says nothing about who is in the room.
+    if (roomOf(rooms, id)) return holdsAnswers(id) ? { kind: "room", id, names: [] } : { kind: "person", id };
+    return isPerson(id) ? { kind: "person", id } : { kind: "person", id, claims: id };
   }
 
   const tag = msg.roomTag && KEY_RE.test(msg.roomTag) ? msg.roomTag : undefined;
@@ -148,13 +158,13 @@ export interface DMRoomMessage {
  * What somebody else writes in a room that is here already dates nothing back:
  * whoever it names joins after the room began, so that it always shows. An
  * older message of mine does date it back, and so does one of the backlog that
- * opened the room.
+ * opened the room. One that names nobody does not: who was there is not known.
  */
 export function roomAfter(room: DMRoom | undefined, msg: DMRoomMessage): DMRoom {
   const { me, by, names, subject, at } = msg;
   const participants = [...(room?.participants ?? [])];
   const since = { ...room?.since };
-  const datesBack = !room || by === me || !!msg.opening;
+  const datesBack = !room || (names.length > 0 && (by === me || !!msg.opening));
   const openedAt = datesBack ? Math.min(room?.openedAt ?? at, at) : (room.openedAt ?? at);
   const joinedAt = datesBack ? at : Math.max(at, openedAt + 1);
   let news = !room;
@@ -195,6 +205,12 @@ export function roomAfter(room: DMRoom | undefined, msg: DMRoomMessage): DMRoom 
     news = true;
   }
   return room && !news && openedAt === room.openedAt ? room : next;
+}
+
+/** Who opened a room: whoever sent the message it began with. Nobody for a room
+ *  that was noted before `since` was. */
+export function openedBy({ since, openedAt }: DMRoom): string[] {
+  return [...new Set(Object.values(since ?? {}).filter((s) => s.at === openedAt).map((s) => s.by))];
 }
 
 /** The room with no more people than an answer can go to. Left out are those

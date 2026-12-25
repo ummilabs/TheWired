@@ -3,6 +3,7 @@ import {
   addedLater,
   fitRoom,
   groupMembers,
+  openedBy,
   placeDM,
   roomAfter,
   roomOf,
@@ -40,6 +41,7 @@ interface Case {
   g?: string;
   rooms?: Record<string, DMRoom>;
   isPerson?: (id: string) => boolean;
+  holdsAnswers?: (id: string) => boolean;
   at?: number;
   place: DMPlace;
 }
@@ -49,7 +51,9 @@ const place = (c: Case) =>
     { me: ME, sender: c.from, named: c.to, roomTag: c.g, at: c.at ?? ROOM_ANSWERS_NAME_PEOPLE_SINCE },
     c.rooms ?? {},
     c.isPerson ?? nobody,
+    c.holdsAnswers,
   );
+const OLD = ROOM_ANSWERS_NAME_PEOPLE_SINCE - 1;
 
 describe("placeDM: a message between two people", () => {
   it.each<Case>([
@@ -109,6 +113,17 @@ describe("placeDM: a message among several people", () => {
   });
 });
 
+describe("placeDM: an old message of mine to a key that no room goes by", () => {
+  it.each<Case>([
+    { title: "can be an answer in a room that comes later", from: ME, to: [ROOM], place: person(ROOM, ROOM) },
+    { title: "but not when the key is somebody's", from: ME, to: [ANN], isPerson: (id) => id === ANN, place: person(ANN) },
+    { title: "nor when it names several people", from: ME, to: [ANN, BEN], g: ROOM, place: room(ROOM, ANN, BEN) },
+    { title: "nor when somebody else sent it", from: ANN, to: [ME], place: person(ANN) },
+  ])("$title", (c) => {
+    expect(place({ at: OLD, ...c })).toEqual(c.place);
+  });
+});
+
 describe("placeDM: a room I know", () => {
   it.each<Case>([
     { title: "takes what a member writes", from: BEN, to: [ME, ANN], g: ROOM, place: room(ROOM, BEN, ANN) },
@@ -118,14 +133,18 @@ describe("placeDM: a room I know", () => {
     { title: "from anybody else it is a chat with them", from: CAT, to: [ME, ANN, BEN], g: ROOM, place: person(CAT, ROOM) },
     { title: "but not what I write to one person alone, whatever goes by their key", from: ME, to: [ROOM], place: person(ROOM) },
     { title: "nor with its g tag", from: ME, to: [ROOM], g: ROOM, place: person(ROOM) },
+    { title: "nor an old message, where nobody says that it can be an answer", from: ME, to: [ROOM], at: OLD, place: person(ROOM) },
     {
       title: "takes an old answer of mine that carries its id",
       from: ME,
       to: [ROOM],
-      at: ROOM_ANSWERS_NAME_PEOPLE_SINCE - 1,
+      at: OLD,
+      holdsAnswers: (id) => id === ROOM,
       place: room(ROOM),
     },
-    { title: "but nobody else's", from: ANN, to: [ROOM], at: 1, place: person(ANN) },
+    { title: "but no new one", from: ME, to: [ROOM], holdsAnswers: () => true, place: person(ROOM) },
+    { title: "nor anybody else's", from: ANN, to: [ROOM], at: OLD, holdsAnswers: () => true, place: person(ANN) },
+    { title: "nor my notes", from: ME, to: [ME], at: OLD, holdsAnswers: () => true, place: person(ME) },
   ])("$title", (c) => {
     expect(place({ rooms, ...c })).toEqual(c.place);
   });
@@ -251,6 +270,13 @@ describe("roomAfter", () => {
     expect(roomAfter(r, says(ME, [ANN, BEN, CAT], 60))).toBe(r);
   });
 
+  it("does not go back to an answer of mine that names nobody", () => {
+    const opened = after(says(ANN, [BEN], 100));
+    expect(roomAfter(opened, says(ME, [], 50))).toBe(opened);
+    expect(roomAfter(opened, { ...says(ME, [], 50), opening: true })).toBe(opened);
+    expect(addedLater(opened)).toEqual([]);
+  });
+
   it("is the same in whatever order the messages arrive, with those of a backlog that opens it", () => {
     const messages = [
       says(ME, [ANN, BEN], 1, "Trip"),
@@ -294,6 +320,25 @@ describe("roomAfter", () => {
     expect(r.since).toEqual({ [CAT]: { at: 12, by: ANN } });
     expect(r.writers).toBeUndefined();
     expect(addedLater(r)).toEqual([{ at: 12, by: ANN, who: [CAT] }]);
+  });
+});
+
+describe("openedBy", () => {
+  const says = (by: string, names: string[], at: number) => ({ me: ME, by, names, at });
+
+  it("is who sent the message the room began with", () => {
+    const opened = roomAfter(undefined, says(ANN, [ANN, BEN], 5));
+    expect(openedBy(opened)).toEqual([ANN]);
+    // Whoever joins later has not opened it, whatever date the message carries.
+    const later = roomAfter(roomAfter(opened, says(BEN, [BEN, ANN, CAT], 5)), says(CAT, [CAT, ANN, DAN], 1));
+    expect(openedBy(later)).toEqual([ANN]);
+    expect(openedBy(roomAfter(later, says(ME, [ANN, BEN], 3)))).toEqual([ME]);
+    expect(openedBy(roomAfter(opened, { ...says(BEN, [BEN, ANN], 2), opening: true }))).toEqual([BEN]);
+  });
+
+  it("is nobody where that was not noted", () => {
+    expect(openedBy({ participants: [ANN, BEN] })).toEqual([]);
+    expect(openedBy({ participants: [ANN, BEN, CAT], openedAt: 5, since: { [CAT]: { at: 9, by: ANN } } })).toEqual([]);
   });
 });
 

@@ -237,7 +237,8 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
               content: w.type === "text" ? w.content : "",
               createdAt,
               sentAt: createdAt === dm.createdAt ? undefined : dm.createdAt,
-              roomClaim: place.kind === "person" ? place.claims : undefined,
+              // An answer that is addressed to the room's id keeps that noted.
+              roomClaim: place.kind === "person" ? place.claims : place.names.length ? undefined : place.id,
               wrapId: dm.wrapId,
               rumorId: dm.rumorId,
               replyToWrapId: w.replyTo,

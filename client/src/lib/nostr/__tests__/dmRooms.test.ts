@@ -177,6 +177,8 @@ function signIn(pubkey = ME) {
   store.dispatch(resetAll());
   resetEventPipelineCaches();
   store.dispatch(login({ pubkey, signerType: "nip07" }));
+  // It has been read, and there is nobody on it.
+  store.dispatch(setFollowList({ follows: [], createdAt: 1 }));
 }
 async function start() {
   signIn();
@@ -548,13 +550,6 @@ describe("who is in a room", () => {
     expect(row(KAI)).toBeUndefined();
   });
 
-  it("an old answer of mine that carries its id is in it", async () => {
-    const then = now() - ROOM_ANSWERS_NAME_PEOPLE_SINCE;
-    await backlog({ from: ME, to: [ROOM], text: "an old answer", ago: then + 60 }, { ...opens, ago: then + 900 });
-    expect(texts(ROOM)).toEqual(["hi all", "an old answer"]);
-    expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA].sort());
-  });
-
   it("what I wrote there goes before what others say", async () => {
     await backlog({ ...fromKai, ago: 900 }, { from: ME, to: [MARCUS, ZARA], g: ROOM, text: "mine", ago: 60 });
     expect(texts(ROOM)).toEqual(["mine"]);
@@ -605,6 +600,218 @@ describe("who is in a room", () => {
     await backlog({ from: ZARA, to: [ME, MARCUS, ...MANY], g: ROOM, text: "and them" });
     expect(texts(ROOM)).toEqual(["hi all", "and them"]);
     expect(peopleIn(ROOM)).toHaveLength(10);
+  });
+});
+
+/** Every order in which these can arrive. */
+function orders<T>(items: T[]): T[][] {
+  if (items.length < 2) return [items];
+  return items.flatMap((item, i) => orders([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]));
+}
+
+describe("an answer of mine that is addressed to the room's id", () => {
+  const GROUP = roomOf(MARCUS, ZARA);
+  const mine: Message = { from: ME, to: [ROOM], text: "an answer", ago: 100 };
+  const theirs: Message = { from: MARCUS, to: [ME, ZARA], g: ROOM, text: "hi all", ago: 900 };
+  const opened: Message = { ...theirs, from: ME, to: [MARCUS, ZARA] };
+  const hello: Message = { from: ME, to: [MARCUS, ZARA], g: ROOM, text: "hello", ago: 500 };
+  const hey: Message = { from: ME, to: [MARCUS], text: "hey", ago: 50 };
+  const follow = (...follows: string[]) => store.dispatch(setFollowList({ follows, createdAt: 2 }));
+
+  const isInTheRoom = async (...before: string[]) => {
+    expect(texts(ROOM)).toEqual([...before, "an answer"]);
+    expect(dm().contacts.filter((c) => c.isRoom).map((c) => c.pubkey)).toEqual([ROOM]);
+    expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA].sort());
+    expect(addedLater(row(ROOM) as DMRoom)).toEqual([]);
+    expect(await answer(ROOM)).toEqual({ to: [MARCUS, ZARA].sort(), g: ROOM });
+  };
+  /** Then the id is that person's key, and the room goes by the keys of its people. */
+  const isForAPerson = async () => {
+    expect(texts(ROOM)).toEqual(["an answer"]);
+    expect(row(ROOM)?.isRoom).toBeFalsy();
+    expect(texts(GROUP)).toEqual(["hi all"]);
+    expect(await answer(GROUP)).toEqual({ to: [MARCUS, ZARA].sort(), g: undefined });
+  };
+
+  describe.each<{ who: string; know?: () => void; live: Message[][]; before?: string[] }>([
+    { who: "I have opened", live: [[opened, mine], [mine, opened]] },
+    { who: "somebody I follow has opened", know: () => follow(MARCUS), live: [[theirs, mine], [mine, theirs]] },
+    { who: "somebody I have written to has opened", live: [[theirs, hey, mine], [hey, theirs, mine], [hey, mine, theirs]] },
+    {
+      who: "somebody else has opened, where I have written",
+      live: [[theirs, hello, mine], [hello, theirs, mine], [hello, mine, theirs]],
+      before: ["hi all", "hello"],
+    },
+  ])("stays in a room that $who", ({ know, live, before = ["hi all"] }) => {
+    it.each(live)("as it comes (%#)", async (...messages) => {
+      know?.();
+      for (const m of messages) await backlog(m);
+      await isInTheRoom(...before);
+    });
+
+    it("in a backlog, in whatever order it comes", async () => {
+      for (const order of orders(live[0])) {
+        signIn();
+        know?.();
+        await backlog(...order);
+        await isInTheRoom(...before);
+      }
+    });
+  });
+
+  describe.each(BETWEEN)("%s", (_when, between) => {
+    it.each(orders([theirs, mine]))("is for a person when a room by that id is a stranger's (%#)", async (...messages) => {
+      for (const m of messages) {
+        await backlog(m);
+        await between();
+      }
+      await isForAPerson();
+      signIn();
+      await backlog(...messages);
+      await between();
+      await isForAPerson();
+    });
+
+    it("stays with the person when somebody I know writes in the room later", async () => {
+      await backlog(mine);
+      await backlog(theirs);
+      await between();
+      follow(MARCUS);
+      await backlog({ ...theirs, text: "again", ago: 60 });
+      expect(texts(ROOM)).toEqual(["an answer"]);
+      expect(texts(GROUP)).toEqual(["hi all", "again"]);
+    });
+
+    it("waits for its room under the id", async () => {
+      await backlog(mine);
+      expect(texts(ROOM)).toEqual(["an answer"]);
+      await between();
+      follow(MARCUS);
+      await backlog(theirs);
+      await isInTheRoom("hi all");
+    });
+
+    it("goes to the person when the id turns out to be somebody's key", async () => {
+      follow(MARCUS);
+      await backlog({ ...theirs, g: LUNA }, { ...mine, to: [LUNA] });
+      expect(texts(LUNA)).toEqual(["hi all", "an answer"]);
+      await between();
+      await arrive({ from: LUNA, to: [ME], text: "hey", ago: 50 });
+      expect(texts(LUNA)).toEqual(["an answer", "hey"]);
+      expect(row(LUNA)?.isRoom).toBeFalsy();
+      expect(texts(GROUP)).toEqual(["hi all"]);
+    });
+
+    it("is none when it was written here", async () => {
+      await sendDM(LUNA, "hi luna");
+      await settled();
+      await between();
+      follow(MARCUS);
+      await backlog({ ...theirs, g: LUNA });
+      expect(texts(LUNA)).toEqual(["hi luna"]);
+      expect(texts(GROUP)).toEqual(["hi all"]);
+    });
+  });
+
+  it("is none when it was written here while the room opened", async () => {
+    await backlog({ ...mine, to: [LUNA] });
+    follow(MARCUS);
+    h.sign = async () => {
+      h.sign = null;
+      await backlog({ ...theirs, g: LUNA });
+      expect(texts(LUNA)).toEqual(["hi all", "an answer"]);
+    };
+    expect(await sendDM(LUNA, "hi luna")).toBe(LUNA);
+    await settled();
+    expect(texts(LUNA)).toEqual(["an answer", "hi luna"]);
+    expect(texts(GROUP)).toEqual(["hi all"]);
+  });
+
+  it("stays when somebody names the id in another room", async () => {
+    const names: Message = { from: KAI, to: [ME, LUNA, ROOM], g: "8".repeat(64), text: "others", ago: 300 };
+    for (const batches of [[[opened], [names], [mine]], [[opened], [names, mine]], [[opened], [mine, names]]]) {
+      signIn();
+      for (const batch of batches) await backlog(...batch);
+      expect(texts(ROOM)).toEqual(["hi all", "an answer"]);
+      expect(texts("8".repeat(64))).toEqual(["others"]);
+      expect(await answer(ROOM)).toEqual({ to: [MARCUS, ZARA].sort(), g: ROOM });
+    }
+  });
+
+  it("is always for a person from the date on when answers name the people", async () => {
+    vi.setSystemTime((ROOM_ANSWERS_NAME_PEOPLE_SINCE + 7200) * 1000);
+    for (const order of orders([opened, mine])) {
+      for (const batches of [order.map((m) => [m]), [order]]) {
+        signIn();
+        for (const batch of batches) await backlog(...batch);
+        await isForAPerson();
+      }
+    }
+    signIn();
+    await backlog({ ...mine, ago: 7300 }, { ...opened, ago: 7400 });
+    await isInTheRoom("hi all");
+  });
+
+  it("counts as written now when its date is ahead of the clock", async () => {
+    await backlog(opened, { ...mine, ago: now() - ROOM_ANSWERS_NAME_PEOPLE_SINCE - 3600 });
+    await isInTheRoom("hi all");
+  });
+
+  it("moves nothing when it is a reaction", async () => {
+    const id = await arrive(theirs);
+    await settled();
+    await arrive({ from: ME, to: [ROOM], kind: 7, text: "🔥", tags: [["e", id]] });
+    expect(dm().messages[ROOM]).toMatchObject([{ content: "hi all", reactions: { "🔥": [ME] } }]);
+    expect(row(ROOM)?.isRoom).toBe(true);
+  });
+
+  describe("when the follow list comes later than the messages", () => {
+    const onANewComputer = () => {
+      store.dispatch(resetAll());
+      resetEventPipelineCaches();
+      store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+    };
+    const order = orders([theirs, mine]);
+
+    it.each(order)("waits for it (%#)", async (...messages) => {
+      onANewComputer();
+      await backlog(...messages);
+      expect(all()).toEqual([]);
+      follow(MARCUS);
+      await settled();
+      await isInTheRoom("hi all");
+    });
+
+    it.each(order)("is for a person when nobody of the room is on it (%#)", async (...messages) => {
+      onANewComputer();
+      await backlog(...messages);
+      follow(KAI);
+      await settled();
+      await isForAPerson();
+    });
+
+    it("waits no longer than ten seconds", async () => {
+      onANewComputer();
+      await backlog(mine, theirs);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await isForAPerson();
+      await backlog({ ...theirs, text: "at once", ago: 0 });
+      expect(texts(GROUP)).toContain("at once");
+    });
+
+    it("waits where the room is here already", async () => {
+      follow(MARCUS);
+      await backlog(theirs);
+      flushPendingSave();
+      onANewComputer();
+      await loadDMState();
+      await settleSavedRooms();
+      await backlog(mine);
+      expect(all()).toEqual(["hi all"]);
+      follow(MARCUS);
+      await settled();
+      await isInTheRoom("hi all");
+    });
   });
 });
 

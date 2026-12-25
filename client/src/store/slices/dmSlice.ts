@@ -48,8 +48,10 @@ export interface DMMessage {
   createdAt: number;
   /** The date it came with, where that is not `createdAt`. */
   sentAt?: number;
-  /** The room this message named, although nobody in there had named its
-   *  sender. It moves there when somebody does. */
+  /** The room this message may belong to (core's `DMPlace.claims`): it named
+   *  that room, although nobody in there had named its sender. It moves there
+   *  when somebody does. On one of mine that is addressed to a room's id and to
+   *  nobody else, it is that id. */
   roomClaim?: string;
   wrapId: string;
   /** The rumor ID — used to reference this message for edits/deletes */

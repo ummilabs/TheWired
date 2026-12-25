@@ -75,11 +75,13 @@ class DecryptQueue {
     return this.queue.length;
   }
 
-  /** Resolves when no wrap waits or is being opened any more, or after `maxMs`. */
-  async drained(maxMs = Infinity): Promise<void> {
+  /** Resolves when no wrap waits or is being opened any more, or after `maxMs`.
+   *  Says which of the two it was. */
+  async drained(maxMs = Infinity): Promise<boolean> {
     const end = Date.now() + maxMs;
     do await new Promise((r) => setTimeout(r, CHECK_MS));
     while (this.active + this.queue.length > 0 && Date.now() < end);
+    return this.active + this.queue.length === 0;
   }
 
   /** Have all of these been opened? Waits for the ones on their way. */

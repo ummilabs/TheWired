@@ -39,7 +39,7 @@ import { createGiftWrappedDM, createSelfWrap, buildRumor } from "@/lib/nostr/gif
 import { createGroupMessageWraps } from "@/lib/nostr/nip17Room";
 import { relayManager, type PublishOutcome } from "@/lib/nostr/relayManager";
 import { recipientTargets, selfWrapTargets, APP_RELAY_URL } from "@/lib/nostr/dmRelayList";
-import { placeOf } from "@/lib/nostr/dmPlacement";
+import { notePerson, placeOf } from "@/lib/nostr/dmPlacement";
 import { publishOutbox } from "@/lib/nostr/publishOutbox";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
 import { store } from "@/store";
@@ -390,6 +390,7 @@ async function sendMessage(
 
   // Or the room has got another id. So it is filed like any message, by the
   // people it went to.
+  if (!room) notePerson(target);
   const names = room?.participants ?? [target];
   const place = placeOf({ sender: myPubkey, createdAt, tags: [["g", target], ...names.map((key) => ["p", key])] }, myPubkey);
   const { selfWrapId: wrapId, rumorId } = r;

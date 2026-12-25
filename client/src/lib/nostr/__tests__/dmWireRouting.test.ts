@@ -16,7 +16,7 @@ vi.mock("@/lib/nostr/dmSignals", () => ({
 
 import { processIncomingEvent, resetEventPipelineCaches } from "../eventPipeline";
 import { store, resetAll } from "@/store";
-import { login, setMuteList } from "@/store/slices/identitySlice";
+import { login, setFollowList, setMuteList } from "@/store/slices/identitySlice";
 import { addDMMessage } from "@/store/slices/dmSlice";
 
 const WS = "wss://relay.example";
@@ -78,6 +78,7 @@ beforeEach(() => {
   mockUnwrap.mockReset();
   mockQueueDelivered.mockReset();
   store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
+  store.dispatch(setFollowList({ follows: [], createdAt: 1 }));
   store.dispatch(
     addDMMessage({
       partnerPubkey: PARTNER,

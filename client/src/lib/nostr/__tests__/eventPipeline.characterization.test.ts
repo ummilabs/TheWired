@@ -1325,6 +1325,7 @@ describe("gift wraps", () => {
 
   it("a room message is announced for its room, not for the sender's own chat", async () => {
     const ROOM = hex64(0x700);
+    store.dispatch(setFollowList({ follows: [], createdAt: 1 }));
     await open(harness(), { kind: 14, content: "hi all", tags: [["p", ME], ["p", OTHER], ["g", ROOM]] });
     // It opens the room, so it waits until the backlog has been read.
     expect(store.getState().notifications.notifications).toEqual([]);
