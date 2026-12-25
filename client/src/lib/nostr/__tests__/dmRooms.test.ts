@@ -367,6 +367,8 @@ describe("a room whose id turns out to be somebody's key", () => {
       { from: MARCUS, to: [ME, ZARA, LUNA], g: LUNA, text: "welcome", ago: 100 },
     );
     expect(texts(ALL)).toEqual(["one", "two", "luna too", "here I am", "welcome"]);
+    // They joined later: what was written before that was not addressed to them.
+    expect(addedLater(row(ALL) as DMRoom)).toEqual([{ at: dm().messages[ALL][2].createdAt, by: ZARA, who: [LUNA] }]);
     expect(dm().contacts.filter((c) => c.isRoom).map((c) => c.pubkey)).toEqual([ALL]);
     expect((await answer(ALL)).to).toEqual([LUNA, MARCUS, ZARA].sort());
   });

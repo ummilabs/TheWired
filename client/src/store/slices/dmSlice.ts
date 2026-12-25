@@ -640,10 +640,10 @@ export const dmSlice = createSlice({
       state.messages[to] = [...without(to), ...moved].sort(byDate);
 
       if (people) {
-        const { openedAt = source.lastMessageAt, subject, subjectAt = openedAt, writers } = source;
+        const { openedAt = source.lastMessageAt, since, subject, subjectAt = openedAt, writers } = source;
         for (const field of ["isRoom", "participants", "subject", "subjectAt", "openedAt", "since", "writers"] as const) delete source[field];
         // A room that is there already keeps what it has.
-        if (people.length > 1) Object.assign(target, { isRoom: true, participants: people, subject, subjectAt, openedAt, writers }, { ...target });
+        if (people.length > 1) Object.assign(target, { isRoom: true, participants: people, since, subject, subjectAt, openedAt, writers }, { ...target });
         if (from !== to) {
           const read = state.lastReadTimestamps;
           read[to] = Math.max(read[to] ?? 0, read[from] ?? 0);
