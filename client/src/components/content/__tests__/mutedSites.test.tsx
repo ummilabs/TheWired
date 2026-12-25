@@ -34,7 +34,7 @@ vi.mock("@/components/content/useEmbeddedEvent", () => ({
 vi.mock("@/features/wallet/WalletProvider", () => ({ useZap: () => ({ openZap: () => {} }) }));
 /** What the relays say when they are asked for statuses. */
 const statuses = vi.hoisted(() => [] as NostrEvent[]);
-vi.mock("@/features/notifications/activity/relayFetch", () => ({
+vi.mock("@/lib/nostr/relayFetch", () => ({
   fetchPage: async () => ({ events: statuses, answered: 1, complete: true }),
 }));
 vi.mock("@/lib/nostr/verifyWorkerBridge", () => ({ verifyBridge: { verify: async () => true } }));

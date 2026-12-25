@@ -530,6 +530,7 @@ export function switchSpaceChannel(
     // Chat (h-tag scoped) is read from the space's full relay set — the host
     // (authority) plus any mirrors (M9) — so history/live survive the authority
     // going offline; the pipeline dedups by event id.
+    pinSpaceRelays(space);
     const filters = splitChatFilters({ kinds: route.kinds, "#h": [space.id], limit: route.pageSize });
     openChannelSubs(subKey, [{ filters, relayUrls: resolveRelaySet(space) }]);
     return;

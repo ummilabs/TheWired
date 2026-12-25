@@ -3,7 +3,7 @@ import { addNotification } from "@/store/slices/notificationSlice";
 import { isHexPubkey } from "@/features/music/useResolvedArtist";
 import { buildMusicLink } from "@/features/music/musicLinks";
 import { parseTrackEvent } from "@/features/music/trackParser";
-import { fetchPage } from "@/features/notifications/activity/relayFetch";
+import { fetchPage } from "@/lib/nostr/relayFetch";
 import { isEncryptedSpaceId } from "@/features/spaces/e2ee/spaceIdFormat";
 import { getUserState, saveUserState } from "@/lib/db/userStateStore";
 import { needsBunkerApproval } from "@/lib/nostr/bunkerApproval";

@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { LRUCache } from "lru-cache";
 import { store } from "@/store";
-import { fetchPage } from "@/features/notifications/activity/relayFetch";
+import { fetchPage } from "@/lib/nostr/relayFetch";
 import { loadSettings } from "@/features/settings/appSettingsStore";
 import { contentWarningOf } from "@/lib/content/contentWarning";
 import { mutedBy, selectMuteRules, writtenRelease } from "@/lib/content/muted";
