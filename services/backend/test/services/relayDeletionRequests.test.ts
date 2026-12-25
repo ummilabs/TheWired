@@ -18,6 +18,7 @@ import { db } from "../../src/db/connection.js";
 import { getRedis } from "../../src/lib/redis.js";
 import { getMeilisearchClient } from "../../src/lib/meilisearch.js";
 import { jobRuns, runInstrumentedJob } from "../../src/lib/metrics/index.js";
+import { invites } from "../../src/db/schema/invites.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { nip05Identities } from "../../src/db/schema/nip05.js";
 import { notificationPreferences } from "../../src/db/schema/notifications.js";
@@ -478,6 +479,15 @@ describe("spaces nobody was asked about", () => {
     await relayTook();
     await runAccountDeletions();
     expect(await spacesNow()).toEqual(["made-since*", "rdr-others", "relay-native", "with-others"].sort());
+  });
+
+  it("stay the account's own, and with it in them, when it has used them since", async () => {
+    await db.insert(invites).values(["alone", "with-others"].map((id) => ({ code: `since-${id}`, spaceId: id, createdBy: pk })));
+    await relayTook();
+    await runAccountDeletions();
+    expect(await spacesNow()).toEqual(["alone*", "made-since*", "rdr-others", "relay-native", "with-others*"].sort());
+    const memberOf = await db.select({ id: spaceMembers.spaceId }).from(spaceMembers).where(eq(spaceMembers.pubkey, pk));
+    expect(memberOf.map((m) => m.id).sort()).toEqual(["alone", "made-since", "with-others"]);
   });
 
   it("stay for somebody who is joining at that moment", async () => {
