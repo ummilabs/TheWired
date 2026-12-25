@@ -11,12 +11,9 @@ mod common;
 use common::{add_member, insert_platform_space, make_app_state, send_event, setup_test_pool, sign_event, TestIdentity};
 use sqlx::PgPool;
 use std::ops::RangeInclusive;
-use std::sync::Arc;
 use std::time::Duration;
 use thewired_relay::nostr::event::Event;
 use thewired_relay::server::AppState;
-use tokio::sync::broadcast;
-use tokio::task::JoinHandle;
 
 /// Every test truncates the shared test DB; run them one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -42,9 +39,11 @@ macro_rules! pool_or_skip {
 }
 
 /// Send an event on a connection of its own, without waiting for the answer.
-fn send(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, event: &Event) -> JoinHandle<serde_json::Value> {
-    let (state, tx, event) = (state.clone(), tx.clone(), event.clone());
-    tokio::spawn(async move { send_event(&state, &tx, &event).await })
+macro_rules! send {
+    ($state:expr, $tx:expr, $event:expr) => {{
+        let (state, tx, event) = ($state.clone(), $tx.clone(), $event.clone());
+        tokio::spawn(async move { send_event(&state, &tx, &event).await })
+    }};
 }
 
 async fn is_stored(state: &AppState, event: &Event) -> bool {
@@ -86,11 +85,11 @@ async fn a_copy_sent_while_the_operator_removes_the_post_is_not_stored() {
     let author = TestIdentity::from_seed(0x61);
     for first in ['0'..='7', '8'..='f'] {
         let post = note(&author, first);
-        assert_eq!(send(&state, &tx, &post).await.unwrap()[2], true);
+        assert_eq!(send!(state, tx, post).await.unwrap()[2], true);
 
         let mut removal = pool.begin().await.unwrap();
         sqlx::query(REMOVING).bind(&post.id).execute(&mut *removal).await.unwrap();
-        let copy = send(&state, &tx, &post);
+        let copy = send!(state, tx, post);
         somebody_waits(&pool).await;
         sqlx::query("INSERT INTO relay.tombstones (event_id, pubkey, kind, removed_by) VALUES ($1, $2, 1, 'admin')")
             .bind(&post.id)
@@ -128,7 +127,7 @@ async fn a_delete_waits_for_a_copy_that_is_being_stored() {
         let mut storing = pool.begin().await.unwrap();
         sqlx::query(STORING).bind(&message.id).execute(&mut *storing).await.unwrap();
         let deletion = sign_event(by, kind, vec![h(), vec!["e".into(), message.id.clone()]], "", 1_700_000_100);
-        let deleting = send(&state, &tx, &deletion);
+        let deleting = send!(state, tx, deletion);
         somebody_waits(&pool).await;
         assert!(is_stored(&state, &message).await, "kind {kind} deleted before the copy was through");
         storing.commit().await.unwrap();
@@ -136,7 +135,7 @@ async fn a_delete_waits_for_a_copy_that_is_being_stored() {
         let answer = deleting.await.unwrap();
         assert_eq!(answer[2], true, "{answer}");
         assert!(!is_stored(&state, &message).await, "kind {kind} left the message");
-        let answer = send(&state, &tx, &message).await.unwrap();
+        let answer = send!(state, tx, message).await.unwrap();
         assert_eq!(answer[2], false, "{answer}");
         assert!(!is_stored(&state, &message).await, "the message is back after kind {kind}");
     }
@@ -153,7 +152,7 @@ async fn copies_do_not_wait_for_each_other() {
 
     let mut storing = pool.begin().await.unwrap();
     sqlx::query(STORING).bind(&post.id).execute(&mut *storing).await.unwrap();
-    let answer = tokio::time::timeout(Duration::from_secs(5), send(&state, &tx, &post)).await.expect("it waited").unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(5), send!(state, tx, post)).await.expect("it waited").unwrap();
     assert_eq!(answer[2], true, "{answer}");
     assert!(is_stored(&state, &post).await);
     storing.rollback().await.unwrap();
