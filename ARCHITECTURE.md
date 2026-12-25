@@ -1372,11 +1372,13 @@ Multiple accounts can be added (`AddAccountModal`), each with its own signer (NI
    9735 pubkey = recipient's nostrPubkey, 9734 signature valid, amounts match
 ```
 
-A payment can end three ways: paid, failed, or not known (the wallet did not answer, or the connection broke). A payment request expires after 90 seconds, so a wallet that comes back later ignores it. One that ended unknown is looked up with `lookup_invoice`, and it is never offered again before the wallet or the person says that it was not paid (`features/wallet/zapPayments.ts`).
+A payment can end three ways: paid, failed, or not known. Not known is what remains when the wallet does not answer, when the connection breaks, and when the wallet's answer proves nothing: `PAYMENT_FAILED` can mean a timeout, and some wallets answer without a preimage while they are still sending. Such a payment is looked up with `lookup_invoice`, and the wallet's records decide. A payment request expires after 90 seconds, so a wallet that comes back later ignores it.
+
+A Lightning invoice is settled only once, so trying again pays the same invoice. A zap keeps the list of wallets that may still have it. A wallet gets on the list when it is told to pay, and off it when its answer proves that it did nothing: the request never left, or the wallet turned down the first one it got. With nobody on the list, the zap can be changed and sent at once with a new invoice. Otherwise a new one is fetched only when the old one has run out, every wallet on the list was asked, and each of them, or the person after looking there, says that it was not paid (`features/wallet/zapPayments.ts`).
 
 ### 12.2 Real-Time Aggregation
 
-Zap receipts flow through the Rust relay -> `relayConnectionManager`/`ingestHandlers` -> Redis counter updates (atomic pipeline). The client requests kind:9735 together with the other engagement of the notes on screen (`engagementCollector`) and adds up the receipts that hold (`zapTotals.ts`).
+Zap receipts flow through the Rust relay -> `relayConnectionManager`/`ingestHandlers` -> Redis counter updates (atomic pipeline). The client requests kind:9735 together with the other engagement of the notes on screen (`engagementCollector`) and adds up the receipts that hold (`zapTotals.ts`). A receipt signed by another key than the provider's is held to be false only after the relays were asked for the recipient's profile in this session: the saved copy can name a provider they have left. A note can have at most 300 undecided receipts waiting. If more came, the note is asked for once more when the first were decided, then only for receipts signed by that provider. Made-up receipts never add to a number. A flood of them can hide true ones, because a relay answers with the newest 500 for all the notes that were asked for together.
 
 SAT balance: NIP-47 `get_balance` on connecting, after a payment and on the wallet's own notifications, and every 30 seconds while the wallet settings are open.
 

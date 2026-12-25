@@ -44,7 +44,7 @@ vi.mock("@/lib/content/parseContent", async (original) => {
   const actual = await original<typeof import("@/lib/content/parseContent")>();
   return { ...actual, parseContent: vi.fn(actual.parseContent) };
 });
-vi.mock("@/features/wallet/walletManager", () => ({ loadWalletsForAccount: vi.fn(), resetWalletManager: vi.fn() }));
+vi.mock("@/features/wallet/walletManager", () => ({ loadWalletsForAccount: vi.fn(async () => {}), resetWalletManager: vi.fn() }));
 vi.mock("@/features/wallet/ZapModal", () => ({ ZapModal: () => <div data-testid="zap" /> }));
 vi.mock("@/features/profile/UserPopoverCard", () => ({ UserPopoverCard: () => <div data-testid="popover" /> }));
 vi.mock("@/features/music/SearchInput", () => ({ SearchInput: () => null }));

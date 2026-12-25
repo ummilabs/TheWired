@@ -9,7 +9,8 @@ import { loadWalletsForAccount, resetWalletManager } from "./walletManager";
  */
 export function WalletSession({ pubkey }: { pubkey: string }) {
   useEffect(() => {
-    void loadWalletsForAccount(pubkey);
+    // A keychain that can't be read is said when a wallet is added: see `addWallet`.
+    loadWalletsForAccount(pubkey).catch(() => {});
     return resetWalletManager;
   }, [pubkey]);
   return null;

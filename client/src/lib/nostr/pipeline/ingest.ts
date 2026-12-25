@@ -44,7 +44,7 @@ export function createIngest(
   ctx: PipelineContext,
   batching: Batching,
   stages: {
-    indexEvent(event: NostrEvent): Promise<void>;
+    indexEvent(event: NostrEvent, relayUrl: string): Promise<void>;
     admitModDelete(event: NostrEvent, relayUrl: string): boolean;
   },
 ) {
@@ -246,7 +246,7 @@ export function createIngest(
     }
 
     // Step 5: Index by kind (may await NIP-44 decryption for private music events)
-    await indexEvent(event);
+    await indexEvent(event, relayUrl);
 
     // Step 6: Evaluate for notifications (unread badges, toasts)
     evaluateNotification(event);

@@ -107,6 +107,7 @@ const h = vi.hoisted(() => {
     eventsByKind: {} as Record<number, unknown[]>,
     heldProjectKeys: [] as string[],
     secrets: new Map<string, string>(),
+    keychainLocked: false,
     connections: new Map<string, unknown>(),
     subs: [] as Sub[],
     relayCallbacks: null as null | Record<string, (...a: never[]) => void>,
@@ -316,6 +317,7 @@ vi.mock("@/lib/nostr/secretStore", async (orig) => ({
   getSecret: async (key: string) => {
     h.call("getSecret", key);
     await h.io();
+    if (h.cfg.keychainLocked) throw "the keychain could not be read (-25308)";
     return h.cfg.secrets.get(key) ?? null;
   },
   deleteSecret: async (key: string) => {
@@ -687,7 +689,7 @@ beforeEach(async () => {
     signerPubkey: ME, detect: "nip07", bootstrapFails: false, bunkerOffline: false, missingKeys: [], keyNotSaved: false,
     secretPubkeys: {}, generatedPubkey: "", storedProfile: undefined, spaces: [], mySpaces: [],
     members: new Map(), channels: {}, categories: {}, eventsByKind: {}, heldProjectKeys: [],
-    secrets: new Map(), connections: new Map(), subs: [], relayCallbacks: null, reconnectHandlers: [],
+    secrets: new Map(), keychainLocked: false, connections: new Map(), subs: [], relayCallbacks: null, reconnectHandlers: [],
     projectKeyListener: null, authUrlHandler: null,
   });
   delete win.nostr;
@@ -1294,6 +1296,8 @@ describe("tryRestoreSession", () => {
     expect(await tryRestoreSession()).toBe(false); // not the desktop app
     await saveUserState("session", session("nip46"));
     expect(await tryRestoreSession()).toBe(false); // no stored bunker connection
+    h.cfg.keychainLocked = true;
+    expect(await tryRestoreSession()).toBe(false); // it can't be read
     expect(take().filter((l) => l.startsWith("relayManager"))).toEqual([]);
   });
 

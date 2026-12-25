@@ -13,7 +13,7 @@ import { relayManager } from "../nostr/relayManager";
 import { fetchRelayList } from "../nostr/nip65";
 import { BOOTSTRAP_RELAYS } from "../nostr/constants";
 import { isReplaceable } from "../nostr/replaceable";
-import { invoiceMsat } from "./bolt11";
+import { invoiceLifetime, invoiceMsat } from "./bolt11";
 import {
   commentLimit,
   commentTooLong,
@@ -24,6 +24,8 @@ import {
 
 const MAX_ZAP_RELAYS = 8;
 const RECIPIENT_RELAY_WAIT_MS = 4000;
+
+const ACCOUNT_CHANGED = "The account changed. Nothing was paid.";
 
 /** Gather relays where the recipient's wallet should publish the kind:9735 receipt. */
 async function gatherZapRelays(recipientPubkey: string): Promise<string[]> {
@@ -53,8 +55,12 @@ async function gatherZapRelays(recipientPubkey: string): Promise<string[]> {
 /**
  * Build a kind:9734 zap request and sign it. NOT published to relays — it's sent to the
  * LNURL callback. `anonymous` signs with a throwaway key instead of the user's signer.
+ *
+ * It is a statement by `account`, in that person's words. Another account may have been
+ * switched to by the time it is signed, and must not sign it.
  */
 export async function buildAndSignZapRequest(opts: {
+  account?: string;
   recipientPubkey: string;
   amountMsat: number;
   relays: string[];
@@ -91,14 +97,19 @@ export async function buildAndSignZapRequest(opts: {
 
   const signer = getSigner();
   if (!signer) throw new Error("Not logged in.");
-  const pubkey = await signer.getPublicKey();
-  return signingQueue.enqueue(
-    () => signer.signEvent({ ...template, pubkey }),
-    getSignerTimeoutMs(),
-  );
+  const signed = await signingQueue.enqueue(async () => {
+    const pubkey = await signer.getPublicKey();
+    if (pubkey !== opts.account) throw new Error(ACCOUNT_CHANGED);
+    return signer.signEvent({ ...template, pubkey });
+  }, getSignerTimeoutMs());
+  // An extension signs as whoever is chosen in it at that moment.
+  if (signed.pubkey !== opts.account) throw new Error(ACCOUNT_CHANGED);
+  return signed;
 }
 
 export interface ZapParams {
+  /** Who zaps: the account that was active when they said so. Not used for `anonymous`. */
+  account?: string;
   recipientPubkey: string;
   amountSats: number;
   comment?: string;
@@ -108,13 +119,20 @@ export interface ZapParams {
   anonymous?: boolean;
 }
 
+/** An invoice for a zap, checked and ready to be paid. */
+export interface ZapInvoice {
+  bolt11: string;
+  amountMsat: number;
+  /** When (ms) it has run out, for certain: counted from when it came, not from the time
+   *  in it, which is from a clock that need not agree with this one. */
+  goodUntil: number;
+}
+
 /**
  * Resolve the endpoint, sign the 9734, fetch the invoice and check it. This pays
  * nothing, so when it throws nothing was paid.
  */
-export async function prepareZap(
-  params: ZapParams,
-): Promise<{ invoice: string; amountMsat: number }> {
+export async function prepareZap(params: ZapParams): Promise<ZapInvoice> {
   const { recipientPubkey, comment } = params;
   const amountMsat = Math.round(params.amountSats * 1000);
   if (amountMsat <= 0) throw new Error("Enter an amount greater than zero.");
@@ -134,9 +152,10 @@ export async function prepareZap(
   const limit = commentLimit(endpoint);
   if (comment && comment.length > limit) throw new Error(commentTooLong(limit));
 
-  let invoice: string;
+  let bolt11: string;
   if (endpoint.allowsNostr) {
     const zapRequest = await buildAndSignZapRequest({
+      account: params.account,
       recipientPubkey,
       amountMsat,
       relays: await gatherZapRelays(recipientPubkey),
@@ -145,14 +164,14 @@ export async function prepareZap(
       lnurlBech32: endpoint.lnurlBech32,
       anonymous: params.anonymous,
     });
-    invoice = await requestZapInvoice({
+    bolt11 = await requestZapInvoice({
       callback: endpoint.callback,
       amountMsat,
       zapRequest,
       lnurlBech32: endpoint.lnurlBech32,
     });
   } else {
-    invoice = await requestPlainInvoice(endpoint.callback, amountMsat, comment);
+    bolt11 = await requestPlainInvoice(endpoint.callback, amountMsat, comment);
   }
 
   // #10 — amount-tampering guard. The BOLT11 comes from the recipient's LNURL
@@ -160,7 +179,7 @@ export async function prepareZap(
   // whatever amount is encoded in the invoice, so a malicious/compromised provider
   // could return an invoice for ANY amount. Verify the invoice encodes exactly what
   // we asked for, and reject zero-amount invoices, BEFORE paying.
-  const invoiced = invoiceMsat(invoice);
+  const invoiced = invoiceMsat(bolt11);
   if (!invoiced) {
     throw new Error("The Lightning provider returned a zero-amount invoice. Zap cancelled — nothing was paid.");
   }
@@ -170,5 +189,5 @@ export async function prepareZap(
       `Invoice amount mismatch: requested ${sats(amountMsat)} sats but the provider's invoice is for ${sats(invoiced)} sats. Zap cancelled — nothing was paid.`,
     );
   }
-  return { invoice, amountMsat };
+  return { bolt11, amountMsat, goodUntil: Date.now() + invoiceLifetime(bolt11) * 1000 };
 }

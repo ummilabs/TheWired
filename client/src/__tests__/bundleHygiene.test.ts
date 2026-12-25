@@ -463,14 +463,15 @@ describe("the DM service stays out of the startup bundle", () => {
 describe("the activity and subscription chunks stay out of the startup bundle", () => {
   // Everything under features/notifications/activity/ and subscriptions/ is
   // loaded with import(): by the evaluator on the first event that tags the
-  // account, and by performLogin for the feed. They may import each other.
+  // account, and by performLogin for the feed. They may import each other, and
+  // the receipt check, loaded on demand as well, asks relays the same way.
   const LAZY_DIRS = /^features\/notifications\/(activity|subscriptions)\//;
   const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
 
   it("is never imported statically from outside", () => {
-    // clearOldPresence borrows the relay read, and is a lazy chunk itself (below).
-    const borrows = "features/voice/clearOldPresence.ts";
-    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || rel === borrows)).toEqual([]);
+    // Both borrow the relay read, and are in lazy chunks themselves.
+    const borrows = ["features/voice/clearOldPresence.ts", "lib/lightning/verifiedZap.ts"];
+    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || borrows.includes(rel))).toEqual([]);
   });
 
   it("is loaded only by the evaluator and the sign-in flow", () => {
