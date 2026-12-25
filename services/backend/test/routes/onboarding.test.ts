@@ -92,4 +92,14 @@ describe("ticking off a checklist item", () => {
     expect(res.statusCode).toBe(403);
     expect(await ticked(MARCUS.pubkey)).toBeUndefined();
   });
+
+  it("is not for someone banned whose member row was left behind", async () => {
+    await createSpace(SPACE);
+    const todo = await createTodo(SPACE, "say hello");
+    expect((await call("POST", `${SPACE}/moderation/bans`, LUNA.pubkey, { pubkey: MARCUS.pubkey })).statusCode).toBe(200);
+    await join(MARCUS.pubkey); // a join that was under way
+    expect((await tick(MARCUS.pubkey, todo)).statusCode).toBe(403);
+    expect((await call("POST", `${SPACE}/onboarding/submit`, MARCUS.pubkey, { answers: [] })).statusCode).toBe(403);
+    expect(await ticked(MARCUS.pubkey)).toBeUndefined();
+  });
 });

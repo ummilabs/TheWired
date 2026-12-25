@@ -8,14 +8,12 @@ import {
   onboardingTodoItems,
   memberOnboardingState,
 } from "../db/schema/onboarding.js";
-import { spaceMembers } from "../db/schema/members.js";
 import { spaces } from "../db/schema/spaces.js";
 import { spaceRoles } from "../db/schema/permissions.js";
 import { spaceChannels } from "../db/schema/channels.js";
 import { eq, and, asc, inArray, sql } from "drizzle-orm";
 import { roleService } from "./roleService.js";
-import type { Executor } from "./membershipService.js";
-import { notBanned } from "./spaceStanding.js";
+import { isMember, type Executor } from "./membershipService.js";
 import { MAX_ORDERED_ITEMS } from "../lib/validation.js";
 
 // ── Types ───────────────────────────────────────────────────────────
@@ -121,12 +119,7 @@ function nextPosition(existing: Array<{ position: number }>, items: string): num
 
 /** Only members onboard: neither roles nor progress for anybody else. */
 async function requireMember(spaceId: string, pubkey: string) {
-  const [member] = await db
-    .select({ pubkey: spaceMembers.pubkey })
-    .from(spaceMembers)
-    .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey), notBanned(spaceId, pubkey)))
-    .limit(1);
-  if (!member) throw new OnboardingError("Not a member of this space", 403);
+  if (!(await isMember(spaceId, pubkey))) throw new OnboardingError("Not a member of this space", 403);
 }
 
 // ── Service ─────────────────────────────────────────────────────────
