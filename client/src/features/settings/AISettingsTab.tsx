@@ -621,7 +621,7 @@ function AddProviderForm({ onDone }: { onDone: () => void }) {
                 href={preset.helpUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="mb-1 flex items-center gap-0.5 text-[10px] text-primary hover:underline"
+                className="mb-1 flex items-center gap-0.5 text-[10px] text-primary light:text-primary-soft hover:underline"
               >
                 Get a key
                 <ExternalLink size={9} />

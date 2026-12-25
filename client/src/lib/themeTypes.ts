@@ -53,6 +53,7 @@ export interface DerivedTokens {
 
   // Primary accent
   primary: string;
+  /** The accent as text: lighter on dark themes, darker on light ones. */
   primarySoft: string;
   primaryDim: string;
   primaryForeground: string;
