@@ -19,7 +19,7 @@ export async function publishDraft(track: MusicTrack): Promise<void> {
   const current = trackParamsFrom(track);
   if (!current) throw new Error("This track has no audio to publish.");
   const everyone = { visibility: "public" as const, spaceIds: [] };
-  const albumRef = projectRefFor(everyone, current.albumRef, store.getState().music.albums);
+  const albumRef = projectRefFor(everyone, current.albumRef, store.getState().music.albums, track);
   const unsigned = await buildTrackVersion(author, track, { ...current, ...everyone, albumRef });
   await signAndPublish(unsigned, undefined, { signer: author.signer });
 }

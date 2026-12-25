@@ -42,15 +42,29 @@ export function mayName(audience: Audience, release: Audience): boolean {
   return true;
 }
 
-/** The releases at `refs` that `audience` may not be told about. One this
- *  device doesn't hold isn't among them: nothing here says it is protected. */
-export function unnameable(audience: Audience, refs: readonly string[], known: Known): string[] {
-  return refs.filter((ref) => known[ref] && !mayName(audience, known[ref]));
+/**
+ * The releases at `refs` that `audience` may not be told about. `before` is who
+ * the event that names them has been for. Of a release this device doesn't hold
+ * that is all there is to go by: those people may know of it, and nobody else.
+ */
+export function unnameable(
+  audience: Audience,
+  refs: readonly string[],
+  known: Known,
+  before: Audience = audience,
+): string[] {
+  return refs.filter((ref) => !mayName(audience, known[ref] ?? before));
 }
 
-/** A track's own project, as far as the track may name it. */
-export function projectRefFor(track: Audience, ref: string | undefined, albums: Known): string | undefined {
-  return ref && unnameable(track, [ref], albums).length === 0 ? ref : undefined;
+/** A track's own project, as far as the track may name it. `before` is who the
+ *  track has been for. */
+export function projectRefFor(
+  track: Audience,
+  ref: string | undefined,
+  albums: Known,
+  before?: Audience,
+): string | undefined {
+  return ref && unnameable(track, [ref], albums, before).length === 0 ? ref : undefined;
 }
 
 export function sameAudience(a: Audience, b: Audience): boolean {
@@ -60,4 +74,4 @@ export function sameAudience(a: Audience, b: Audience): boolean {
 
 /** Shown under the project picker of a track that may not name its project. */
 export const PROJECT_NOT_NAMED =
-  "This project is for fewer people than the track, so the track won't mention it. Give both the same visibility to keep them together.";
+  "This project is for fewer people than the track, or this device can't tell, so the track won't mention it. Give both the same visibility to keep them together.";

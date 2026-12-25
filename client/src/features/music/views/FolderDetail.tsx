@@ -84,7 +84,7 @@ export function FolderDetail() {
     try {
       const ok = kind === "publish" ? await publishFolderById(folder.id) : await unpublishFolderById(folder.id);
       if (!ok && kind === "publish") {
-        setError(leftOut > 0 ? "Nothing in this folder is public." : "Nothing to publish yet — add a track or a project.");
+        setError(leftOut > 0 ? "No track in this folder can be listed." : "Nothing to publish yet — add a track or a project.");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't reach the relays.");
@@ -203,8 +203,8 @@ export function FolderDetail() {
           )}
           {leftOut > 0 && (
             <p className="mt-2 text-xs text-soft">
-              {leftOut} {leftOut === 1 ? "track isn't" : "tracks aren't"} public, so a published copy leaves{" "}
-              {leftOut === 1 ? "it" : "them"} out.
+              {leftOut} {leftOut === 1 ? "track isn't" : "tracks aren't"} public, or this device can't tell, so a
+              published copy leaves {leftOut === 1 ? "it" : "them"} out.
             </p>
           )}
           {error && <p className="mt-2 text-xs text-red-400">{error}</p>}

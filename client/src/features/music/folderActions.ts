@@ -32,7 +32,7 @@ import { signAndPublish } from "@/lib/nostr/publish";
 import type { MusicPlaylist } from "@/types/music";
 import { buildPlaylistEvent } from "./musicEventBuilder";
 import { publishFolderDocNow } from "./librarySync";
-import { unnameable, type Audience } from "./releaseListing";
+import { mayName, type Audience } from "./releaseListing";
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
@@ -112,13 +112,21 @@ function scopeOf(playlist: MusicPlaylist | undefined): Audience & { spaceIds: st
 }
 
 /** The tracks a published copy of `folder` lists. The ones its readers may not
- *  know of stay out: the copy would send their address to them. */
+ *  know of stay out: the copy would send their address to them. A track that
+ *  isn't loaded counts as private, unless they can read of it already: in the
+ *  copy as it is, or in a project they may know of. */
 export function publishableTracks(folder: MusicFolder): { refs: string[]; leftOut: number } {
   const { music } = store.getState();
-  const refs = flattenToTracks(folder.itemIds);
-  const scope = scopeOf(folder.publishedAs ? music.playlists[folder.publishedAs] : undefined);
-  const hidden = new Set(unnameable(scope, refs, music.tracks));
-  return { refs: refs.filter((ref) => !hidden.has(ref)), leftOut: hidden.size };
+  const copy = folder.publishedAs ? music.playlists[folder.publishedAs] : undefined;
+  const scope = scopeOf(copy);
+  const projects = folder.itemIds.flatMap((id) => music.albums[id] ?? []).filter((album) => mayName(scope, album));
+  const listed = new Set([...(copy ? [copy] : []), ...projects].flatMap((list) => list.trackRefs));
+  const all = flattenToTracks(folder.itemIds);
+  const refs = all.filter((ref) => {
+    const unloaded: Audience = listed.has(ref) ? scope : { visibility: "private", spaceIds: [] };
+    return mayName(scope, music.tracks[ref] ?? unloaded);
+  });
+  return { refs, leftOut: all.length - refs.length };
 }
 
 function dTagOf(address: string): string {

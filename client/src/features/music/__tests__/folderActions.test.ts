@@ -53,6 +53,7 @@ beforeEach(() => {
   store.dispatch(
     musicLibraryHydrated({ arrays: {}, record: null, rowUpdatedAt: 100, folderDocs: {}, recentlyPlayedIds: [], readFailed: false }),
   );
+  store.dispatch(addTrack(makeTrack(ARTIST, "song")));
 });
 
 const playlists = () => h.published.filter((e) => e.kind === 30119);
@@ -146,6 +147,23 @@ describe("releases that aren't public", () => {
     await expect(publishFolderById(id)).resolves.toBe(false);
     expect(playlists()).toHaveLength(0);
     expect(folderById(id)?.publishedAs).toBeUndefined();
+  });
+
+  it("count as such when they aren't loaded, unless the copy or an open project lists them already", async () => {
+    const [direct, ofSecret, ofOpen] = ["direct", "of-secret", "of-open"].map((d) => `31683:${ARTIST}:${d}`);
+    const projects = [
+      makeAlbum(ARTIST, "secret-lp", { visibility: "private", trackRefs: [ofSecret, open.addressableId] }),
+      makeAlbum(ARTIST, "open-lp", { trackRefs: [ofOpen] }),
+    ];
+    for (const project of projects) store.dispatch(addAlbum(project));
+    const id = createFolder("road trip", [direct, ...projects.map((p) => p.addressableId)])!;
+    expect(publishableTracks(folderById(id)!)).toEqual({ refs: [open.addressableId, ofOpen], leftOut: 2 });
+
+    // Published with it when it was loaded
+    await publishFolderById(id);
+    const copy = { ...makeAlbum(ME, id), addressableId: folderById(id)!.publishedAs!, trackRefs: [direct] };
+    store.dispatch(addPlaylist(copy));
+    expect(publishableTracks(folderById(id)!)).toEqual({ refs: [direct, open.addressableId, ofOpen], leftOut: 1 });
   });
 
   it("may be in a copy for their own space, whose retraction stays there too", async () => {

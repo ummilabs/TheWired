@@ -22,13 +22,22 @@ describe("which releases another one may name", () => {
     for (const release of [anyone, hidden, members("a")]) expect(mayName(hidden, release)).toBe(true);
   });
 
-  it("lists the ones that have to go, and keeps what this device doesn't know", () => {
-    const known = { open: anyone, secret: hidden, theirs: members("a") };
-    expect(unnameable(anyone, ["open", "secret", "theirs", "unknown"], known)).toEqual(["secret", "theirs"]);
+  const known = { open: anyone, secret: hidden, theirs: members("a") };
+
+  it("lists the ones that have to go", () => {
+    expect(unnameable(anyone, ["open", "secret", "theirs"], known)).toEqual(["secret", "theirs"]);
     expect(projectRefFor(anyone, "secret", known)).toBeUndefined();
     expect(projectRefFor(hidden, "secret", known)).toBe("secret");
-    expect(projectRefFor(anyone, "unknown", known)).toBe("unknown");
     expect(projectRefFor(anyone, undefined, known)).toBeUndefined();
+  });
+
+  it("keeps one that this device doesn't know for the people who read its name already", () => {
+    const named = (now: Audience, before?: Audience) => projectRefFor(now, "unknown", known, before);
+    expect([named(anyone), named(anyone, anyone), named(hidden, anyone), named(members("a"), members("a", "b"))])
+      .toEqual(["unknown", "unknown", "unknown", "unknown"]);
+    expect([named(anyone, hidden), named(anyone, members("a")), named(members("a", "b"), members("a"))])
+      .toEqual([undefined, undefined, undefined]);
+    expect(unnameable(anyone, ["open", "unknown"], known, hidden)).toEqual(["unknown"]);
   });
 
   it("compares spaces whatever their order", () => {
