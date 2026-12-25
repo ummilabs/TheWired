@@ -107,6 +107,22 @@ describe("an article the rich text view cannot hold", () => {
 });
 
 describe("text that arrives late", () => {
+  it.each(["Preview", "Markdown"])("an image from the rich text view is there when %s was opened meanwhile", async (view) => {
+    let finish = (_result: { url: string }) => {};
+    uploadMock.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    open({ seed: { title: "T", content: "a" } });
+    const editor = await richEditor();
+    const items = [{ kind: "file", getAsFile: () => new File(["1"], "cat.png", { type: "image/png" }) }];
+    fireEvent.paste(editor.view.dom, { clipboardData: { items, getData: () => "" } });
+    await waitFor(() => expect(uploadMock).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTitle(view));
+    await waitFor(() => expect(editor.isDestroyed).toBe(true));
+    await act(async () => finish({ url: "https://example.com/cat.png" }));
+    fireEvent.click(screen.getByTitle("Markdown"));
+    expect(source().value).toBe("a\n![cat](https://example.com/cat.png)");
+  });
+
   it("undo in a resumed draft does not lead back to an empty article", async () => {
     await saveDraft("From before");
     open({ resumeDraftId: "draft-1" });

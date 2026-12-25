@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction,
+} from "react";
 import { useEditor, EditorContent, type Editor } from "@tiptap/react";
 import Placeholder from "@tiptap/extension-placeholder";
 import {
@@ -16,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import type { UploadContext } from "@ishtarservices/core";
+import { insertImage } from "@/lib/content/markdownBlock";
 import { uploadWithContext } from "@/lib/media/uploadPlan";
 import { articleExtensions, openArticle } from "./articleDocument";
 import { writeArticle } from "./articleWriter";
@@ -25,7 +28,7 @@ import "./richEditor.css";
 interface RichArticleEditorProps {
   /** Article body as Markdown — the single source of truth. */
   value: string;
-  onChange: (markdown: string) => void;
+  onChange: Dispatch<SetStateAction<string>>;
   /** Called in place of opening an article the editor would lose a part of, with a name for that part. */
   onNotKept: (what: string) => void;
   /** For a text from the assistant: the addresses of pictures that need no click. All others wait for one. */
@@ -75,8 +78,8 @@ export function RichArticleEditor({
   const known = useRef(value);
   const editorRef = useRef<Editor | null>(null);
   // The editor's paste/drop handlers are bound once; read the latest audience.
-  const uploadRef = useRef({ uploadContext, onUploaded });
-  uploadRef.current = { uploadContext, onUploaded };
+  const uploadRef = useRef({ uploadContext, onUploaded, onChange });
+  uploadRef.current = { uploadContext, onUploaded, onChange };
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [showHeadings, setShowHeadings] = useState(false);
@@ -96,9 +99,19 @@ export function RichArticleEditor({
       const ctx = uploadRef.current.uploadContext;
       const res = await uploadWithContext(file, ctx);
       uploadRef.current.onUploaded?.(res.url, ctx);
-      const image = { type: "image", attrs: { src: res.url, alt: file.name.replace(/\.[^.]+$/, "") } };
-      // On a line of its own, and writing goes on below it.
-      ed.chain().focus().insertContent([{ type: "paragraph", content: [image] }, { type: "paragraph" }]).run();
+      const alt = file.name.replace(/\.[^.]+$/, "");
+      if (ed.isDestroyed) {
+        // Another view is open by now, and only the parent has the text.
+        uploadRef.current.onChange((now) => insertImage(now, now.length, now.length, { url: res.url, alt }).newValue);
+        return;
+      }
+      const image = { type: "image", attrs: { src: res.url, alt } };
+      // On a line of its own behind what is selected, and writing goes on below it.
+      ed.chain()
+        .focus()
+        .setTextSelection(ed.state.selection.to)
+        .insertContent([{ type: "paragraph", content: [image] }, { type: "paragraph" }])
+        .run();
     } catch {
       /* upload failed — surfaced by the editor's empty insert (no-op) */
     } finally {
@@ -150,10 +163,21 @@ export function RichArticleEditor({
       return;
     }
     if (!editor || value === known.current) return;
+    const before = known.current;
     known.current = value;
-    const next = openArticle(value);
+    // An image that was still uploading when the view changed arrives on a line at
+    // the end. Only that is new: the cursor stays, and so does a space that was
+    // just typed, which Markdown does not have.
+    const isLineAdded = value.startsWith(before) && (/(^|\n)$/.test(before) || value[before.length] === "\n");
+    const next = openArticle(isLineAdded ? value.slice(before.length) : value);
     if ("notKept" in next) onNotKept(next.notKept);
-    else editor.commands.setContent(next.doc, false);
+    else if (!isLineAdded) editor.commands.setContent(next.doc, false);
+    else {
+      editor.chain()
+        .setMeta("preventUpdate", true)
+        .insertContentAt(editor.state.doc.content.size, next.doc.content ?? [], { updateSelection: false })
+        .run();
+    }
   }, [opened, editor, value, onNotKept]);
 
   const applyLink = () => {

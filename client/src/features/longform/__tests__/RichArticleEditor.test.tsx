@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type SetStateAction } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/react";
@@ -14,7 +14,7 @@ const TABLE = "| a |\n| - |\n| 1 |";
 function setup(initial: string) {
   const onChange = vi.fn();
   const onNotKept = vi.fn();
-  let setValue = (_text: string) => {};
+  let setValue = (_text: SetStateAction<string>) => {};
   function Parent() {
     const [value, set] = useState(initial);
     setValue = (text) => act(() => set(text));
@@ -31,7 +31,7 @@ function setup(initial: string) {
     );
   }
   const { container } = render(<Parent />);
-  return { container, onChange, onNotKept, setValue: (text: string) => setValue(text) };
+  return { container, onChange, onNotKept, setValue: (text: SetStateAction<string>) => setValue(text) };
 }
 
 /** The editor behind the text on screen. */
@@ -96,9 +96,33 @@ describe("RichArticleEditor", () => {
   it("shows text that was set from outside", async () => {
     const { container, onChange, setValue } = setup("a");
     const editor = await editorIn(container);
-    setValue("a\n\n![b](https://example.com/b.png)");
-    expect(editor.getHTML()).toContain("https://example.com/b.png");
+    setValue("b\n\n![c](https://example.com/c.png)");
+    expect(editor.getText().trim()).toBe("b");
+    expect(editor.getHTML()).toContain("https://example.com/c.png");
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("leaves the cursor and the last space alone when an image arrives while somebody types", async () => {
+    const { container, onChange, setValue } = setup("first\n\nlast");
+    const editor = await editorIn(container);
+    editor.commands.setTextSelection(3);
+    for (const letter of "AB ") await type(editor, letter, editor.state.selection.from);
+    setValue((now) => `${now}\n![cat](https://example.com/cat.png)`);
+    for (const letter of "CD") await type(editor, letter, editor.state.selection.from);
+    expect(onChange).toHaveBeenLastCalledWith("fiAB CDrst\n\nlast\n\n![cat](https://example.com/cat.png)");
+  });
+
+  it.each([
+    ["first\n\nlast\n", 3, "fiABrst\n\nlast\n\n![cat](https://example.com/cat.png)"],
+    ["", 1, "AB\n\n![cat](https://example.com/cat.png)"],
+  ])("leaves the cursor alone when an image arrives behind %j", async (text, cursor, after) => {
+    const { container, onChange, setValue } = setup(text);
+    const editor = await editorIn(container);
+    editor.commands.setTextSelection(cursor);
+    setValue(`${text}![cat](https://example.com/cat.png)`);
+    expect(onChange).not.toHaveBeenCalled();
+    editor.commands.insertContent("AB");
+    expect(onChange).toHaveBeenLastCalledWith(after);
   });
 
   it("turns away text from outside that it would lose a part of", async () => {
@@ -110,10 +134,10 @@ describe("RichArticleEditor", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("puts an uploaded image on a line of its own", async () => {
+  it("puts an uploaded image on a line of its own behind the selected text", async () => {
     const { container, onChange } = setup("## a");
     const editor = await editorIn(container);
-    editor.commands.setTextSelection(2);
+    editor.commands.setTextSelection({ from: 1, to: 2 });
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [new File(["1"], "cat.png", { type: "image/png" })] } });
     await waitFor(() => expect(onChange).toHaveBeenCalled());
