@@ -30,6 +30,8 @@ vi.mock("../../wallet/WalletProvider", () => ({ useZap: () => ({ openZap: vi.fn(
 
 import * as api from "@/lib/api/moderation";
 import { fetchAllMemberRoles } from "@/lib/api/roles";
+import { spaceConfigSlice } from "@/store/slices/spaceConfigSlice";
+import { spacesSlice } from "@/store/slices/spacesSlice";
 import { MemberList } from "../MemberList";
 
 const [ASH, MOSS, WREN] = ["a", "b", "c"].map((c) => c.repeat(64));
@@ -42,14 +44,12 @@ const space = {
 const show = () =>
   renderWithProviders(<MemberList />, {
     preloadedState: {
-      spaces: {
-        list: [space], activeSpaceId: "s1", activeChannelId: null, subscriptions: {}, channels: {}, channelsLoading: {},
-        categories: {}, layoutRevision: {}, layoutSupported: {}, pendingInvites: [],
-      },
+      spaces: { ...spacesSlice.getInitialState(), list: [space], activeSpaceId: "s1" },
       spaceConfig: {
-        roles: {}, members: { s1: [ASH, MOSS, WREN].map(member) }, bans: {}, mutes: {}, loading: {},
-        myPermissions: { s1: ["BAN_MEMBERS", "MUTE_MEMBERS", "MANAGE_MEMBERS"] }, myChannelOverrides: {},
-      } as never,
+        ...spaceConfigSlice.getInitialState(),
+        members: { s1: [ASH, MOSS, WREN].map(member) },
+        myPermissions: { s1: ["BAN_MEMBERS", "MUTE_MEMBERS", "MANAGE_MEMBERS"] },
+      },
       identity: { pubkey: ASH } as never,
     },
   });
