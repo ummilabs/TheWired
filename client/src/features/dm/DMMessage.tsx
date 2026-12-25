@@ -223,7 +223,7 @@ function MessageRow({
             }
           >
             {isRoom && !isMe && !isGrouped && (
-              <div className="mb-0.5 text-[11px] font-medium text-primary-soft/80">{displayName}</div>
+              <div className="mb-0.5 text-[11px] font-medium text-primary-soft/80 light:text-primary-soft">{displayName}</div>
             )}
             {message.replyToWrapId && (
               <DMInlineReplyPreview
@@ -394,7 +394,7 @@ function DMInlineReplyPreview({
       className="mb-1 flex items-center gap-1.5 text-[11px] text-muted overflow-hidden cursor-pointer hover:opacity-80 transition-opacity w-full text-left"
     >
       <div className="h-3 w-0.5 shrink-0 rounded-full bg-primary/50" />
-      <span className="font-medium text-primary-soft/70 shrink-0">{name}</span>
+      <span className="font-medium text-primary-soft/70 light:text-primary-soft shrink-0">{name}</span>
       <span className="truncate">{preview}</span>
     </button>
   );

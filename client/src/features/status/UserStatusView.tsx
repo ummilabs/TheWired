@@ -81,7 +81,7 @@ function StatusLine({ status: { text, link }, isMusic }: { status: Status; isMus
               {link.host}
             </AppLink>
           ) : (
-            <a href={link.url} title={link.url} target="_blank" rel="noopener noreferrer" className="text-primary light:text-primary-soft hover:underline">
+            <a href={link.url} title={link.url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
               {link.host}
             </a>
           )}

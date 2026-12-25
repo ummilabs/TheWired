@@ -10,8 +10,8 @@
       "gzip": 2007040
     },
     "total:css": {
-      "raw": 156672,
-      "gzip": 23552
+      "raw": 160768,
+      "gzip": 24576
     },
     "chunk:livekitClient.js": {
       "raw": 648192,

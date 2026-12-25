@@ -49,11 +49,18 @@ export interface DerivedTokens {
   body: string;
   soft: string;
   muted: string;
+  /** Switched-off controls, hover fills and hairlines. */
   faint: string;
+  /** What `text-faint` draws: the same on dark themes, darker on light ones. */
+  faintText: string;
 
   // Primary accent
+  /** Fills, borders and rings. */
   primary: string;
-  /** The accent as text: lighter on dark themes, darker on light ones. */
+  /** What `text-primary` draws: the accent itself on dark themes, on light ones
+   *  as much darker as it takes to read. */
+  primaryText: string;
+  /** A second accent text: lighter on dark themes, darker on light ones. */
   primarySoft: string;
   primaryDim: string;
   primaryForeground: string;

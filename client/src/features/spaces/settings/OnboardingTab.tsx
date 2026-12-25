@@ -752,7 +752,7 @@ function TodoSection({
               onChange={(e) => attempt(onEdit(item.id, { description: e.target.value || null }))}
               placeholder="Optional description..."
               maxLength={MAX_TEXT}
-              className="w-full bg-transparent text-[11px] text-muted placeholder-muted/50 focus:outline-none"
+              className="w-full bg-transparent text-[11px] text-muted placeholder-muted/50 light:placeholder-muted focus:outline-none"
             />
           </div>
           <button

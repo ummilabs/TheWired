@@ -109,7 +109,7 @@ export function RelaysTab({ spaceId }: { spaceId: string }) {
       <div>
         <label className="mb-1 block text-[11px] font-medium text-soft">Mirrors</label>
         {mirrors.length === 0 ? (
-          <p className="text-[11px] text-muted/70 italic">No mirror relays yet.</p>
+          <p className="text-[11px] text-muted/70 light:text-muted italic">No mirror relays yet.</p>
         ) : (
           <div className="space-y-1">
             {mirrors.map((url) => (

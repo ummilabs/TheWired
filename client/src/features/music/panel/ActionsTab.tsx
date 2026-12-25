@@ -95,7 +95,7 @@ function ActionButton({
 
 function SectionLabel({ children }: { children: ReactNode }) {
   return (
-    <p className="col-span-2 mt-1 first:mt-0 px-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted/50">
+    <p className="col-span-2 mt-1 first:mt-0 px-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted/50 light:text-muted">
       {children}
     </p>
   );
