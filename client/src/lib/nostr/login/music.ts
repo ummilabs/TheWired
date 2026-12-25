@@ -25,6 +25,7 @@ import { parseAnnotationEvent } from "../../../features/music/annotationParser";
 import { PROFILE_RELAYS } from "../constants";
 import { hydrateHeldProjectKeys, onProjectKeyAdded, retireMovedProjectKeys } from "../../../features/music/sharedKey/projectKeys";
 import { addressOf, movedTargetOf } from "../../../features/music/sharedKey/members";
+import { isNewerEvent } from "../replaceable";
 import { startListener } from "./state";
 import type { MusicAlbum, MusicTrack } from "../../../types/music";
 
@@ -48,6 +49,17 @@ function fileReleases(kind: "tracks" | "albums", releases: (MusicTrack | MusicAl
     if ("albumRef" in release && release.albumRef) file("tracksByAlbum", release.albumRef, id);
   }
   store.dispatch(indexReleases([...entries.values()]));
+}
+
+/** The last version of each. The cache has all versions of one's own releases,
+ *  and one that was deleted in its last version is not back in an earlier one. */
+function lastVersions(events: NostrEvent[]): NostrEvent[] {
+  const last = new Map<string, NostrEvent>();
+  for (const e of events) {
+    const other = last.get(addressOf(e));
+    if (!other || isNewerEvent(e, other)) last.set(addressOf(e), e);
+  }
+  return [...last.values()];
 }
 
 /** performLogin steps 7c + 7d: music events and the music library, from IndexedDB. */
@@ -85,15 +97,15 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
   const wanted = addressesIn([musicLib, musicFoldersRow, downloads]);
   const keep = (e: NostrEvent) => own.has(e.pubkey) || localIds.has(e.id) || wanted.has(addressOf(e));
   const [albumEvents, playlistEvents, annotationEvents, deletionEvents] = await Promise.all([
-    getEventsByKind(EVENT_KINDS.MUSIC_ALBUM, 200, keep),
-    getEventsByKind(EVENT_KINDS.MUSIC_PLAYLIST, 200, keep),
+    getEventsByKind(EVENT_KINDS.MUSIC_ALBUM, 200, keep).then(lastVersions),
+    getEventsByKind(EVENT_KINDS.MUSIC_PLAYLIST, 200, keep).then(lastVersions),
     getEventsByKind(EVENT_KINDS.MUSIC_TRACK_NOTES, 500, keep),
     // Twice what the upkeep leaves, for what arrives between two of its runs.
     getEventsByKind(EVENT_KINDS.DELETION, 4 * KEPT_DELETIONS),
   ]);
   // Such an album or playlist comes with its tracks.
   addressesIn([...albumEvents, ...playlistEvents].filter(keep).map((e) => e.tags), wanted);
-  const trackEvents = await getEventsByKind(EVENT_KINDS.MUSIC_TRACK, 500, keep);
+  const trackEvents = lastVersions(await getEventsByKind(EVENT_KINDS.MUSIC_TRACK, 500, keep));
 
   // Build deletion lookups from persisted deletion events.
   // For addressable IDs ("a" tags), track the deletion timestamp so that

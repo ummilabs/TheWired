@@ -89,6 +89,29 @@ describe("which cached events go", () => {
     expect(removed([v2, v3, v1])).toEqual(ids(v1, v2));
   });
 
+  it("keeps the earlier versions of one's own releases, but not of saved ones", () => {
+    const versions = (kind: number, pubkey: string) => [100, 200, 300].map((created_at) => at("r", kind, 90, { pubkey, created_at }));
+    const [track, album] = [versions(TRACK, ME), versions(ALBUM, ME)];
+    const [saved, playlist] = [versions(TRACK, OTHER), versions(PLAYLIST, ME)];
+    const rows = [...track, ...album, ...saved, ...playlist];
+    const must = stay({ addresses: new Set([address(TRACK, OTHER, "r")]) });
+    const replaced = ids(...saved.slice(0, 2), ...playlist.slice(0, 2));
+    expect(removed(rows, must)).toEqual(replaced);
+    expect(removed(rows, must, true)).toEqual(replaced);
+  });
+
+  it.each([
+    ["at its address", (last: Row) => ["a", address(TRACK, last.pubkey, "r")]],
+    ["in its last version only", (last: Row) => ["e", last.id]],
+  ])("keeps no earlier version of a release that was deleted %s", (_, name) => {
+    const versions = [100, 200, 300].map((created_at) => at("r", TRACK, 90, { pubkey: ME, created_at }));
+    const deletion = row(5, 1, { pubkey: ME, created_at: 400, tags: [name(versions[2])] });
+    expect(removed([...versions, deletion])).toEqual(ids(...versions));
+    // What was published there again has no earlier versions but its own.
+    const again = [500, 600].map((created_at) => at("r", TRACK, 90, { pubkey: ME, created_at }));
+    expect(removed([...versions, deletion, ...again])).not.toContain(again[0].id);
+  });
+
   it("drops older versions of anybody's event, however recently they came in", () => {
     const older = at("s1", 39002, 1, { created_at: 100 });
     const newer = at("s1", 39002, 2, { created_at: 200 });

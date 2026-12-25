@@ -24,6 +24,9 @@ import { isLocalOnlyList } from "./userStateStore";
  *    project whose key it holds) published at an address, of what is saved in
  *    a library, filed in a folder or downloaded, and of the tracks on such an
  *    album or playlist;
+ *  - the earlier versions of such an account's own releases, for as long as
+ *    the release is there. Relays drop a version once it is replaced, and only
+ *    the earlier ones tell which files and which spaces a release had before;
  *  - kind:5 deletions, up to a limit (`deletionsToKeep`). They are what keeps
  *    a deleted event from coming back, so what they name is removed first, and
  *    they go last.
@@ -47,7 +50,8 @@ const ROWS_PER_DELETE = 200;
 
 const ACCOUNT = /^[0-9a-f]{64}(?=:)/;
 const COLLECTIONS: number[] = [EVENT_KINDS.MUSIC_ALBUM, EVENT_KINDS.MUSIC_PLAYLIST];
-const MADE_HERE: number[] = [EVENT_KINDS.MUSIC_TRACK, EVENT_KINDS.MUSIC_ALBUM, EVENT_KINDS.MUSIC_TRACK_NOTES];
+const RELEASES: number[] = [EVENT_KINDS.MUSIC_TRACK, EVENT_KINDS.MUSIC_ALBUM];
+const MADE_HERE: number[] = [...RELEASES, EVENT_KINDS.MUSIC_TRACK_NOTES];
 
 /** What the upkeep has to know about a cached event. */
 export interface CachedEvent {
@@ -128,6 +132,15 @@ export function eventsToRemove(
     if (!other || isNewerEvent(e, other)) newest.set(e.address, e);
   }
 
+  const isDeleted = ({ id, pubkey, address, created_at }: CachedEvent) =>
+    deletedIds.has(`${pubkey}:${id}`) || (address !== undefined && (deletedAt.get(address) ?? -1) >= created_at);
+  /** Has a newer version, and nobody needs this one any more. */
+  const isReplaced = (e: CachedEvent) => {
+    const latest = e.address === undefined ? e : newest.get(e.address)!;
+    if (latest === e) return false;
+    return isDeleted(latest) || !RELEASES.includes(e.kind) || !mustStay.accounts.has(e.pubkey);
+  };
+
   const wanted = new Set(mustStay.addresses);
   for (const [address, { pubkey, refs }] of newest) {
     if (!mustStay.accounts.has(pubkey) && !mustStay.addresses.has(address)) continue;
@@ -140,9 +153,8 @@ export function eventsToRemove(
     // What arrived a moment ago may belong to something still being saved.
     if (e.kind === EVENT_KINDS.DELETION || mustStay.ids.has(e.id) || e.cachedAt > now - 60_000) continue;
     const { address } = e;
-    const deleted = deletedIds.has(`${e.pubkey}:${e.id}`) || (address && (deletedAt.get(address) ?? -1) >= e.created_at);
     const left = e.spaces.length > 0 && !e.spaces.some((id) => mustStay.spaces.has(id));
-    if (deleted || (address && newest.get(address) !== e)) remove.push(e.id);
+    if (isDeleted(e) || isReplaced(e)) remove.push(e.id);
     else if (address && (mustStay.accounts.has(e.pubkey) || wanted.has(address))) continue;
     else if (mayExistOnlyHere(e)) mayGo.push(e);
     else if (everything || left || e.cachedAt < now - (address ? ADDRESSABLE_TTL : REGULAR_TTL)) remove.push(e.id);

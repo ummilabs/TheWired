@@ -146,6 +146,32 @@ describe("what is loaded however old it is", { timeout: 30_000 }, () => {
     expect(store.getState().music.tracks[at(31683, OTHER, "twice")].genre).toBe("newer");
   });
 
+  it("of an edited release of one's own only the last version", async () => {
+    await putEvents([
+      release(31683, ME, "song", { created_at: 40, tags: [["genre", "older"], ["a", at(33123, ME, "demo")]] }),
+      release(31683, ME, "song", { created_at: 50, tags: [["genre", "newer"], ["a", at(33123, ME, "lp")]] }),
+      release(33123, ME, "lp", { created_at: 40, tags: [["a", at(31683, THIRD, "taken off")]] }),
+      release(33123, ME, "lp", { created_at: 50, tags: [["a", at(31683, ME, "song")]] }),
+      release(31683, THIRD, "taken off"),
+    ]);
+    await hydrateMusicFromCache(ME);
+    expect(shown()).toEqual([at(31683, ME, "song"), at(33123, ME, "lp")]);
+    const { tracks, tracksByAlbum } = store.getState().music;
+    expect(tracks[at(31683, ME, "song")].genre).toBe("newer");
+    // Not on the album that it was on before.
+    expect(Object.keys(tracksByAlbum)).toEqual([at(33123, ME, "lp")]);
+  });
+
+  it("nothing of a release that was deleted in its last version", async () => {
+    const versions = [31683, 33123, 30119].map((kind) => [40, 50].map((created_at) => release(kind, ME, "gone", { created_at })));
+    await putEvents([
+      ...versions.flat(),
+      event({ id: id(5000), kind: 5, created_at: 60, tags: versions.map(([, last]) => ["e", last.id]) }),
+    ]);
+    await hydrateMusicFromCache(ME);
+    expect([shown(), Object.keys(store.getState().music.playlists)]).toEqual([[], []]);
+  });
+
   it("without the downloads when they cannot be read: signing in goes on", async () => {
     vi.spyOn(audioCache, "getAllCachedIds").mockRejectedValue(new Error("no audio database"));
     await saveUserState("music_library", { savedTrackIds: [at(31683, OTHER, "saved")] });
