@@ -5,6 +5,7 @@ import type { RelayMode } from "../../types/relay";
 import { relayManager } from "./relayManager";
 import { BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "./constants";
 import { normalizeRelayUrl } from "./relayUrl";
+import { verifyEventSync } from "./verifyEvent";
 
 export { normalizeRelayUrl } from "./relayUrl";
 
@@ -44,8 +45,9 @@ export function fetchRelayList(
     relayUrls: [...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS],
     priority: "lookup",
     onEvent: (event) => {
-      // Someone else's list, and callers dial what it names: never an address
-      // inside the person's own network.
+      // Someone else's list, and callers dial what it names: only what they have
+      // signed, and never an address inside the person's own network.
+      if (event.pubkey !== pubkey || !verifyEventSync(event)) return;
       const entries = parseRelayList(event).filter((e) => isSafeRelayUrl(e.url));
       if (entries.length > 0) {
         onResult(entries);

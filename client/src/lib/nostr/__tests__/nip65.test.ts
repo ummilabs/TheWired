@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { fetchRelayList, parseRelayList, normalizeRelayUrl } from "../nip65";
 import { relayManager } from "../relayManager";
 import type { NostrEvent } from "@/types/nostr";
@@ -148,15 +149,29 @@ describe("parseRelayList", () => {
 });
 
 describe("fetchRelayList — another person's list", () => {
+  const author = generateSecretKey();
+  const list = (urls: string[], signer = author) =>
+    finalizeEvent({ created_at: 1, kind: 10002, content: "", tags: urls.map((u) => ["r", u]) }, signer);
+
+  it("hands on only what that person has signed", () => {
+    const subscribe = vi.spyOn(relayManager, "subscribe").mockReturnValue("s");
+    const onResult = vi.fn();
+    fetchRelayList(getPublicKey(author), onResult);
+    const { onEvent } = subscribe.mock.calls[0][0];
+    const theirs = list(["wss://good.example"]);
+    onEvent(list(["wss://bad.example"], generateSecretKey()), "wss://x");
+    onEvent({ ...theirs, tags: [["r", "wss://bad.example"]] }, "wss://x");
+    expect(onResult).not.toHaveBeenCalled();
+    onEvent(theirs, "wss://x");
+    expect(onResult).toHaveBeenCalledExactlyOnceWith([{ url: "wss://good.example", mode: "read+write" }]);
+    subscribe.mockRestore();
+  });
+
   it("never hands on an address inside the user's own network", () => {
     const subscribe = vi.spyOn(relayManager, "subscribe").mockReturnValue("s");
     const onResult = vi.fn();
-    fetchRelayList("a".repeat(64), onResult);
+    fetchRelayList(getPublicKey(author), onResult);
     const { onEvent } = subscribe.mock.calls[0][0];
-    const list = (urls: string[]) => ({
-      id: "1", pubkey: "a".repeat(64), created_at: 1, kind: 10002, content: "", sig: "",
-      tags: urls.map((u) => ["r", u]),
-    });
     onEvent(list(["ws://127.0.0.1:7787", "ws://192.168.1.10", "wss://good.example", "wss://router.local"]), "wss://x");
     expect(onResult.mock.calls[0][0].map((e: { url: string }) => e.url)).toEqual(["wss://good.example"]);
     onEvent(list(["ws://10.0.0.1"]), "wss://x");
