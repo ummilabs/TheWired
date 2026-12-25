@@ -23,7 +23,7 @@ function ev(id: string, pubkey: string, content: string, created_at = 1) {
 function baseState(over: Record<string, unknown> = {}) {
   return {
     identity: { pubkey: "me", muteList: [] as { type: string; value: string }[] },
-    events: { entities: {} as Record<string, unknown>, replies: {} as Record<string, string[]>, notesByAuthor: {} as Record<string, string[]> },
+    events: { entities: {} as Record<string, unknown>, replies: {} as Record<string, string[]>, notesByAuthor: {} as Record<string, string[]>, editedMessages: {} as Record<string, string> },
     spaces: { list: [] as unknown[], channels: {} as Record<string, unknown[]> },
     dm: { messages: {} as Record<string, unknown[]> },
     ...over,
@@ -152,5 +152,16 @@ describe("content warnings", () => {
     h.state = baseState({ events: { entities: { n1: covered }, replies: {}, notesByAuthor: {} } });
     expect(buildNoteContext("n1")!.preview).toBe("Content warning: spoilers");
     expect(buildThreadContext("n1")!.preview).toBe("Content warning: spoilers");
+  });
+
+  it("so does that of a chat message, also when the warning came with an edit", () => {
+    const warning = [["content-warning", "spoilers"]];
+    const plain = ev("m1", "alice", "the end");
+    expect(buildSelectionContext({ ...plain, tags: warning }, "the end")!.preview).toBe("Content warning: spoilers");
+
+    const edit = { ...ev("m2", "alice", "the ending"), tags: warning };
+    h.state = baseState({ events: { entities: { m2: edit }, editedMessages: { m1: "m2" } } });
+    const context = buildSelectionContext(plain, "the ending")!;
+    expect(context).toMatchObject({ preview: "Content warning: spoilers", text: "the ending" });
   });
 });

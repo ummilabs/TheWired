@@ -119,7 +119,8 @@ async function open(ui: ReactElement): Promise<void> {
   const message = screen.queryByText(/^the plan of/);
   if (!message) return;
   fireEvent.contextMenu(message);
-  await screen.findByText("Copy text");
+  // By role: the closed menu is in the page too, hidden.
+  await screen.findByRole("menuitem", { name: "Copy text" });
 }
 
 describe.each(MENUS)("the menu of %s", (_what, name, menu) => {

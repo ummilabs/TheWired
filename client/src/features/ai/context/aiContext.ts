@@ -317,10 +317,13 @@ export function buildChannelContext(
  *  an event of its own. */
 export function buildSelectionContext(event: NostrEvent, shown: string): AIContext | null {
   if (isEncryptedSpaceContent(event)) return null;
+  const { entities, editedMessages } = store.getState().events;
+  // An edit can bring a content warning of its own.
+  const editTags = entities[editedMessages[event.id]]?.tags ?? [];
   return makeContext({
     kind: "selection",
     label: "Space message",
-    preview: previewSnippet(shown),
+    preview: eventPreview({ ...event, content: shown, tags: [...editTags, ...event.tags] }),
     parts: [shown],
     refs: {},
     defaultInstruction: "Explain this.",
