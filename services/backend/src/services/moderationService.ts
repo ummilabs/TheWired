@@ -10,6 +10,7 @@
  * reads from them (services/relay/src/db/membership_source.rs), REST through
  * permissionService and spaceStanding.ts, voice through voiceModeration.ts.
  * Callers check the actor's permission and rank first (routes/moderation.ts).
+ * Whether a ban or mute that stands is theirs to change is settled here.
  */
 import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { nanoid } from "../lib/id.js";
@@ -19,7 +20,8 @@ import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaceRoles } from "../db/schema/permissions.js";
 import { refreshMemberCount, takeTurn, type Executor } from "./membershipService.js";
 import { logSpaceAudit } from "./auditLog.js";
-import { activeBan, activeBanOf, nowSeconds, type BanRow, type MuteRow } from "./spaceStanding.js";
+import { permissionService } from "./permissionService.js";
+import { activeBan, activeBanOf, activeMutesOf, nowSeconds, type BanRow, type MuteRow } from "./spaceStanding.js";
 import { spaceReportService } from "./spaceReportService.js";
 import { voiceModeration } from "./voiceModeration.js";
 
@@ -71,20 +73,46 @@ async function stripRoles(tx: Executor, spaceId: string, pubkey: string): Promis
   return held.filter((r) => !r.isDefault).map((r) => r.name);
 }
 
+/** Someone above the actor made the ban or mute they want to change. The error
+ *  handler answers with it. */
+export class DecidedAbove extends Error {
+  readonly statusCode = 403;
+  readonly code = "DECIDED_ABOVE";
+  constructor(what: "ban" | "mute") {
+    super(`Someone above you made this ${what}, so you can't change or lift it`);
+  }
+}
+
+/**
+ * What someone above the actor decided stays. The rank of whoever it is about
+ * can't settle this: someone banned holds no role. Judged by today's roles, so
+ * it ends when the person who decided leaves or loses theirs.
+ *
+ * Call it in the transaction that acts on it, after {@link takeTurn}: judged
+ * any earlier, it could be about another decision than the one that stands.
+ */
+async function requireMayUndo(
+  exec: Executor,
+  spaceId: string,
+  actor: string,
+  what: "ban" | "mute",
+  decidedBy: string,
+): Promise<void> {
+  if ((await permissionService.checkHierarchy(spaceId, decidedBy, actor, exec)).allowed) throw new DecidedAbove(what);
+}
+
 export const moderationService = {
   /**
    * Ban someone, member or not. A second ban replaces the first, so it can be
-   * made longer or shorter. Their roles go too: once the ban is over they come
-   * back as anyone would, not as the moderator they were.
+   * made longer or shorter, unless someone above made that one. Their roles go
+   * too: once the ban is over they come back as anyone would, not as the
+   * moderator they were.
    */
   async banMember(spaceId: string, params: BanParams): Promise<BanRow> {
     const ban = await db.transaction(async (tx) => {
       await takeTurn(tx, spaceId, params.pubkey);
-      const [previous] = await tx
-        .select({ expiresAt: bans.expiresAt })
-        .from(bans)
-        .where(and(eq(bans.spaceId, spaceId), eq(bans.pubkey, params.pubkey), activeBan()))
-        .limit(1);
+      const previous = await activeBanOf(spaceId, params.pubkey, tx);
+      if (previous) await requireMayUndo(tx, spaceId, params.bannedBy, "ban", previous.bannedBy);
       const values = {
         reason: params.reason ?? null,
         bannedBy: params.bannedBy,
@@ -119,17 +147,18 @@ export const moderationService = {
     return ban;
   },
 
-  /** Lift a ban; false when there was none. They are not put back: they join
-   *  again like anyone. Who may lift it is the route's question. */
+  /** Lift a ban; false when there was none, or it had run out. They are not put
+   *  back: they join again like anyone. */
   async unbanMember(spaceId: string, pubkey: string, actorPubkey: string): Promise<boolean> {
-    const [lifted] = await db
-      .delete(bans)
-      .where(and(eq(bans.spaceId, spaceId), eq(bans.pubkey, pubkey)))
-      .returning({ expiresAt: bans.expiresAt });
-    // One that had already run out is gone either way; lifting it is no action.
-    if (!lifted || (lifted.expiresAt !== null && lifted.expiresAt <= nowSeconds())) return false;
-    await logSpaceAudit({ spaceId, actor: actorPubkey, action: "unban", target: pubkey });
-    return true;
+    return db.transaction(async (tx) => {
+      await takeTurn(tx, spaceId, pubkey);
+      const ban = await activeBanOf(spaceId, pubkey, tx);
+      if (!ban) return false;
+      await requireMayUndo(tx, spaceId, actorPubkey, "ban", ban.bannedBy);
+      await tx.delete(bans).where(eq(bans.id, ban.id));
+      await logSpaceAudit({ spaceId, actor: actorPubkey, action: "unban", target: pubkey }, tx);
+      return true;
+    });
   },
 
   /** Active bans, newest first. */
@@ -142,11 +171,14 @@ export const moderationService = {
   },
 
   /** Mute a member. One mute per person and place: a second one replaces the
-   *  first, so it can be made longer or shorter. */
+   *  first, so it can be made longer or shorter, unless someone above made it. */
   async muteMember(spaceId: string, params: MuteParams): Promise<MuteRow> {
     const expiresAt = nowSeconds() + params.durationSeconds;
     const mute = await db.transaction(async (tx) => {
-      const replaced = await tx
+      await takeTurn(tx, spaceId, params.pubkey);
+      const previous = (await activeMutesOf(spaceId, params.pubkey, tx)).find((m) => m.channelId === (params.channelId ?? null));
+      if (previous) await requireMayUndo(tx, spaceId, params.mutedBy, "mute", previous.mutedBy);
+      await tx
         .delete(timedMutes)
         .where(
           and(
@@ -154,8 +186,7 @@ export const moderationService = {
             eq(timedMutes.pubkey, params.pubkey),
             params.channelId ? eq(timedMutes.channelId, params.channelId) : isNull(timedMutes.channelId),
           ),
-        )
-        .returning({ expiresAt: timedMutes.expiresAt });
+        );
       const [row] = await tx
         .insert(timedMutes)
         .values({
@@ -179,7 +210,7 @@ export const moderationService = {
             expiresAt,
             channelId: params.channelId,
             reason: params.reason,
-            changed: replaced.some((m) => m.expiresAt > nowSeconds()) ? true : undefined,
+            changed: previous ? true : undefined,
           },
         },
         tx,
@@ -201,25 +232,20 @@ export const moderationService = {
     return mute ?? null;
   },
 
-  /** Lift one mute, scoped to the space like {@link getMute}. Whether there
-   *  was one. Who may is the route's question. */
-  async unmuteMember(spaceId: string, muteId: string, actorPubkey: string): Promise<boolean> {
-    const [lifted] = await db
-      .delete(timedMutes)
-      .where(and(eq(timedMutes.spaceId, spaceId), eq(timedMutes.id, muteId)))
-      .returning();
-    if (!lifted) return false;
+  /** Lift a mute that {@link getMute} found. Whether it was still there. It
+   *  needs no turn: one that replaces it has another id. */
+  async unmuteMember(mute: MuteRow, actorPubkey: string): Promise<boolean> {
+    const { id, spaceId, pubkey, channelId } = mute;
+    const running = mute.expiresAt > nowSeconds();
+    if (running) await requireMayUndo(db, spaceId, actorPubkey, "mute", mute.mutedBy);
+    const lifted = await db.delete(timedMutes).where(eq(timedMutes.id, id)).returning({ id: timedMutes.id });
+    if (lifted.length === 0) return false;
     // One that had already run out is gone either way; lifting it is no action.
-    if (lifted.expiresAt > nowSeconds()) {
-      await logSpaceAudit({
-        spaceId,
-        actor: actorPubkey,
-        action: "unmute",
-        target: lifted.pubkey,
-        details: lifted.channelId ? { channelId: lifted.channelId } : undefined,
-      });
+    if (running) {
+      const details = channelId ? { channelId } : undefined;
+      await logSpaceAudit({ spaceId, actor: actorPubkey, action: "unmute", target: pubkey, details });
     }
-    voiceModeration.applySpeaking(spaceId, lifted.pubkey);
+    voiceModeration.applySpeaking(spaceId, pubkey);
     return true;
   },
 

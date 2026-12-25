@@ -42,9 +42,10 @@ export async function isMember(spaceId: string, pubkey: string): Promise<boolean
 }
 
 /**
- * Joining a space and being banned from it take turns, for each person. Call it
- * first in the transaction: a join that had its turn before the ban is undone by
- * it, and one that comes later finds it.
+ * What is decided about someone's place in a space, and their joining it, takes
+ * turns. Call it first in the transaction: a join that had its turn before a
+ * ban is undone by it, one that comes later finds it, and whoever lifts or
+ * replaces a ban or a mute judges the one that stands.
  */
 export async function takeTurn(tx: Executor, spaceId: string, pubkey: string): Promise<void> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${spaceId}:${pubkey}`}, 0))`);

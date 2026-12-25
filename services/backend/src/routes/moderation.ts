@@ -16,8 +16,9 @@ import { validate, hexId, limitParam, nonEmptyString } from "../lib/validation.j
 /**
  * Moderating a space's members (docs/MODERATION.md). Every action needs its
  * permission AND a higher rank than its target; none works on the creator.
- * A ban or a mute made by someone above the actor is not theirs to undo. The
- * same ranks decide who sees a report.
+ * A ban or a mute made by someone above the actor is not theirs to undo; that is
+ * settled where it is done (moderationService.ts). The same ranks decide who sees
+ * a report.
  */
 
 const DAY = 86_400;
@@ -102,25 +103,6 @@ async function requireOutranks(spaceId: string, actor: string, target: string, r
   return false;
 }
 
-/** What someone above the actor decided stays: 403 and false when `decidedBy`
- *  outranks them. {@link requireOutranks} can't settle this: whoever is banned
- *  holds no role. Judged by today's roles, so it ends when the person who
- *  decided leaves or loses theirs. */
-async function requireMayUndo(
-  spaceId: string,
-  actor: string,
-  what: "ban" | "mute",
-  decidedBy: string | undefined,
-  reply: FastifyReply,
-): Promise<boolean> {
-  if (!decidedBy || !(await permissionService.checkHierarchy(spaceId, decidedBy, actor)).allowed) return true;
-  reply.status(403).send({
-    error: `Someone above you made this ${what}, so you can't change or lift it`,
-    code: "DECIDED_ABOVE",
-  });
-  return false;
-}
-
 /** When a ban ends, or `undefined` for never. `null` after replying 400. A
  *  time in the past would remove someone and ban nobody; one in milliseconds
  *  would never end. */
@@ -201,8 +183,6 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
       if (!authPubkey) return;
       if (!(await requireSpacePermission(params.spaceId, authPubkey, "BAN_MEMBERS", reply))) return;
       if (!(await requireOutranks(params.spaceId, authPubkey, body.pubkey, reply))) return;
-      const standing = await activeBanOf(params.spaceId, body.pubkey);
-      if (!(await requireMayUndo(params.spaceId, authPubkey, "ban", standing?.bannedBy, reply))) return;
       const expiresAt = banEnd(body, reply);
       if (expiresAt === null) return;
 
@@ -227,8 +207,6 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
       const authPubkey = requirePubkey(request, reply);
       if (!authPubkey) return;
       if (!(await requireSpacePermission(params.spaceId, authPubkey, "BAN_MEMBERS", reply))) return;
-      const standing = await activeBanOf(params.spaceId, params.pubkey);
-      if (!(await requireMayUndo(params.spaceId, authPubkey, "ban", standing?.bannedBy, reply))) return;
 
       const inFeed = await isFeedSource(params.spaceId, params.pubkey);
       await moderationService.unbanMember(params.spaceId, params.pubkey, authPubkey);
@@ -281,9 +259,6 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
           });
         }
       }
-      const standing = await activeMutesOf(params.spaceId, body.pubkey);
-      const replaced = standing.find((m) => m.channelId === (body.channelId ?? null));
-      if (!(await requireMayUndo(params.spaceId, authPubkey, "mute", replaced?.mutedBy, reply))) return;
 
       const mute = await moderationService.muteMember(params.spaceId, {
         pubkey: body.pubkey,
@@ -315,10 +290,8 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
         return reply.status(403).send({ error: "You can't lift your own mute", code: "FORBIDDEN" });
       }
       if (!(await requireOutranks(params.spaceId, authPubkey, mute.pubkey, reply))) return;
-      const mutedBy = mute.expiresAt > nowSeconds() ? mute.mutedBy : undefined;
-      if (!(await requireMayUndo(params.spaceId, authPubkey, "mute", mutedBy, reply))) return;
 
-      await moderationService.unmuteMember(params.spaceId, params.muteId, authPubkey);
+      await moderationService.unmuteMember(mute, authPubkey);
       notifySpaceChanged(params.spaceId, "moderation");
       return { data: { success: true } };
     },

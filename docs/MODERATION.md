@@ -49,7 +49,8 @@ Two conditions, both checked by the server on every request:
 only by the person who made it, by an equal of theirs or by someone above them.
 The rank of the target can't settle this, because someone who is banned holds no
 role. It goes by the roles of today: whoever left the space or lost their role
-stands above nobody. The refusal is `403 DECIDED_ABOVE`.
+stands above nobody. It is judged in the same turn as it is done, so it is always
+about the decision that stands. The refusal is `403 DECIDED_ABOVE`.
 
 One action goes by the permission alone: deleting a message is about the message,
 whoever wrote it.
@@ -73,9 +74,12 @@ the code has the role.
 
 Membership has two sources (`app.space_members` and `relay.group_members`); a
 member is anyone in either, **minus the active bans**. Every layer asks that same
-question, so a ban holds even while a membership row is still there. Joining and being
-banned take turns for each person (`takeTurn` in `services/membershipService.ts`), so
-someone who joins at that very moment isn't back once the ban is over either.
+question, so a ban holds even while a membership row is still there.
+
+What is decided about someone and their joining take turns, for each person in each
+space (`takeTurn` in `services/membershipService.ts`): bans, mutes, lifting a ban and
+every way to join. So a join that was under way when they were banned leaves nothing
+behind for when the ban is over.
 
 | Path | Banned or kicked | Muted |
 |---|---|---|
