@@ -31,7 +31,7 @@ export const feedsRoutes: FastifyPluginAsync = async (server) => {
 
   server.get("/personalized", async (request, reply) => {
     const pubkey = (request as any).pubkey;
-    if (!pubkey) return { error: "Unauthorized", code: "UNAUTHORIZED", statusCode: 401 };
+    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
 
     const query = validate(personalizedQuery, request.query, reply);
     if (!query) return;

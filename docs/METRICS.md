@@ -133,8 +133,9 @@ one more every interval. The queue samples below work the same way.
 | `backend_ingest_relays_configured` | gauge | `scope` | Relays the ingester is meant to hold a connection to. |
 | `backend_ingest_relays_connected` | gauge | `scope` | Relays it currently has an open socket to. |
 | `backend_ingest_relay_connects_total` | counter | `scope` | Sockets that reached the open state. |
-| `backend_ingest_relay_reconnects_total` | counter | `scope` | Reconnects scheduled after a socket closed, errored or was refused. |
+| `backend_ingest_relay_reconnects_total` | counter | `scope` | Reconnects scheduled after a socket closed, errored or was refused. A registered relay that keeps failing is paused for half an hour between attempts, so this slows down for it. |
 | `backend_ingest_own_relay_authenticated` | gauge | | 1 while the platform-relay socket has completed NIP-42 AUTH with the ingest key. Stays 0 when no ingest key is configured. |
+| `backend_ingest_lock_held` | gauge | | 1 while this process is the one that ingests, 0 while it stands by for another backend that does. Summed over all backends it should be 1; 0 for longer than a minute means nobody ingests (usually Redis is unreachable). |
 
 ### Relay ingestion: events
 
@@ -145,7 +146,7 @@ one more every interval. The queue samples below work the same way.
 | Metric | Type | Labels | Meaning |
 |--------|------|--------|---------|
 | `backend_ingest_events_total` | counter | `kind_class`, `source` | Verified events the ingester processed. |
-| `backend_ingest_events_rejected_total` | counter | `reason` | Events refused before processing: `invalid_signature`, `author_blocked`. |
+| `backend_ingest_events_rejected_total` | counter | `reason` | Events refused before processing: `malformed`, `unwanted` (nothing would be done with it, so its signature is not checked), `invalid_signature`, `author_blocked`. |
 | `backend_ingest_handler_errors_total` | counter | `kind_class`, `stage` | Errors while processing an event. `stage` is `process`, `search_index`, `revision`, `proposal`, `deletion` or `notifications`. |
 | `backend_ingest_last_event_timestamp_seconds` | gauge | `source` | Unix time the ingester last processed an event. |
 | `backend_ingest_last_event_created_at_seconds` | gauge | | Newest `created_at` seen from the platform relay. `time()` minus this is the ingest lag. Gift wraps are excluded because their timestamps are backdated. |
