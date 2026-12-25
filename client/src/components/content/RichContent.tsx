@@ -345,7 +345,7 @@ function ProbedBlob({
       onClick={(e) => openTokened(e, url)}
       target="_blank"
       rel="noopener noreferrer"
-      className="text-primary light:text-primary-soft hover:underline break-all"
+      className="text-primary hover:underline break-all"
     >
       {href}
     </a>
@@ -428,7 +428,7 @@ function RichSegment({
           dir="ltr"
           target="_blank"
           rel="noopener noreferrer"
-          className="text-primary light:text-primary-soft hover:underline break-all"
+          className="text-primary hover:underline break-all"
         >
           {segment.url}
         </a>
@@ -464,7 +464,7 @@ function RichSegment({
           onClick={(e) => openTokened(e, segment.url)}
           target="_blank"
           rel="noopener noreferrer"
-          className="mt-1 inline-flex items-center gap-2 rounded-lg border border-border-light bg-surface px-3 py-2 text-sm text-primary light:text-primary-soft hover:bg-surface-hover transition-colors"
+          className="mt-1 inline-flex items-center gap-2 rounded-lg border border-border-light bg-surface px-3 py-2 text-sm text-primary hover:bg-surface-hover transition-colors"
         >
           <FileText size={16} className="shrink-0 text-red-400/70" />
           <span className="truncate">{segment.filename}</span>

@@ -112,7 +112,7 @@ export function HostRelaySection() {
         <h3 className="text-sm font-semibold text-heading">Host a Relay</h3>
         <span
           className={`ml-auto rounded-full px-2 py-0.5 text-[10px] font-medium ${
-            running ? "bg-primary/20 text-primary" : "bg-faint text-muted"
+            running ? "bg-primary/20 text-primary" : "bg-faint text-muted light:text-heading"
           }`}
         >
           {running ? "Running" : "Stopped"}

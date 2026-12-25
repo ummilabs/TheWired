@@ -225,7 +225,7 @@ export function EnhancedVideoPlayer({
       {/* Controls overlay */}
       <div
         data-controls
-        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-3 pb-3 pt-10 transition-opacity duration-200 ${
+        className={`on-scrim absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-3 pb-3 pt-10 transition-opacity duration-200 ${
           showControls ? "opacity-100" : "pointer-events-none opacity-0"
         }`}
         onClick={(e) => e.stopPropagation()}
@@ -235,7 +235,7 @@ export function EnhancedVideoPlayer({
           <div className="mb-2">
             {title && <p className="text-sm font-medium text-white">{title}</p>}
             {authorName && (
-              <p className="text-xs text-soft">{authorName}</p>
+              <p className="text-xs text-soft light:text-white">{authorName}</p>
             )}
           </div>
         )}
@@ -261,7 +261,7 @@ export function EnhancedVideoPlayer({
           </button>
 
           {/* Time */}
-          <span className="min-w-[80px] text-xs text-body">
+          <span className="min-w-[80px] text-xs text-body light:text-white">
             {formatTime(currentTime)} / {formatTime(duration)}
           </span>
 

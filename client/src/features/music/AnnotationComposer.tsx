@@ -116,7 +116,7 @@ function AnnotationComposerInner({
           onChange={(e) => setContent(e.target.value)}
           rows={5}
           autoFocus
-          className="w-full rounded-xl border border-border/50 bg-transparent px-4 py-3 text-sm text-heading placeholder-muted/50 outline-none transition-colors focus:border-primary/30 resize-y leading-relaxed"
+          className="w-full rounded-xl border border-border/50 bg-transparent px-4 py-3 text-sm text-heading placeholder-muted/50 light:placeholder-muted outline-none transition-colors focus:border-primary/30 resize-y leading-relaxed"
           placeholder="Write something..."
         />
 
@@ -155,7 +155,7 @@ function AnnotationComposerInner({
             onChange={(e) => setCustomLabel(e.target.value)}
             placeholder="Label name..."
             autoFocus
-            className="mt-2 w-full rounded-lg border border-border/50 bg-transparent px-3 py-1.5 text-xs text-heading placeholder-muted/50 outline-none focus:border-primary/30"
+            className="mt-2 w-full rounded-lg border border-border/50 bg-transparent px-3 py-1.5 text-xs text-heading placeholder-muted/50 light:placeholder-muted outline-none focus:border-primary/30"
           />
         )}
 

@@ -208,7 +208,7 @@ function CapChip({ ok, label }: { ok: boolean; label: string }) {
   return (
     <span
       className={`flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-medium ${
-        ok ? "bg-primary/10 text-primary" : "bg-faint text-muted"
+        ok ? "bg-primary/10 text-primary" : "bg-faint text-muted light:text-heading"
       }`}
     >
       {ok ? <Check size={8} /> : <AlertTriangle size={8} />}

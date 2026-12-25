@@ -273,7 +273,7 @@ function DiscoverySection({ spaceId }: { spaceId: string }) {
           <div>
             <p className="text-xs font-medium text-green-300">Listed on Discover</p>
             {currentCategory && (
-              <p className="text-[11px] text-green-400/70 mt-0.5">
+              <p className="text-[11px] text-green-400/70 light:text-green-400 mt-0.5">
                 Category: {categories.find((c) => c.slug === currentCategory)?.name ?? currentCategory}
               </p>
             )}
@@ -287,7 +287,7 @@ function DiscoverySection({ spaceId }: { spaceId: string }) {
           <Clock size={14} className="text-yellow-400 shrink-0" />
           <div>
             <p className="text-xs font-medium text-yellow-300">Listing request pending</p>
-            <p className="text-[11px] text-yellow-400/70 mt-0.5">
+            <p className="text-[11px] text-yellow-400/70 light:text-yellow-400 mt-0.5">
               Your request is being reviewed. Spaces with 20+ members are auto-approved.
             </p>
           </div>

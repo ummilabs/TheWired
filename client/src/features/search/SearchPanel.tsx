@@ -314,7 +314,7 @@ export function SearchPanel({
                   key={f.key}
                   className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
                 >
-                  <span className="text-primary/60">{f.label}:</span>
+                  <span className="text-primary/60 light:text-primary-soft">{f.label}:</span>
                   {f.raw}
                   <button
                     onClick={() => removeFilter(f.key)}

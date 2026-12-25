@@ -322,7 +322,7 @@ export function NotesTab({ targetRef, targetName, ownerPubkey }: NotesTabProps) 
       {/* ── Artist Notes ── */}
       {artistNotes.length > 0 && (
         <div>
-          <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted/60 px-1">
+          <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted/60 light:text-muted px-1">
             Artist Notes
           </p>
           <div className="space-y-2">
@@ -350,7 +350,7 @@ export function NotesTab({ targetRef, targetName, ownerPubkey }: NotesTabProps) 
       {/* ── Community Notes ── */}
       {communityNotes.length > 0 && (
         <div>
-          <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted/60 px-1">
+          <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted/60 light:text-muted px-1">
             Community Notes
           </p>
           <div className="space-y-2">
@@ -457,7 +457,7 @@ export function NotesTab({ targetRef, targetName, ownerPubkey }: NotesTabProps) 
             onClick={(e) => updateEmojiAutocomplete(content, e.currentTarget.selectionStart)}
             onPaste={handlePaste}
             rows={2}
-            className="w-full rounded-xl border border-border/50 bg-transparent px-3 py-2 text-sm text-heading placeholder-muted/50 outline-none transition-colors focus:border-primary/30 resize-none leading-relaxed"
+            className="w-full rounded-xl border border-border/50 bg-transparent px-3 py-2 text-sm text-heading placeholder-muted/50 light:placeholder-muted outline-none transition-colors focus:border-primary/30 resize-none leading-relaxed"
             placeholder={`Add a note about "${targetName}"...`}
           />
 
@@ -557,7 +557,7 @@ export function NotesTab({ targetRef, targetName, ownerPubkey }: NotesTabProps) 
               value={customLabel}
               onChange={(e) => setCustomLabel(e.target.value)}
               placeholder="Label name..."
-              className="mt-1.5 w-full rounded-lg border border-border/50 bg-transparent px-2.5 py-1 text-xs text-heading placeholder-muted/50 outline-none focus:border-primary/30"
+              className="mt-1.5 w-full rounded-lg border border-border/50 bg-transparent px-2.5 py-1 text-xs text-heading placeholder-muted/50 light:placeholder-muted outline-none focus:border-primary/30"
             />
           )}
 

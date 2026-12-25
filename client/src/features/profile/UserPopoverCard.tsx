@@ -413,7 +413,7 @@ export function UserPopoverCard({
         {/* NIP-05 */}
         {profile?.nip05 && (
           <div className="px-4 mt-1.5">
-            <span className="text-xs text-primary/70">{profile.nip05}</span>
+            <span className="text-xs text-primary/70 light:text-primary-soft">{profile.nip05}</span>
           </div>
         )}
 

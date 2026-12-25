@@ -133,7 +133,7 @@ export const AIMessageBubble = memo(function AIMessageBubble({
             (() => {
               const notice = finishReasonNotice(message.finishReason);
               return notice ? (
-                <div className={cn("flex items-center gap-1.5 text-xs text-amber-400/90", text && "mt-2")}>
+                <div className={cn("flex items-center gap-1.5 text-xs text-amber-400/90 light:text-amber-400", text && "mt-2")}>
                   <AlertTriangle size={13} />
                   <span>{notice}</span>
                 </div>
@@ -232,7 +232,7 @@ function MessageFooter({
   };
 
   return (
-    <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-muted opacity-60 transition-opacity group-hover:opacity-100">
+    <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-muted opacity-60 light:opacity-100 transition-opacity group-hover:opacity-100">
       <span className="tabular-nums" title="When this reply was generated">
         {time}
       </span>

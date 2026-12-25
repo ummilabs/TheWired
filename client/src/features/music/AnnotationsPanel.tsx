@@ -190,7 +190,7 @@ export function AnnotationsPanel({
             <div className="space-y-3">
               {trackAnnotationGroups.map(({ track, annotations: trackAnns }) => (
                 <div key={track.addressableId}>
-                  <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted/60 px-1">
+                  <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted/60 light:text-muted px-1">
                     {track.title} ({trackAnns.length})
                   </p>
                   <div className="space-y-2">

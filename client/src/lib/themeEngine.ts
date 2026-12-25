@@ -94,14 +94,78 @@ export function contrastRatio(a: RGB, b: RGB): number {
 /** What WCAG AA asks of normal text. */
 export const MIN_TEXT_CONTRAST = 4.5;
 
-/** The accent as text on a light theme: a step darker than the accent, then as
- *  much darker as it takes to read on the hardest surface it is put on, a 15%
- *  accent tint (chips, selected options, own messages) over a card. */
-function accentOnLight(primary: HSL, card: HSL): string {
-  const behind = blendRGB(hslToRGB(primary), hslToRGB(card), 0.15);
-  const soft = { ...primary, l: primary.l - 10 };
-  while (soft.l > 0 && contrastRatio(hslToRGB(soft), behind) < MIN_TEXT_CONTRAST) soft.l -= 1;
-  return shiftL(soft, 0);
+/** And of large text and icons. */
+export const MIN_LARGE_CONTRAST = 3;
+
+/** `colour`, darkened only as far as it takes to read on `behind`, and never
+ *  below lightness `floor`. */
+function darkenToRead(colour: HSL, behind: RGB, min: number, floor = 0): HSL {
+  let l = Math.max(floor, colour.l);
+  while (l > floor && contrastRatio(hslToRGB({ ...colour, l }), behind) < min) l = Math.max(floor, l - 0.5);
+  return { ...colour, l };
+}
+
+/** How far below the page a card sits on a light theme. */
+const LIGHT_CARD_STEP = 5.5;
+
+/** Text colours of a light theme. The even mixes of dark themes would leave
+ *  muted and faint text at 1.7 to 3.2:1 on a card, the darkest surface text
+ *  rests on, so each is as light as it can be and still read there. The accent
+ *  has to read on a 20% accent tint over that card (selected options, chips,
+ *  quiet buttons). */
+function lightText(fg: HSL, bg: HSL, primary: HSL, card: HSL) {
+  const behind = hslToRGB(card);
+  const tinted = blendRGB(hslToRGB(primary), behind, 0.2);
+  const mix = (t: number): HSL => ({ ...fg, l: fg.l + (bg.l - fg.l) * t });
+  const body = mix(0.15);
+  const muted = darkenToRead(mix(0.5), behind, MIN_TEXT_CONTRAST, body.l);
+  return {
+    // Halfway, so the scale keeps its order: body, soft, muted, faint.
+    soft: shiftL(muted, (body.l - muted.l) / 2),
+    muted: shiftL(muted, 0),
+    faint: shiftL(darkenToRead(mix(0.65), behind, MIN_LARGE_CONTRAST, muted.l), 0),
+    accent: shiftL(darkenToRead(primary, tinted, MIN_TEXT_CONTRAST), 0),
+    accentSoft: shiftL(darkenToRead({ ...primary, l: primary.l - 10 }, tinted, MIN_TEXT_CONTRAST), 0),
+  };
+}
+
+/** The hues that status and category text is drawn in, near their 500 step. */
+const INK_HUES = {
+  red: "0 84% 60%",
+  amber: "30 95% 44%",
+  yellow: "45 93% 47%",
+  green: "142 71% 45%",
+  cyan: "189 94% 43%",
+  sky: "199 89% 48%",
+  blue: "217 91% 60%",
+  indigo: "239 84% 67%",
+  purple: "271 91% 65%",
+  pink: "330 81% 60%",
+};
+
+/** The steps of those hues that dark themes write text in. */
+const INK_STEPS = [200, 300, 400, 500, 600];
+
+/** Status colours for text on a light theme, as CSS variables. Tailwind's 200
+ *  to 500 steps are made for dark surfaces and come out at 1.1 to 2.9:1 here,
+ *  so every step of a hue becomes one ink that reads on a 25% tint of itself
+ *  over a card (`bg-red-500/20 text-red-400`, and a little more on hover). */
+export function lightInks(bg: string): [name: string, colour: string][] {
+  const card = hslToRGB(parseHSL(shiftL(parseHSL(bg), -LIGHT_CARD_STEP)));
+  const ink = (hue: string) => {
+    const colour = parseHSL(hue);
+    const tinted = blendRGB(hslToRGB(colour), card, 0.25);
+    return toCSS(shiftL(darkenToRead(colour, tinted, MIN_TEXT_CONTRAST), 0));
+  };
+  return [
+    ["--text-color-destructive", ink(INK_HUES.red)],
+    ["--text-color-warning", ink(INK_HUES.amber)],
+    ["--text-color-success", ink(INK_HUES.green)],
+    ...Object.entries(INK_HUES).flatMap(([name, hue]) => {
+      const colour = ink(hue);
+      return INK_STEPS.map((step): [string, string] => [`--text-color-${name}-${step}`, colour]);
+    }),
+  ];
 }
 
 // ─── Token Derivation ────────────────────────────────────────────────
@@ -114,7 +178,16 @@ export function deriveTokens(bg: string, fg: string, primary: string): DerivedTo
 
   // Direction: lighter or darker from background
   const dir = isDark ? 1 : -1;
-  const card = shiftL(bgHSL, dir * (isDark ? 5 : 5.5));
+  const card = shiftL(bgHSL, dir * (isDark ? 5 : LIGHT_CARD_STEP));
+  const text = isDark
+    ? {
+        soft: lerpL(fgHSL, bgHSL, 0.30),
+        muted: lerpL(fgHSL, bgHSL, 0.50),
+        faint: lerpL(fgHSL, bgHSL, 0.65),
+        accent: primary,
+        accentSoft: shiftL(priHSL, 10),
+      }
+    : lightText(fgHSL, bgHSL, priHSL, parseHSL(card));
 
   return {
     background: toCSS(bg),
@@ -130,12 +203,14 @@ export function deriveTokens(bg: string, fg: string, primary: string): DerivedTo
 
     heading: toCSS(fg),
     body: toCSS(lerpL(fgHSL, bgHSL, 0.15)),
-    soft: toCSS(lerpL(fgHSL, bgHSL, 0.30)),
-    muted: toCSS(lerpL(fgHSL, bgHSL, 0.50)),
+    soft: toCSS(text.soft),
+    muted: toCSS(text.muted),
     faint: toCSS(lerpL(fgHSL, bgHSL, 0.65)),
+    faintText: toCSS(text.faint),
 
     primary: toCSS(primary),
-    primarySoft: toCSS(isDark ? shiftL(priHSL, 10) : accentOnLight(priHSL, parseHSL(card))),
+    primaryText: toCSS(text.accent),
+    primarySoft: toCSS(text.accentSoft),
     primaryDim: withAlpha(primary, 0.15),
     primaryForeground: toCSS(priHSL.l > 60 ? "0 0% 5%" : "0 0% 100%"),
 
@@ -168,7 +243,9 @@ const TOKEN_TO_CSS: Record<keyof DerivedTokens, string> = {
   soft: "--color-soft",
   muted: "--color-muted",
   faint: "--color-faint",
+  faintText: "--text-color-faint",
   primary: "--color-primary",
+  primaryText: "--text-color-primary",
   primarySoft: "--color-primary-soft",
   primaryDim: "--color-primary-dim",
   primaryForeground: "--color-primary-fg",
@@ -193,21 +270,23 @@ export function applyTokens(tokens: DerivedTokens): void {
 export function applyDerivedVars(bg: string, primary: string, isDark: boolean, motionIntensity: number): void {
   const root = document.documentElement.style;
 
-  // Glass
+  // Glass. On light themes opaque enough that a dialog over its dark scrim is
+  // no darker than a card, or its text would not read.
   root.setProperty("--glass-bg", isDark
     ? `hsl(${bg} / 0.8)`
-    : `hsl(${bg} / 0.86)`);
+    : `hsl(${bg} / 0.93)`);
   root.setProperty("--glass-border", isDark ? "hsl(0 0% 100% / 0.08)" : "hsl(0 0% 0% / 0.08)");
 
   // Native controls (scrollbars, form widgets, date pickers) follow the theme
   root.setProperty("color-scheme", isDark ? "dark" : "light");
   // For the `light:` variant (index.css) and the AI code colours
   document.documentElement.classList.toggle("light", !isDark);
+  // Unset on dark themes, where status text keeps Tailwind's own colours
+  for (const [name, colour] of lightInks(bg)) root.setProperty(name, isDark ? "" : colour);
 
   // Glows (scaled by motion intensity)
   const glowAlpha = (base: number) => (base * motionIntensity).toFixed(2);
   root.setProperty("--glow-primary", `0 0 12px hsl(${primary} / ${glowAlpha(0.2)})`);
-  root.setProperty("--glow-primary-strong", `0 0 20px hsl(${primary} / ${glowAlpha(0.3)}), 0 0 40px hsl(${primary} / ${glowAlpha(0.08)})`);
 
   // Shadows
   // Layered: a tight contact shadow plus a soft ambient one
