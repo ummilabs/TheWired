@@ -56,7 +56,7 @@ import { ProfileMusicTab } from "./ProfileMusicTab";
 import { ProfileShowcaseTab } from "./ProfileShowcaseTab";
 import { followUser, unfollowUser } from "../../lib/nostr/follow";
 import { sendFriendRequest, acceptFriendRequestAction, cancelFriendRequestAction, removeFriendAction, wouldBreakFriendship } from "../../lib/nostr/friendRequest";
-import { useAppSelector, useAppDispatch } from "../../store/hooks";
+import { useAppSelector } from "../../store/hooks";
 import { setMuted } from "../mutes/setMuted";
 import { useClickOutside } from "../../hooks/useClickOutside";
 import { selectMuteRules } from "../../lib/content/muted";
@@ -94,7 +94,6 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
   const feed = useProfileFeed(pubkey);
   const { iFollow } = useMutualFollow(pubkey);
   const myPubkey = useAppSelector((s) => s.identity.pubkey);
-  const dispatch = useAppDispatch();
   const friendRequests = useAppSelector((s) => s.friendRequests.requests);
   const isMe = pubkey === myPubkey;
   const isMuted = useAppSelector((s) => selectMuteRules(s).accounts.has(pubkey));

@@ -12,12 +12,12 @@ import type { MuteEntry } from "../../../store/slices/identitySlice";
 import type { RelayListEntry } from "../../../types/relay";
 import { relayManager } from "../relayManager";
 import { loadAndApplyDisabledRelays } from "../relayList";
-import { takeFollowList } from "../follow";
+import { adoptFollowList } from "../follow";
 import { EVENT_KINDS, type NostrEvent } from "../../../types/nostr";
-import { saveUserState, getUserState } from "../../db/userStateStore";
-import { ownListKey, takeOwnList } from "../ownLists";
+import { getActivePubkey, getUserState } from "../../db/userStateStore";
+import { keptOwnList, takeOwnList } from "../ownListStore";
 import { adoptMuteList } from "../../../features/mutes/adoptMuteList";
-import { pinnedIdsFromTags } from "../../../features/profile/pinList";
+import { adoptPinList } from "../../../features/profile/adoptPinList";
 import { profileCache } from "../profileCache";
 import { parseProfile } from "../../../features/profile/profileParser";
 import { createLogger } from "../../debug/logger";
@@ -46,16 +46,15 @@ export function ingestOwnProfileEvent(event: NostrEvent, pubkey: string): void {
   profileCache.handleProfileEvent(event);
 }
 
-/** Take in a copy of the person's mute or pin list and show the newest one. It
- *  is verified, and remembered as the base of the next change (ownLists), so a
- *  change whose own read misses this copy still builds on it. */
-function showNewestList(copy: NostrEvent, pubkey: string): void {
-  const list = takeOwnList(copy, pubkey);
-  if (!list) return;
-  if (list.kind === EVENT_KINDS.MUTE_LIST) return adoptMuteList(list);
-  const noteIds = pinnedIdsFromTags(list.tags);
-  store.dispatch(setPinnedNotes({ noteIds, createdAt: list.created_at }));
-  saveUserState("pinned_notes", noteIds);
+/** Show the newest copy of the person's follow, mute or pin list. Finding it
+ *  takes a look at the disk. The account may have been left by then, and the list
+ *  is neither for the next one's screen nor for what is kept for that one. */
+async function showOwnList(pubkey: string, newest: Promise<NostrEvent | null>): Promise<void> {
+  const list = await newest;
+  if (!list || store.getState().identity.pubkey !== pubkey || getActivePubkey() !== pubkey) return;
+  if (list.kind === EVENT_KINDS.FOLLOW_LIST) adoptFollowList(list);
+  else if (list.kind === EVENT_KINDS.MUTE_LIST) adoptMuteList(list);
+  else adoptPinList(list);
 }
 
 /** Subscribe for user metadata (profile, follows, mutes) on given relays */
@@ -80,13 +79,10 @@ export function subscribeUserData(
           ingestOwnProfileEvent(event, pubkey);
           break;
         }
-        case EVENT_KINDS.FOLLOW_LIST: {
-          takeFollowList(event, pubkey);
-          break;
-        }
+        case EVENT_KINDS.FOLLOW_LIST:
         case EVENT_KINDS.MUTE_LIST:
         case EVENT_KINDS.PINNED_NOTES:
-          showNewestList(event, pubkey);
+          void showOwnList(pubkey, takeOwnList(event, pubkey));
           break;
       }
     },
@@ -149,10 +145,9 @@ export async function hydrateCachedUserLists(pubkey: string): Promise<void> {
     store.dispatch(setMuteList({ mutes: cachedMuteList, createdAt: 0 }));
   }
 
-  // Step 5f: the newest signed copies of both, before the first relay answers.
+  // Step 5f: the newest signed copies of these, before the first relay answers.
   // That relay may be behind, and its older list must not take their place.
-  for (const kind of [EVENT_KINDS.PINNED_NOTES, EVENT_KINDS.MUTE_LIST]) {
-    const kept = await getUserState<NostrEvent>(ownListKey(kind));
-    if (kept?.kind === kind) showNewestList(kept, pubkey);
+  for (const kind of [EVENT_KINDS.FOLLOW_LIST, EVENT_KINDS.PINNED_NOTES, EVENT_KINDS.MUTE_LIST]) {
+    await showOwnList(pubkey, keptOwnList(pubkey, kind));
   }
 }

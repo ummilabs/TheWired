@@ -1,22 +1,21 @@
 import { store } from "@/store";
 import { endFollowOp, setFollowList, startFollowOp } from "@/store/slices/identitySlice";
-import { addNotification } from "@/store/slices/notificationSlice";
 import { saveUserState } from "@/lib/db/userStateStore";
 import type { NostrEvent } from "@/types/nostr";
-import { takeOwnList } from "./ownLists";
+import { tellNotSaved } from "./tellNotSaved";
 
-/** Take in a copy of the person's follow list (kind 3). The newest one they
- *  signed is what the app shows, now and at the next start. */
-export function takeFollowList(event: NostrEvent, pubkey: string): void {
-  const list = takeOwnList(event, pubkey);
-  // A late answer after an account switch is not the list of the next one.
-  if (!list || store.getState().identity.pubkey !== pubkey) return;
-  const follows = list.tags.filter((t) => t[0] === "p" && t[1]).map((t) => t[1]);
-  store.dispatch(setFollowList({ follows, createdAt: list.created_at }));
+/** Show who the person follows, now and at the next start. */
+export function showFollows(follows: string[], createdAt: number): void {
+  store.dispatch(setFollowList({ follows, createdAt }));
   void saveUserState("follow_list", follows).catch(() => {});
 }
 
-const loadWriter = () => import("./followListWrite");
+/** Show `list`, the newest copy of the person's follow list (kind 3), in the app. */
+export function adoptFollowList(list: NostrEvent): void {
+  showFollows(list.tags.filter((t) => t[0] === "p" && t[1]).map((t) => t[1]), list.created_at);
+}
+
+const loadWriter = () => import("./ownListWriters");
 
 /**
  * Show a follow or an unfollow at once, and save it to the list on the
@@ -54,20 +53,7 @@ async function setFollowed(target: string, on: boolean): Promise<boolean> {
   // After an account switch this news is not for whoever is on screen.
   if (failure && failure !== told && store.getState().identity.pubkey === pubkey) {
     told = failure;
-    store.dispatch(
-      addNotification({
-        id: `follow-${Date.now()}`,
-        type: "follow",
-        title: "Your follow list was not changed",
-        // `ListNotSaved` (ownListWrite) explains itself. Anything else, a
-        // chunk that did not load say, would only read as noise.
-        body:
-          failure instanceof Error && failure.name === "ListNotSaved"
-            ? failure.message
-            : "Try again, or restart the app.",
-        timestamp: Date.now(),
-      }),
-    );
+    tellNotSaved("Your follow list was not changed", failure, "follow");
   }
   return !failure;
 }

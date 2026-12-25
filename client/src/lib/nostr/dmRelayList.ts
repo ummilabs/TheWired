@@ -3,7 +3,7 @@ import { normalizeRelayUrl } from "./relayUrl";
 import { isSafeRelayUrl } from "../security/ssrfGuard";
 import { relayManager } from "./relayManager";
 import { pickNamedRelays } from "./namedRelays";
-import { isTrustedList } from "./ownLists";
+import { isTrustedList } from "./trustedList";
 import { BOOTSTRAP_RELAYS, APP_RELAY } from "./constants";
 import { store } from "../../store";
 

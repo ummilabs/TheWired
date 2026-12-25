@@ -196,13 +196,6 @@ vi.mock("@/lib/nostr/relayList", async (orig) => ({
     if (h.cfg.turnedOff.length > 0) (await import("@/store")).store.dispatch(setDisabledRelays(h.cfg.turnedOff));
   },
 }));
-vi.mock("@/lib/nostr/ownLists", async (orig) => ({
-  ...(await orig<typeof import("@/lib/nostr/ownLists")>()),
-  takeOwnList: (event: unknown, pubkey: string) => {
-    h.call("takeOwnList", event, pubkey);
-    return event;
-  },
-}));
 vi.mock("@/lib/nostr/dmRelayList", async (orig) => ({
   ...(await orig<typeof import("@/lib/nostr/dmRelayList")>()),
   clearDMRelayCache: () => h.call("clearDMRelayCache"),
@@ -580,13 +573,23 @@ vi.mock("@/features/music/albumParser", async (orig) => {
     },
   };
 });
-vi.mock("@/lib/nostr/ownLists", async (orig) => ({
-  ...(await orig<typeof import("@/lib/nostr/ownLists")>()),
-  takeOwnList: (event: unknown, pubkey: string) => {
-    h.call("takeOwnList", event, pubkey);
-    return event;
-  },
-}));
+vi.mock("@/lib/nostr/ownListStore", async (orig) => {
+  const real = await orig<typeof import("@/lib/nostr/ownListStore")>();
+  // The follow, mute and pin lists here carry no real signatures.
+  const isMadeUp = (kind: number) => [3, 10000, 10001].includes(kind);
+  return {
+    ...real,
+    takeOwnList: async (event: NostrEvent, pubkey: string) => {
+      if (!isMadeUp(event.kind)) return real.takeOwnList(event, pubkey);
+      h.call("takeOwnList", event, pubkey);
+      return event;
+    },
+    keptOwnList: async (pubkey: string, kind: number) =>
+      isMadeUp(kind)
+        ? ((await (await import("@/lib/db/userStateStore")).getUserState(`own_list:${kind}`)) ?? null)
+        : real.keptOwnList(pubkey, kind),
+  };
+});
 vi.mock("@/lib/media/mediaPrefs", async (orig) => ({
   ...(await orig<typeof import("@/lib/media/mediaPrefs")>()),
   hydrateMediaPrefs: async () => {
@@ -781,6 +784,7 @@ describe("performLogin — the bootstrap order", () => {
         "getUserState("follow_list")",
         "getUserState("pinned_notes")",
         "getUserState("mute_list")",
+        "getUserState("own_list:3")",
         "getUserState("own_list:10001")",
         "getUserState("own_list:10000")",
         "relayManager.subscribe({"filters":[{"kinds":[10002],"authors":["#a11"],"limit":1}],"relayUrls":["wss://purplepag.es","wss://user.kindpag.es","ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
@@ -975,12 +979,11 @@ describe("performLogin — the bootstrap order", () => {
         "dispatch identity/setPinnedNotes {"noteIds":["#91"],"createdAt":0}",
         "getUserState("mute_list")",
         "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#bad"}],"createdAt":0}",
+        "getUserState("own_list:3")",
         "getUserState("own_list:10001")",
-        "takeOwnList("event:#e901", "#a11")",
         "dispatch identity/setPinnedNotes {"noteIds":["#91","#92"],"createdAt":1767225540}",
         "saveUserState("pinned_notes", ["#91","#92"])",
         "getUserState("own_list:10000")",
-        "takeOwnList("event:#e900", "#a11")",
         "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#bad"},{"type":"word","value":"gm"}],"createdAt":1767225540}",
         "saveUserState("mute_list", [{"type":"pubkey","value":"#bad"},{"type":"word","value":"gm"}])",
         "relayManager.subscribe({"filters":[{"kinds":[10002],"authors":["#a11"],"limit":1}],"relayUrls":["wss://purplepag.es","wss://user.kindpag.es","ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
@@ -1576,16 +1579,16 @@ describe("own user data, followers and the gift-wrap subscription", () => {
         "dispatch identity/setProfile {"profile":{"name":"me","lud06":"keepme","created_at":1767225540},"createdAt":1767225540}",
         "profileCache.handleProfileEvent("event:#e001")",
         "takeOwnList("event:#e003", "#a11")",
-        "dispatch identity/setFollowList {"follows":["#c4f","#a17"],"createdAt":1767225540}",
-        "saveUserState("follow_list", ["#c4f","#a17"])",
         "takeOwnList("event:#e004", "#a11")",
-        "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#c4f"},{"type":"tag","value":"spam"},{"type":"word","value":"gm"},{"type":"event","value":"#55"}],"createdAt":1767225540}",
-        "saveUserState("mute_list", [{"type":"pubkey","value":"#c4f"},{"type":"tag","value":"spam"},{"type":"word","value":"gm"},{"type":"event","value":"#55"}])",
         "takeOwnList("event:#e005", "#a11")",
-        "dispatch identity/setPinnedNotes {"noteIds":["#91"],"createdAt":1767225540}",
-        "saveUserState("pinned_notes", ["#91"])",
         "dispatch identity/setProfile {"profile":{"name":"me2","created_at":1767225595},"createdAt":1767225595}",
         "profileCache.handleProfileEvent("event:#e007")",
+        "dispatch identity/setFollowList {"follows":["#c4f","#a17"],"createdAt":1767225540}",
+        "saveUserState("follow_list", ["#c4f","#a17"])",
+        "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#c4f"},{"type":"tag","value":"spam"},{"type":"word","value":"gm"},{"type":"event","value":"#55"}],"createdAt":1767225540}",
+        "saveUserState("mute_list", [{"type":"pubkey","value":"#c4f"},{"type":"tag","value":"spam"},{"type":"word","value":"gm"},{"type":"event","value":"#55"}])",
+        "dispatch identity/setPinnedNotes {"noteIds":["#91"],"createdAt":1767225540}",
+        "saveUserState("pinned_notes", ["#91"])",
       ]
     `);
   });

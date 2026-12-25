@@ -13,7 +13,8 @@ import { setDisabledRelays } from "@/store/slices/relaysSlice";
 import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../../constants";
 import { keepOwnDMRelayList } from "../../dmRelayListEnsure";
-import { changeOwnList, ownRelaysKnown, type ListChange, type ListNotSaved } from "../../ownListRelays";
+import { changeOwnList, ownRelaysKnown, type ListNotSaved } from "../../ownListRelays";
+import { updatePinnedNotes, writeFollow, writeMute } from "../../ownListWriters";
 import { DISABLED_KEY, loadAndApplyDisabledRelays } from "../../relayList";
 import { publishRelayList, relaysInUse, setRelayDisabled } from "../../relayListEdit";
 import { relayManager } from "../../relayManager";
@@ -87,16 +88,9 @@ const identity = () => store.getState().identity;
 const EVERYWHERE = [OWN, OLD, NEW, ...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS];
 const sentAnywhere = () => EVERYWHERE.flatMap((url) => world.relay(url).received);
 
-const add = (kind: number, name: string, options: Partial<ListChange>) =>
-  changeOwnList({
-    pubkey: identity().pubkey!,
-    kind,
-    needsOwnRelay: true,
-    change: (base) => ({ tags: [...(base?.tags ?? []), ["p", name]], content: "" }),
-    ...options,
-  });
-const mute = (name: string) => add(MUTES, name, { protectsPerson: true });
-const follow = (name: string) => add(FOLLOWS, name, { extraRelays: INDEXER_RELAYS });
+/** As the app does it: which relays a list needs is up to its writer. */
+const mute = (name: string) => writeMute(identity().pubkey!, { type: "pubkey", value: name }, true);
+const follow = (name: string) => writeFollow(identity().pubkey!, { pubkey: name, on: true });
 
 async function over<T>(work: Promise<T>): Promise<{ value?: T; error?: ListNotSaved; ms: number }> {
   const from = Date.now();
@@ -218,8 +212,7 @@ describe("somebody without a relay list", () => {
     world.relay(INDEXER).mood = "down";
     signIn(me);
     await pass(60_000);
-    const { updatePinnedNotes, writeMute } = await import("../../ownListWriters");
-    expect((await over(writeMute(me.pubkey, { type: "pubkey", value: "ann" }, true))).error).toBeUndefined();
+    expect((await over(mute("ann"))).error).toBeUndefined();
     expect((await over(updatePinnedNotes(me.pubkey, { id: "7".repeat(64), pin: true }))).error).toBeUndefined();
     expect(mutedOn(DEFAULT)).toEqual(["ann"]);
     expect(world.relay(DEFAULT).copy(10001)?.tags).toHaveLength(1);

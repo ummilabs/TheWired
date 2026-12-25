@@ -128,9 +128,9 @@ export function buildRootNote(
   };
 }
 
-// The mute list (kind:10000) and the pin list (kind:10001) have no builder here
-// on purpose: they are only ever written as a read-modify-write of the relay
-// copy (lib/nostr/ownListWrite).
+// The follow list (kind:3), the mute list (kind:10000) and the pin list
+// (kind:10001) have no builder here on purpose: each is only ever changed on its
+// newest copy (lib/nostr/ownListRelays).
 
 /** Derive a human-readable, URL-safe `d`-tag slug from an article title, with a
  *  short random suffix so two articles sharing a title don't collide. Falls back

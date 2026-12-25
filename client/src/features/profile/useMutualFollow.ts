@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo } from "react";
 import { useAppSelector } from "@/store/hooks";
-import { isTrustedList } from "@/lib/nostr/ownLists";
+import { isTrustedList } from "@/lib/nostr/trustedList";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { EVENT_KINDS } from "@/types/nostr";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
