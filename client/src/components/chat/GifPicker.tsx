@@ -190,7 +190,7 @@ export function GifPicker({ onSelect, onClose }: GifPickerProps) {
                   size={12}
                   className={
                     favorites.some((f) => f.id === gif.id)
-                      ? "fill-red-400 text-red-400"
+                      ? "on-scrim fill-red-400 text-red-400"
                       : "text-white"
                   }
                 />

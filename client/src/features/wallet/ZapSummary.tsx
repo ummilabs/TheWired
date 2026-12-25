@@ -22,7 +22,7 @@ export function ZapSummary({ eventId, className }: { eventId: string; className?
         type="button"
         onClick={() => setOpen(true)}
         title="See who zapped"
-        className={`flex max-w-full items-center gap-1.5 rounded-full border border-yellow-400/20 bg-yellow-400/[0.06] px-2.5 py-1 text-xs text-yellow-400/90 transition-colors hover:bg-yellow-400/[0.12] ${className ?? ""}`}
+        className={`flex max-w-full items-center gap-1.5 rounded-full border border-yellow-400/20 bg-yellow-400/[0.06] px-2.5 py-1 text-xs text-yellow-400/90 light:text-yellow-400 transition-colors hover:bg-yellow-400/[0.12] ${className ?? ""}`}
       >
         <Zap size={12} className="shrink-0" fill="currentColor" />
         <span className="shrink-0 font-semibold">{sats.toLocaleString()}</span>
