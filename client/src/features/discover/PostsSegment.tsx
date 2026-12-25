@@ -136,7 +136,7 @@ export function PostsSegment({ query, scrollEl }: { query: string; scrollEl: HTM
     return () => containerRef(null);
   }, [containerRef, scrollEl]);
 
-  const reportVisible = useEngagementRange(PROFILE_RELAYS, KEPT);
+  const reportVisible = useEngagementRange(PROFILE_RELAYS, "discover-posts");
 
   // The button that was pressed goes away with the message; the focus must not.
   const sectionRef = useRef<HTMLElement>(null);
