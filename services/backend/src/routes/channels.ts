@@ -7,6 +7,7 @@ import { permissionService } from "../services/permissionService.js";
 import { loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { notifySpaceChanged, type SpaceChange } from "../services/spaceSignalService.js";
+import { voiceModeration } from "../services/voiceModeration.js";
 import { copyAuthorityFor, sendLayoutError } from "../lib/layoutAuthority.js";
 
 const spaceIdParams = z.object({ spaceId: nonEmptyString });
@@ -197,6 +198,7 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
       try {
         await channelService.deleteChannel(params.spaceId, params.channelId);
         notifySpaceChanged(params.spaceId, "channels");
+        voiceModeration.channelDeleted(params.spaceId, params.channelId);
         return { data: { success: true } };
       } catch (err) {
         if (sendLayoutError(reply, err)) return;

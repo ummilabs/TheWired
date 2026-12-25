@@ -12,6 +12,7 @@ import { loadSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { validate, nonEmptyString, limitParam, offsetParam } from "../lib/validation.js";
 import { requirePubkey, requireSpaceCreator, requireSpacePermission } from "../lib/authz.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
+import { voiceModeration } from "../services/voiceModeration.js";
 import { spaceReadAccess } from "../lib/spaceReadGate.js";
 import { reviewerReach } from "../services/spaceReportService.js";
 import { notBanned } from "../services/spaceStanding.js";
@@ -363,6 +364,7 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     // Delete space — CASCADE foreign keys clean up channels, members, roles, invites, tags
     await db.delete(spaces).where(eq(spaces.id, id));
     notifySpaceChanged(id, "deleted");
+    voiceModeration.spacesDeleted([id]);
 
     return { data: { deleted: true } };
   });

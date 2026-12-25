@@ -10,7 +10,7 @@
  *
  * Harness TRUNCATEs app.* between tests; relay.* rows are cleaned here.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq, sql } from "drizzle-orm";
 import { finalizeEvent } from "nostr-tools";
@@ -38,6 +38,8 @@ import {
 import { accountDeletions, reports } from "../../src/db/schema/reports.js";
 import { reportService } from "../../src/services/reportService.js";
 import { accountDeletionService } from "../../src/services/accountDeletionService.js";
+import { flushSpaceSignal, setSpaceSignalPublisherForTests, type SpaceSignalEvent } from "../../src/services/spaceSignalService.js";
+import { voiceModeration } from "../../src/services/voiceModeration.js";
 import { authorBlocked } from "../../src/workers/ingestHandlers.js";
 
 let server: FastifyInstance;
@@ -389,6 +391,32 @@ describe("DELETE /account — the purge", () => {
     expect(row.status).toBe("complete");
     expect(await db.select().from(cachedProfiles)).toHaveLength(0);
     expect(await accountDeletionService.resumePending()).toBe(0);
+  });
+
+  it("ownedSpaces=delete: as with a space deleted by hand, its members hear of it and its voice rooms end", async () => {
+    const key = config.ingestSecretKey;
+    config.ingestSecretKey = "7".repeat(64);
+    const heard: SpaceSignalEvent[] = [];
+    const restore = setSpaceSignalPublisherForTests(async (event) => void heard.push(event));
+    const rooms = vi.spyOn(voiceModeration, "spacesDeleted").mockImplementation(() => {});
+    try {
+      const space = (id: string, creatorPubkey: string) => ({ id, name: id, hostRelay: "wss://relay.test", creatorPubkey, createdAt: Date.now() });
+      await db.insert(spaces).values([space("acct-one", LUNA.pubkey), space("acct-two", LUNA.pubkey), space("acct-other", SAGE.pubkey)]);
+      const res = await del(LUNA.pubkey, { confirm: "delete-account", vanishEvent: vanish(LUNA.secretKey), ownedSpaces: "delete" });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.deleted.ownedSpaces).toBe(2);
+      expect((await db.select().from(spaces)).map((s) => s.id)).toEqual(["acct-other"]);
+      for (const id of ["acct-one", "acct-two", "acct-other"]) await flushSpaceSignal(id);
+      expect(heard.map((e) => [e.tags[0][1], e.tags[1]])).toEqual([
+        ["acct-one", ["what", "deleted"]],
+        ["acct-two", ["what", "deleted"]],
+      ]);
+      expect(rooms.mock.calls.map(([ids]) => [...ids].sort())).toEqual([["acct-one", "acct-two"]]);
+    } finally {
+      rooms.mockRestore();
+      restore();
+      config.ingestSecretKey = key;
+    }
   });
 
   it("ownedSpaces=orphan keeps the space for its remaining members, creator cleared", async () => {

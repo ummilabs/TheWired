@@ -15,6 +15,7 @@ const lk = vi.hoisted(() => ({
   generateToken: vi.fn(async (..._args: unknown[]) => "mock.jwt"),
   createRoom: vi.fn(async () => ({})),
   setPermission: vi.fn(async () => ({})),
+  deleteRoom: vi.fn(async (_room: string) => ({})),
 }));
 vi.mock("../../src/services/livekitService.js", () => ({
   livekitService: { ...lk, getClientUrl: () => "wss://livekit.test" },
@@ -27,6 +28,7 @@ import { LUNA, MARCUS, DECKARD, JAYDEE } from "../helpers/testUsers.js";
 import { db } from "../../src/db/connection.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { roleService } from "../../src/services/roleService.js";
+import { voiceModeration } from "../../src/services/voiceModeration.js";
 
 let server: FastifyInstance;
 const SPACE = "voice-mod-space";
@@ -139,6 +141,61 @@ describe("rooms belong to their space", () => {
       payload: { partnerPubkey: MARCUS.pubkey, roomId: `${SPACE}:${channelId}`, supportsE2EE: true },
     });
     expect(res.statusCode).toBe(400);
+  });
+});
+
+describe("deleting a space or a channel ends its rooms: nobody could be taken out of them any more", () => {
+  const remove = (url: string, as = LUNA.pubkey) => server.inject({ method: "DELETE", url, headers: { "x-auth-pubkey": as } });
+  const ended = async () => {
+    await voiceModeration.settled();
+    return lk.deleteRoom.mock.calls.map(([room]) => room).sort();
+  };
+
+  it("a channel: its own room", async () => {
+    expect((await remove(`/spaces/${SPACE}/channels/${channelId}`)).statusCode).toBe(200);
+    expect(await ended()).toEqual([`${SPACE}:${channelId}`]);
+  });
+
+  it("a space: every room of it, and nobody else's", async () => {
+    lk.listRooms.mockResolvedValueOnce([
+      { name: `${SPACE}:${channelId}` },
+      { name: `${SPACE}:stage` },
+      { name: `${SPACE}-other:lounge` }, // starts alike
+      { name: `${SPACE}:two:lounge` }, // of the space "voice-mod-space:two"
+      { name: `lounge:${SPACE}` },
+      { name: "dm:abc" },
+      { name: "no-colon" },
+    ]);
+    expect((await remove(`/spaces/${SPACE}`)).statusCode).toBe(200);
+    expect(await ended()).toEqual([`${SPACE}:${channelId}`, `${SPACE}:stage`].sort());
+  });
+
+  it("a call is never a space's room, whatever the space was called", async () => {
+    lk.listRooms.mockResolvedValueOnce([{ name: "dm:abc" }]);
+    voiceModeration.spacesDeleted(["dm"]); // refused for a new space, but one may be older than that rule
+    expect(await ended()).toEqual([]);
+  });
+
+  it("a refused deletion ends nothing", async () => {
+    expect((await remove(`/spaces/${SPACE}/channels/${channelId}`, MARCUS.pubkey)).statusCode).toBe(403);
+    expect((await remove(`/spaces/${SPACE}`, DECKARD.pubkey)).statusCode).toBe(403);
+    expect(await ended()).toEqual([]);
+  });
+
+  it("LiveKit is down, or one room is already over: deleted all the same, and the other rooms end", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    lk.deleteRoom.mockRejectedValueOnce(Object.assign(new Error("requested room does not exist"), { code: "not_found", status: 404 }));
+    expect((await remove(`/spaces/${SPACE}/channels/${channelId}`)).statusCode).toBe(200);
+    await voiceModeration.settled();
+    expect(warn).not.toHaveBeenCalled(); // over already: what was asked for
+
+    lk.deleteRoom.mockClear();
+    lk.listRooms.mockResolvedValueOnce([{ name: `${SPACE}:one` }, { name: `${SPACE}:two` }]);
+    lk.deleteRoom.mockRejectedValueOnce(new Error("connect ECONNREFUSED"));
+    expect((await remove(`/spaces/${SPACE}`)).statusCode).toBe(200);
+    expect(await ended()).toEqual([`${SPACE}:one`, `${SPACE}:two`]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });
 

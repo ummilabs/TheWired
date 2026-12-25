@@ -122,6 +122,15 @@ async function remove(room: string, pubkey: string): Promise<boolean> {
   }
 }
 
+/** End a room, for everyone in it. One that is over already is what was asked for. */
+async function end(room: string): Promise<void> {
+  try {
+    await livekitService.deleteRoom(room);
+  } catch (err) {
+    if (!isNotFound(err)) throw err;
+  }
+}
+
 async function setGrants(room: ChannelRoom, pubkey: string, grants: TokenGrants): Promise<void> {
   try {
     await livekitService.setPermission(room.name, pubkey, grants);
@@ -180,6 +189,27 @@ export const voiceModeration = {
     background("updating who may speak", async () => {
       const rooms = await channelRooms(await liveRoomNames(), spaceId);
       await Promise.all(rooms.map(async (r) => setGrants(r, pubkey, await voiceGrants(spaceId, pubkey, r.channelId))));
+    });
+  },
+
+  /** A channel was deleted: its room ends. Without the row nothing here finds
+   *  the room any more, so whoever was in it would stay, and nobody could take
+   *  them out. */
+  channelDeleted(spaceId: string, channelId: string): void {
+    background("ending a deleted channel's room", () => end(channelRoom(spaceId, channelId)));
+  },
+
+  /** The same for every room of deleted spaces. By name: their channels are gone
+   *  with them. The sweep doesn't do this for each room it can't place, because
+   *  LiveKit may hold rooms that aren't this server's. */
+  spacesDeleted(spaceIds: string[]): void {
+    const gone = new Set(spaceIds);
+    background("ending the rooms of a deleted space", async () => {
+      const rooms = (await liveRoomNames()).filter((name) => {
+        const cut = name.lastIndexOf(":"); // as in channelRooms
+        return cut > 0 && !name.startsWith(DM_ROOM_PREFIX) && gone.has(name.slice(0, cut));
+      });
+      await Promise.all(rooms.map((name) => attempt("ending a room", () => end(name))));
     });
   },
 

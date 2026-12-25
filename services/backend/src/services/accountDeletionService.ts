@@ -13,6 +13,8 @@ import { removeCoverVariants } from "../lib/coverVariants.js";
 import { musicService } from "./musicService.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
 import { cloudflareTunnelService } from "./cloudflareTunnelService.js";
+import { notifySpaceChanged } from "./spaceSignalService.js";
+import { voiceModeration } from "./voiceModeration.js";
 import { trimTrailing } from "../lib/trimTrailing.js";
 
 /**
@@ -167,7 +169,12 @@ const STEPS: Array<[string, StepFn]> = [
     async (pk, row) => {
       if (row.ownedSpaces === "delete") {
         // Same as DELETE /spaces/:id: CASCADE clears channels, members, roles, invites, tags.
-        return affected(sql`DELETE FROM app.spaces WHERE creator_pubkey = ${pk}`);
+        const gone = (await db.execute(
+          sql`DELETE FROM app.spaces WHERE creator_pubkey = ${pk} RETURNING id`,
+        )) as unknown as Array<{ id: string }>;
+        for (const { id } of gone) notifySpaceChanged(id, "deleted");
+        if (gone.length > 0) voiceModeration.spacesDeleted(gone.map((s) => s.id));
+        return gone.length;
       }
       // Orphan: remaining MANAGE_SPACE holders keep it (authz's legacy fallback).
       return affected(sql`UPDATE app.spaces SET creator_pubkey = NULL WHERE creator_pubkey = ${pk}`);
