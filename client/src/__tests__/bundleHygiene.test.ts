@@ -203,6 +203,20 @@ describe("heavy libraries stay behind dynamic imports", () => {
     ).toEqual([]);
   });
 
+  it("the article stylesheet is loaded only with the lazy article renderer and editor", () => {
+    const allowed = new Set(["features/longform/ArticleMarkdown.tsx", "features/longform/RichArticleEditor.tsx"]);
+    expect(offenders((s) => s.endsWith("articleBody.css"), (rel) => allowed.has(rel))).toEqual([]);
+    for (const rel of allowed) {
+      const file = FILES.find((f) => f.rel === rel);
+      expect(staticValueImports(file?.text ?? "").map((i) => i.spec), rel).toContain("./articleBody.css");
+    }
+  });
+
+  it("no file uses the typography plugin's classes: it is not installed, so they style nothing", () => {
+    const re = /\bprose-[a-z]+|class(?:Name)?=["'{`][^"'`]*\bprose\b/;
+    expect(FILES.filter((f) => re.test(f.text)).map((f) => f.rel)).toEqual([]);
+  });
+
   it("dnd-kit stays inside the drag-and-drop channel tree", () => {
     expect(offenders((s) => s.startsWith("@dnd-kit/"), (rel) => rel === "features/spaces/ChannelTreeDnd.tsx")).toEqual([]);
   });

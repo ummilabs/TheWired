@@ -270,7 +270,7 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
           </button>
           <div className="absolute inset-x-0 bottom-0 flex items-end gap-2 p-3">
             <div className="min-w-0 flex-1">
-              <p className={`line-clamp-2 text-sm font-semibold leading-snug ${isCurrent ? "text-primary-soft" : "text-white"}`}>
+              <p className={`line-clamp-2 text-sm font-semibold leading-snug ${isCurrent ? "text-primary-soft light:text-white" : "text-white"}`}>
                 {title}
               </p>
               <p className="mt-0.5 truncate text-[11px] tabular-nums text-white/75">

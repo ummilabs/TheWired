@@ -193,6 +193,32 @@ describe("useAppUpdater: an automatic update", () => {
     expect(updateScreenIsDue(result.current)).toBe(true);
   });
 
+  it("says a downloaded update that failed its check, as it says a failed install", async () => {
+    const slow = installThatRunsSlowly();
+    const refused =
+      "The downloaded update failed its check: it is signed as version 9.9.8, and the release list announced version 9.9.9";
+
+    const { result } = renderHook(() => useAppUpdater(true, true));
+    await waitFor(() => expect(result.current.progress).toBe(100));
+
+    // The file arrived and the updater refused it. The app keeps that on
+    // record and reports it as it reports a failed install (`download_failure`
+    // in `app_update.rs`): without it every start would download the file
+    // again and say nothing.
+    await act(async () => {
+      slow.failInstall({ stage: "install", message: refused });
+    });
+    await waitFor(() => expect(result.current.status).toBe("error"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(result.current.error).toBe(refused);
+    expect(result.current.installFailed).toBe(true);
+    expect(updateScreenIsDue(result.current)).toBe(true);
+    expect(commands()).not.toContain("app_relaunch");
+  });
+
   it("a download that fails is not an install that failed: startup goes on without a word", async () => {
     const slow = installThatRunsSlowly();
 

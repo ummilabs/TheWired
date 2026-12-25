@@ -106,7 +106,7 @@ export function OnThisComputer() {
             {refused ? (
               "It did not agree to keep it."
             ) : (
-              <button type="button" onClick={() => void askToKeep()} className="font-medium text-primary hover:underline">
+              <button type="button" onClick={() => void askToKeep()} className="font-medium text-primary light:text-primary-soft hover:underline">
                 Ask it to keep it
               </button>
             )}

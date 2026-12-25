@@ -407,7 +407,7 @@ TheWiredV1/
 | lru-cache | 11 | Event dedup and other bounded caches |
 | Tiptap | 2 | Rich article editor (Markdown round-trip) |
 | motion | 12 | Animations |
-| marked + highlight.js | 18 / 11 | AI chat markdown + code highlighting |
+| marked + rehype-highlight | 18 / 7 | AI chat markdown + code highlighting |
 | recharts | 3 | AI artifact charts (lazy-loaded, code-split) |
 | Vitest + MSW + Playwright | 4 / 2 / 1 | Unit, API-mock and E2E testing |
 

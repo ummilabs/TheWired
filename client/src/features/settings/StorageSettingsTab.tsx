@@ -338,7 +338,7 @@ export function StorageSettingsTab() {
                   <button
                     type="button"
                     onClick={importList}
-                    className="text-xs font-medium text-primary hover:underline"
+                    className="text-xs font-medium text-primary light:text-primary-soft hover:underline"
                   >
                     Import from my Nostr server list ({serverList10063!.length})
                   </button>
@@ -351,7 +351,7 @@ export function StorageSettingsTab() {
                 <button
                   type="button"
                   onClick={importList}
-                  className="text-xs font-medium text-primary hover:underline"
+                  className="text-xs font-medium text-primary light:text-primary-soft hover:underline"
                 >
                   Import from my Nostr server list ({serverList10063!.length})
                 </button>
