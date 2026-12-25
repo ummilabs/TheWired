@@ -68,13 +68,13 @@ deltas (~70ms), owns AbortControllers, writes the final message through to IDB.
 - Streaming chat: **live block-memoized markdown** (marked Lexer split + per-block `memo`), `repairMarkdown` for incomplete tokens, `remark-breaks`, chat-tuned typography, code cards (language + copy, github-dark highlight).
 - **Reasoning models**: `<think>` splitter + `reasoning_content`/Anthropic-thinking → collapsible "Thought for Ns" panel; gated by **Show reasoning** pref.
 - **Token usage**: captured (OpenAI `stream_options.include_usage`, Anthropic usage) → optional per-message footer + tok/s (**Show token usage** pref).
-- Per-message **copy** + **regenerate**; conversations persist per-account; logout clears.
+- Per-message **copy** + **regenerate**; chats are kept per account in IndexedDB. Logging out takes them out of memory only: they are there again at the next login.
 - **Edit and send again** on the person's own messages (`AIUserMessage.tsx` → `resendUserMessage`): the message and everything after it are replaced, with the drafts that were proposed there. A draft that is out, or on its way, stays listed. Not while a turn runs, because that turn still writes into those messages.
 - **Model picker by keyboard**: it opens on the model in use; arrow keys, Home, End, Enter and Escape come from `PopoverMenu`.
 
 ### Contracts to preserve (don't break these)
 - **Keys never in Redux** — only `llmManager` memory + keychain (`secretStore`). Slice holds non-secret config only. On the **web build**, `secretStore` keeps secrets in session memory by default (purged on logout); plaintext-localStorage persistence is an explicit risk-acknowledged opt-in (Settings → Security) — audit #95.
-- All backends normalize to `ChatChunk`; UI/`streamRunner` never see provider-specific framing.
+- All backends normalize to `ChatChunk`; UI/`streamRunner` never see provider-specific framing. An error an engine sends once its answer has begun (`data: {"error": …}`, status 200) is an `error` chunk too, and the words before it stay.
 - AbortControllers + delta buffers live in `streamRunner` (module state), not Redux. The turn's AbortSignal threads through `ToolContext` into long-running tools (web-search fetches) — Stop/logout actually cancels the tool phase, and skipped calls get **cancelled stub results** so history stays provider-valid (audit #94).
 - Streaming deltas are Redux-only; only the FINAL assistant message is persisted (`putMessage`). Zero-output error bubbles are NEVER persisted, and `buildEngineMessages` filters empty-text/no-toolCalls assistant messages + stubs orphan tool_calls — one empty message otherwise 400-bricks the whole conversation (audit #11/#12).
 - `streamingByConversation` is **TURN-scoped** (set at the first `startAssistantMessage`, cleared only by `endTurn` in `runTurn`'s finally) — it must stay set through tool execution so `evictConversationMessages` can't wipe a conversation mid-turn (audit #12).
@@ -95,8 +95,9 @@ inline where they changed the design.
 - `context/aiContext.ts` — builders (`buildNote/Thread/Profile/DMConversation/DMMessage/Space/Channel/SelectionContext`) read live Redux, drop muted authors, clamp; `frameUntrustedBlock`/`frameUntrustedContext` wrap snapshots as data (used by `streamRunner.buildEngineMessages` before the user's text). `context/sendToAI.ts` (sidebarMode "ai" + clear active conv + stage context, no premature empty chats) + `context/useAskAI.ts` (+ navigate). `context/AIContextChip.tsx`.
 - Composer seeds the instruction + shows a dismissible chip; the user bubble shows the chip in history (`AIMessageBubble`). `sendUserMessage(id, text, context?)` attaches it; only the final assistant message yields artifacts.
 - **Surfaces wired:** `dm/DMMessageContextMenu`, `dm/DMConversationContextMenu`, `chat/ChatMessageContextMenu`, `spaces/notes/NoteActionBar` (+ parents `spaces/NotesFeed`, `profile/NoteCard`), `profile/UserPopoverCard`, `profile/ProfilePage` (overflow), `spaces/SpaceContextMenu` ("Catch me up"), `spaces/ChannelContextMenu` ("Summarize channel"), `profile/NoteThreadPage` (the whole thread, on the root note's action bar).
-- **Not offered in an encrypted space.** A control about a chat message, a channel or a space is shown through `useCanAskAI(event or space id)`, and the builder behind it takes the event or the id too, so that it can refuse. Never give a builder bare text: a decrypted message looks like any other.
-- **Direct messages ask first** when the model that will get them is not on this computer (`context/dmConsent.ts`). An address on the same network is another computer too. Which model that is comes from `pickDefaultProvider`, the same choice a new chat makes.
+- **Not offered in an encrypted space.** Every context builder takes the event or the space id, so that it can refuse. Never give one bare text: a decrypted message looks like any other. A control is shown only where the builder would not refuse: through `useCanAskAI(event or space id)`, or because the builder gave something (`chat/ChatMessageContextMenu`).
+- **Direct messages go to a model on another computer only after a yes.** The question belongs to the sending: `clearToSend` (`engine/sendCheck.ts`) looks at the messages that each request of a turn carries, at the provider and at the model. So it does not matter how a chat about them came to that model: picked in the composer, an old chat, a chat that was switched. It is asked once per provider while the account is signed in (`context/dmConsent.ts`). After a no nothing leaves, and the chat says how to go on. "Regenerate" and "Edit and send again" ask before they take messages away. The dialog is mounted in `AIProvider`; logging out ends an open question as a no.
+- **Where a model runs is decided by provider and model**, not by the address alone (`runsHere` in `engine/tiers.ts`). An address on the same network is another computer. So is a model that Ollama passes on to its servers: `/api/tags` gives it a `remote_host`, or its name ends in `:cloud` or `-cloud`. The app does not choose such a model by itself while one that runs here is listed. It knows only what an engine tells: LM Studio can list models that run on the person's other devices (LM Link), and its API does not say which.
 - **Chip preview:** `AIContext.preview` shows the actual content (truncated; image-only URLs → `🖼 image`) with the category as a caption; chips render content, not just a category label.
 
 ### 1b. Artifacts panel (OUT / rich rendering) — `features/ai/artifacts/` + right-panel wiring
@@ -115,7 +116,7 @@ inline where they changed the design.
 - WRITE (gated): `publish_note`/`reply_to`/`send_dm`/`post_to_space`/`publish_article`. `run()` builds NOTHING signed — it registers a `PendingWrite` (internal nanoid `id`; the provider `toolCallId` is kept as a field, never as identity — id-reusing OpenAI-compat servers must not collide/overwrite drafts, audit #48; the reducer also refuses id reuse) and returns an "awaiting approval" tool result using **neutral identifiers** ("a DM to the resolved recipient", "a message to the selected space") — space names / contact display names are attacker-authorable and stay on the approval card only (audit #93). Pending writes persist per-account in the `aiPendingWrites` IDB store (24h TTL → `expired`, unsignable; `publishing` interrupted by reload → `error`) — audit #98. `gate/PendingWriteCard.tsx` shows the exact draft + target (Intent Preview) with **Approve / Edit / Cancel**; `gate/approveWrite.ts` resolves relays/recipients app-side and signs via `signAndPublish`/`sendDM` ONLY on Approve (no optimistic publish; "Waiting for signer…" pending state for NIP-46; reports relay count). Max 3 open pending per conversation.
 - **Tool loop** lives in `streamRunner` (depth ≤5): stream → run tools → re-feed results (providers now serialize assistant `tool_calls` + `tool`/`tool_result` messages — OpenAI `tool_calls`, Anthropic `tool_use`/`tool_result` blocks merged) → continue. `enableTools` pref (default on). Bubble shows a "Used …" tool indicator.
 - **A call always ends** (`runTool` in `tools/registry.ts`): after 30 seconds (`TOOL_TIMEOUT_MS`), or when the person presses Stop. The tool's own signal fires, the call gets an error result that says what happened, and what the tool answers later goes nowhere. A write tool drafts nothing once its call is over (`register` in `writeTools.ts`). A new tool hands `ctx.signal` to whatever it waits for.
-- **Models that cannot use tools** (`engine/toolSupport.ts`) are found out by trying. If the first thing a model answers is an error about tools, the same question goes out without them; an answer to that is the proof. A model also counts as unable after two rounds in a row in which no call made sense (unknown tool, unreadable arguments, a required one missing; after the first round it is told what was wrong). It is remembered per provider and model in `localStorage` (`thewired_ai_models_without_tools`), asked without tools from then on, and the chat says so once, under the answer where it was found out (`AIMessage.withoutTools`). Turning "Let the AI use tools" off and on forgets what was remembered.
+- **Models that cannot use tools** (`engine/toolSupport.ts`) are found out by trying. If the first thing a model answers is an error about tools, the same question goes out again without them. The model is remembered only if that error says tools are not supported and the second try is answered in words: engines also send errors about one call or one long chat, and those pass. A model also counts as unable after two rounds in a row in which no call made sense (unknown tool, unreadable arguments, a required one missing; after the first round it is told what was wrong). It is remembered per provider and model in `localStorage` (`thewired_ai_models_without_tools`), asked without tools from then on, and the chat says so once, under the answer where it was found out (`AIMessage.withoutTools`). Turning "Let the AI use tools" off and on forgets what was remembered.
 - **Security (research: agentic-safety brief — OWASP LLM01/06, lethal trifecta, EchoLeak):** agent NEVER touches the signer; reads auto-run but every write is a human-gated proposal; untrusted content is data-framed; a turn can read untrusted content but cannot auto-act (the gate is the backstop); relays/recipients are resolved app-side, never model-chosen; recipients must be an npub/hex or an existing contact. `nostr-security` skill consulted.
 
 ### Web search (BYO key) — `features/ai/tools/webSearch.ts`
@@ -239,7 +240,9 @@ needs no entry in any capability file beyond its commands.
 - **Transport before status.** `applyStatus` settles the IPC client before `running` becomes
   visible in the store, and drops it the moment the engine is not `running`.
 - **A chat is answered by the model it asked for.** `ensureManagedRunning` re-checks the loaded
-  model after anything it waited for, and the native side refuses a request that names another.
+  model after anything it waited for, and the native side refuses a request that names another. It
+  looks at the chat's own signal and at the session each time too, so no model is started after Stop
+  or after logging out.
 - **The engine is never a stored provider.** `persistConfigs` skips `managed-llama`, the id is
   reserved, and the generic provider API refuses to edit or remove it.
 - **Nothing unverified is executed or loaded.** No archive or model without a pinned digest is ever
@@ -262,8 +265,7 @@ engine commands pass the ACL; a chat sent with the engine stopped starts it and 
 over IPC (usage reported); a read-tool call works; Stop ends the stream and the engine goes idle; a
 killed engine restarts and chat works again; quit leaves nothing behind. In the same build the
 HTTP plugin is refused on the engine's port ("url not allowed on the configured scope") while an
-HTTPS control request succeeds. (The page's own `fetch` is another matter, see "What a hostile script
-in the page could do with it" below. It has no key, and the engine answers no question without one.)
+HTTPS control request succeeds.
 
 ### Remaining for Phase 2 (not done)
 - **Windows.** Upstream archives are `.zip`; no asset is wired, so the tier reports "not available
@@ -293,8 +295,7 @@ release.
 A loopback entry in the HTTP scope would have been one line. It would also have given every script in
 the page every port of this computer, with any path, method, header and body, and every answer. With
 the command the page names a port and picks one of three questions. `ipc_acl_tests.rs` fails if
-anything but `https` enters that scope. The page's own `fetch` was no way out either: it gets through
-on some systems only (below), and reads an answer only if the engine allows web pages.
+anything but `https` enters that scope.
 
 ### What Rust decides
 - **Where to.** This computer and nowhere else. The command has no host argument, and `localhost` is
@@ -303,7 +304,9 @@ on some systems only (below), and reads an answer only if the engine allows web 
 - **What is asked.** `GET /api/tags` (how Ollama is recognised), `GET /v1/models`,
   `POST /v1/chat/completions`. The URL is built from this table; the page's own path never gets into it.
 - **What goes along.** No header from the page, no cookie, no key. A chat's body is one line of JSON,
-  at most 8 MiB.
+  at most 8 MiB, with the fields the app sends and no other, text as the content of a message and
+  functions as tools. Both sides are tested against one example (`__tests__/chatRequest.json`): a
+  field that is added in `openaiCompat.ts` has to be added in `llm/local.rs`.
 - **What comes back.** JSON or an event stream. Any other answer is not from an engine, and the page is
   told its status number and nothing else.
 - **How much and how long.** A list: 4 MiB, 10 seconds. A chat: 64 MiB, 2 hours, and at most 10 minutes
@@ -331,20 +334,12 @@ With the command it **could not**
 - send a header, a cookie or a key
 - read an answer that is neither JSON nor an event stream: a web page, a file, an error text
 - give orders to a program that is no web server and reads line by line, such as a cache or a mail
-  server: the only line that is the page's own starts with `{`
+  server: the only line that is the page's own is a chat request
 - look through all ports, or keep a request going for ever
 - learn the built-in engine's port or key
 
 Each of these has a test in `llm/local.rs` that fails without it. Keep that file and this list in step.
-
-What it can do **without the command**, so that nobody takes the list above for more than it is:
-- send data to any `https` address, and open a `ws:` connection to any address, this computer included.
-  The content policy allows both, for media and for relays.
-- on macOS, send plain `http` requests to this computer, to nearly any port and any path. WebKit takes
-  `ws:` in the policy as permission for `http:` too, as the CSP standard says, so expect the same on
-  Linux; WebView2 on Windows does not. The browser's rules still apply: the page reads an answer only
-  from a server that allows pages from `http://localhost`. Ollama does, unless it is told otherwise.
-  What the command adds there is an engine that allows no web page.
+What the page may reach without this command is decided by the content policy, not by this list.
 
 ### Client
 - `engine/httpFetch.ts` picks the way by the address: `http` on this computer goes over IPC, `https` to
@@ -401,7 +396,7 @@ A `Workflow` audit (`ai-harden-audit`: correctness/security/perf/UX reviewers + 
 - **Logic:** `parseArtifacts` (fenced/directive/large-vs-small/unterminated/nested/MIME-map incl. svg→code), `chartSpec` (coerce/clamp/reject/pie/scatter/color-rejection), `tools/validate`, `aiContext` (framing + **delimiter-injection defense**, builders, muted filtering, preview/image marker), `tools` registry (signer gating, error paths, write→PendingWrite, 3-cap, no-DM-to-strangers), `webSearch` (per-provider request building, parse/cap, run success/error, config gating), `buildArticle`, `buildEngineMessages` (**tool round-trip serialization**), providers (`openaiCompat`/`anthropic` SSE→ChatChunk + tool reassembly + request-body serialization, non-ok→error), `approveWrite` (kind→builder→sign mapping, edits, failure path), `AIMarkdown` (incremental-lex equivalence + repair + **inline-HTML allowlist incl. `<script>`/attribute rejection**).
 - **Components (RTL):** `AIContextChip`, `PendingWriteCard` (Intent Preview + Approve/Edit/Cancel), `SafeImage` (click-to-load).
 - **Integration:** `streamRunnerLoop` — the tool loop end-to-end (read tool → re-feed → final answer; single-turn; depth cap forces a final answer + bounds the loop) against a scripted mock provider + the real store. Plus SSE final-flush, web-search budget, `list_my_spaces` framing.
-- **Since then:** `localEngines` (IPC transport for Ollama / LM Studio), `toolLimits` (a tool that hangs, Stop, no draft afterwards), `toolSupport` + `AIMessageBubble` (models without tools, said once), `aiEncryptedSpaces` + `askAIOffers` (where "Ask AI" is offered and where not), `dmConsent`, `AIModelPicker`, `editAndResend`, `AIMessageList.virtual`.
+- **Since then:** `localEngines` (IPC transport for Ollama / LM Studio), `providers` (what a request holds, errors in a running answer), `toolLimits` (a tool that hangs, Stop, no draft afterwards), `toolSupport` + `AIMessageBubble` (models without tools, said once), `aiEncryptedSpaces` + `askAIOffers` (where "Ask AI" is offered and where not), `dmConsent` (every way a chat about direct messages gets to a model), `AIModelPicker`, `editAndResend`, `lateConversations`, `aiPrefs`, `AIMessageList.virtual`.
 - **Remaining gaps:** broader render tests for the chat view (message list / streaming bubble); the abort path is covered in logic but not via a full mid-stream-abort integration test.
 
 ## Verify
