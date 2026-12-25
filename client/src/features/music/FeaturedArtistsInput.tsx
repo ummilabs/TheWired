@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { X, Search } from "lucide-react";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { useProfile } from "@/features/profile/useProfile";
 import { useUserSearch } from "@/features/search/useUserSearch";
 import { Avatar } from "@/components/ui/Avatar";

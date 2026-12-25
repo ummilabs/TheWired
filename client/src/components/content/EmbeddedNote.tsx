@@ -2,6 +2,7 @@ import { useContext, useMemo, useState, type MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { FileText } from "lucide-react";
 import { Avatar } from "../ui/Avatar";
+import { TimeAgo } from "../ui/TimeAgo";
 import { MediaGallery } from "../media";
 import { NoteShareMenu } from "../sharing/NoteShareMenu";
 import { MusicEmbedCard } from "./MusicEmbedCard";
@@ -23,6 +24,8 @@ import { splitTrailingMusicRefs } from "../../lib/content/musicPost";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { hasSpaceTag, imetaByUrl, imetaFor, tokenizeEventMediaUrl } from "../../lib/media/eventMedia";
 import { useMediaGrant } from "../../lib/media/mediaGrant";
+import { ContentWarning } from "./ContentWarning";
+import { useAppSetting } from "@/features/settings/useAppSetting";
 
 interface EmbeddedNoteProps {
   /** A note / event reference (nevent / note / hex id). */
@@ -90,7 +93,13 @@ function EmbeddedNoteResolver({
   if (notFound || !event) return <EmbedUnavailable />;
 
   if (event.kind === EVENT_KINDS.LONG_FORM) {
-    return <ArticleEmbed event={event} />;
+    return (
+      <div className="mt-2">
+        <ContentWarning event={event}>
+          <ArticleEmbed event={event} />
+        </ContentWarning>
+      </div>
+    );
   }
   if (MUSIC_KINDS.has(event.kind)) {
     const d = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
@@ -111,7 +120,9 @@ function PollEmbed({ event, depth }: { event: NostrEvent; depth: number }) {
     <div className="mt-2">
       <EmbedAuthor profile={profile} name={name} pubkey={event.pubkey} createdAt={event.created_at} />
       <div className="mt-1.5">
-        <PollCard event={event} variant="embed" compact={depth >= 1} />
+        <ContentWarning event={event}>
+          <PollCard event={event} variant="embed" compact={depth >= 1} />
+        </ContentWarning>
       </div>
     </div>
   );
@@ -159,20 +170,22 @@ function NoteEmbed({ event, depth }: { event: NostrEvent; depth: number }) {
       }`}
     >
       <EmbedAuthor profile={profile} name={name} pubkey={event.pubkey} createdAt={event.created_at} />
-      {text && (
-        <div className={`mt-1 text-sm leading-relaxed text-body ${compact ? "line-clamp-3" : ""}`}>
+      <ContentWarning event={event}>
+        {text && (
+          <div className={`mt-1 text-sm leading-relaxed text-body ${compact ? "line-clamp-3" : ""}`}>
+            <EmbedDepthContext.Provider value={depth + 1}>
+              <RichContent content={text} emojiTags={event.tags.filter((t) => t[0] === "emoji")} event={event} />
+            </EmbedDepthContext.Provider>
+          </div>
+        )}
+        {musicRefs.length > 0 ? (
           <EmbedDepthContext.Provider value={depth + 1}>
-            <RichContent content={text} emojiTags={event.tags.filter((t) => t[0] === "emoji")} event={event} />
+            <MusicPostMedia media={media} refs={musicRefs} heroHeight={compact || inMessage ? "h-[15rem]" : "h-[18rem]"} />
           </EmbedDepthContext.Provider>
-        </div>
-      )}
-      {musicRefs.length > 0 ? (
-        <EmbedDepthContext.Provider value={depth + 1}>
-          <MusicPostMedia media={media} refs={musicRefs} heroHeight={compact || inMessage ? "h-[15rem]" : "h-[18rem]"} />
-        </EmbedDepthContext.Provider>
-      ) : (
-        media.length > 0 && <MediaGallery media={media} density={inMessage ? "chat" : "feed"} />
-      )}
+        ) : (
+          media.length > 0 && <MediaGallery media={media} density={inMessage ? "chat" : "feed"} />
+        )}
+      </ContentWarning>
       {!compact && <NoteEmbedActions event={event} />}
     </div>
   );
@@ -211,7 +224,9 @@ function NoteEmbedActions({ event }: { event: NostrEvent }) {
 function ArticleEmbed({ event }: { event: NostrEvent }) {
   const navigate = useNavigate();
   const article = useMemo(() => parseLongFormEvent(event), [event]);
-  const cover = isHttpUrl(article.image) ? article.image : null;
+  // The card opens the article: with click-to-load its picture waits for that.
+  const autoLoad = useAppSetting("autoLoadMedia");
+  const cover = autoLoad ? article.image : undefined;
   const inMessage = useContext(EmbedSurfaceContext) === "message";
 
   return (
@@ -260,7 +275,7 @@ function EmbedAuthor({
         <Avatar src={profile?.picture} alt={name} size="xs" />
         <span className="text-xs font-medium text-heading hover:underline">{name}</span>
       </button>
-      <span className="text-xs text-muted">· {formatRelativeTime(createdAt)}</span>
+      <span className="text-xs text-muted">· <TimeAgo at={createdAt} format={formatRelativeTime} /></span>
     </div>
   );
 }

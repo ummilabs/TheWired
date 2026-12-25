@@ -104,7 +104,7 @@ export async function listProjectKeys(accountPubkey: string): Promise<Record<str
   const index = await readIndex(accountPubkey);
   const out: Record<string, string> = {};
   for (const pk of index.keys) {
-    const record = parseRecord(await getSecret(projectKeySlot(accountPubkey, pk)));
+    const record = parseRecord(await getSecret(projectKeySlot(accountPubkey, pk)).catch(() => null));
     if (record) out[pk] = record.a;
   }
   return out;

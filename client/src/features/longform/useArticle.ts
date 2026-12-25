@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { useAppSelector } from "../../store/hooks";
-import { eventsSelectors } from "../../store/slices/eventsSlice";
+import { eventsSelectors, selectEventByAddress } from "../../store/slices/eventsSlice";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import { parseLongFormEvent } from "./useLongForm";
@@ -10,20 +10,22 @@ import type { LongFormArticle } from "../../types/media";
 
 interface Resolved {
   filter: NostrFilter;
-  match: (e: NostrEvent) => boolean;
+  /** Where the event is in the store: by id, or by `kind:pubkey:d` address. */
+  id?: string;
+  address?: string;
   relays: string[];
 }
 
 /**
  * Turn a route param (NIP-19 naddr/nevent/note OR a raw 64-char hex event id)
- * into a subscription filter + a store-matcher. For addressable articles we pin
- * `authors` (security: otherwise anyone could publish the same d-tag and we'd
+ * into a subscription filter + a store lookup. For addressable articles both pin
+ * the author (security: otherwise anyone could publish the same d-tag and we'd
  * accept the forgery).
  */
 export function resolveArticleRef(idParam: string): Resolved | null {
   if (/^[0-9a-f]{64}$/i.test(idParam)) {
     const id = idParam.toLowerCase();
-    return { filter: { ids: [id], limit: 1 }, match: (e) => e.id === id, relays: PROFILE_RELAYS };
+    return { filter: { ids: [id], limit: 1 }, id, relays: PROFILE_RELAYS };
   }
   try {
     const dec = nip19.decode(idParam);
@@ -32,21 +34,18 @@ export function resolveArticleRef(idParam: string): Resolved | null {
       const hints = relays && relays.length ? [...PROFILE_RELAYS, ...relays] : PROFILE_RELAYS;
       return {
         filter: { kinds: [kind], authors: [pubkey], "#d": [identifier], limit: 1 },
-        match: (e) =>
-          e.kind === kind &&
-          e.pubkey === pubkey &&
-          e.tags.some((t) => t[0] === "d" && t[1] === identifier),
+        address: `${kind}:${pubkey}:${identifier}`,
         relays: hints,
       };
     }
     if (dec.type === "nevent") {
       const { id, relays } = dec.data;
       const hints = relays && relays.length ? [...PROFILE_RELAYS, ...relays] : PROFILE_RELAYS;
-      return { filter: { ids: [id], limit: 1 }, match: (e) => e.id === id, relays: hints };
+      return { filter: { ids: [id], limit: 1 }, id, relays: hints };
     }
     if (dec.type === "note") {
       const id = dec.data;
-      return { filter: { ids: [id], limit: 1 }, match: (e) => e.id === id, relays: PROFILE_RELAYS };
+      return { filter: { ids: [id], limit: 1 }, id, relays: PROFILE_RELAYS };
     }
   } catch {
     return null;
@@ -70,14 +69,12 @@ export function useArticle(idParam: string): UseArticleResult {
   const resolved = useMemo(() => resolveArticleRef(idParam), [idParam]);
   const [eose, setEose] = useState(false);
 
-  const allEvents = useAppSelector((s) => eventsSelectors.selectAll(s.events));
-  const raw = useMemo(() => {
-    if (!resolved) return null;
-    const matches = allEvents.filter(resolved.match);
-    if (matches.length === 0) return null;
-    // Addressable articles can have multiple versions — keep the newest.
-    return matches.reduce((a, b) => (b.created_at > a.created_at ? b : a));
-  }, [allEvents, resolved]);
+  // An address resolves to its newest version.
+  const raw = useAppSelector((s): NostrEvent | null => {
+    if (resolved?.id) return eventsSelectors.selectById(s.events, resolved.id) ?? null;
+    if (resolved?.address) return selectEventByAddress(s.events, resolved.address) ?? null;
+    return null;
+  });
 
   useEffect(() => {
     if (!resolved || raw) {
@@ -88,6 +85,7 @@ export function useArticle(idParam: string): UseArticleResult {
     const subId = subscriptionManager.subscribe({
       filters: [resolved.filter],
       relayUrls: resolved.relays,
+      priority: "view",
       onEOSE: () => setEose(true),
     });
     return () => subscriptionManager.close(subId);

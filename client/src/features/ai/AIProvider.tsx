@@ -32,8 +32,11 @@ export function AIProvider() {
     abortAllTurns();
     if (pubkey && aiEnabled) {
       // The built-in engine registers itself as a provider, so it follows the
-      // account's own providers (desktop only; a no-op on the web).
-      void loadProvidersForAccount(pubkey).then(() => initManagedEngine());
+      // account's own providers (desktop only; a no-op on the web). It needs
+      // nothing from a keychain that can't be read.
+      void loadProvidersForAccount(pubkey)
+        .catch(() => {})
+        .then(() => initManagedEngine());
       void loadConversationsForAccount(pubkey);
       void loadWebSearchKey(pubkey);
     } else {

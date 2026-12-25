@@ -5,7 +5,7 @@ import type { NostrEvent } from "@/types/nostr";
 /**
  * What an event that tags me means to me. Pure: the caller supplies what it
  * knows about the note being answered. Zap receipts are not decided here;
- * they need the checks in `zapGate.ts` before anyone is named.
+ * they need the checks in `lib/lightning/verifiedZap.ts` before anyone is named.
  */
 export type ActivityKind = "reply" | "mention" | "reaction" | "repost";
 

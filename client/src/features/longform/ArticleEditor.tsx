@@ -1,7 +1,7 @@
 import { useCallback, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Loader2, Send, Pilcrow, Code, Eye } from "lucide-react";
 import { nanoid } from "nanoid";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { useAutoResize } from "@/hooks/useAutoResize";
 import { useMarkdownShortcuts } from "@/hooks/useMarkdownShortcuts";
 import { useAppSelector } from "@/store/hooks";
@@ -14,6 +14,7 @@ import { ArticleVisibilityPicker } from "./ArticleVisibilityPicker";
 import { LazyArticleMarkdown } from "./LazyArticleMarkdown";
 import { CoverImageField } from "./CoverImageField";
 import { TagsInput } from "./TagsInput";
+import { assertArticleFits } from "./articleLimit";
 import { useArticleDraftAutosave } from "./useArticleDraft";
 import { deleteDraft, getDraft } from "@/lib/db/articleDraftStore";
 import type {
@@ -294,9 +295,11 @@ export function ArticleEditor({
         hashtags: parseTags(tags),
         slug: mode === "edit" ? initial?.dTag : undefined,
         publishedAt: mode === "edit" ? initial?.publishedAt : undefined,
+        contentWarning: mode === "edit" ? initial?.contentWarning : undefined,
         spaceId: spaceTag,
         channelId: channelTag,
       });
+      assertArticleFits(unsigned);
       const signed = await signAndPublish(unsigned, targetRelays);
       if (ownsDraft) void deleteDraft(activeDraftId);
       const d = signed.tags.find((t) => t[0] === "d")?.[1] ?? "";

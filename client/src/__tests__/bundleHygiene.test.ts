@@ -201,6 +201,17 @@ describe("heavy libraries stay behind dynamic imports", () => {
   });
 });
 
+describe("nostr-tools is imported by subpath", () => {
+  // The package root is one built file that the bundler cannot take apart. A
+  // single import from it ships all of it, next to the parts that already came
+  // in through their subpaths.
+  it("nothing imports a value from the package root", () => {
+    const isRoot = (s: string) => s === "nostr-tools";
+    expect(offenders(isRoot, () => false)).toEqual([]);
+    expect(dynamicOffenders(isRoot, () => false)).toEqual([]);
+  });
+});
+
 describe("the HTTP plugin stays out of the startup bundle", () => {
   // Its callers (uploads, DM attachments, LNURL, the AI engines) each make
   // their first request long after startup, and load it with import() then.
@@ -329,12 +340,15 @@ describe("the list of stored keys stays out of the startup bundle", () => {
 describe("the activity and subscription chunks stay out of the startup bundle", () => {
   // Everything under features/notifications/activity/ and subscriptions/ is
   // loaded with import(): by the evaluator on the first event that tags the
-  // account, and by performLogin for the feed. They may import each other.
+  // account, and by performLogin for the feed. They may import each other, and
+  // the receipt check, loaded on demand as well, asks relays the same way.
   const LAZY_DIRS = /^features\/notifications\/(activity|subscriptions)\//;
   const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
 
   it("is never imported statically from outside", () => {
-    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel))).toEqual([]);
+    expect(
+      offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || rel === "lib/lightning/verifiedZap.ts"),
+    ).toEqual([]);
   });
 
   it("is loaded only by the evaluator and the sign-in flow", () => {
@@ -347,6 +361,33 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
           rel === "lib/nostr/login/performLogin.ts",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("the encrypted-space codec stays out of the startup bundle", () => {
+  // Only the encrypted-space chunk uses it. While the core package's index
+  // re-exported it, the bundler put all of it (7.7 kB) in the entry chunk.
+  const E2EE = (rel: string) => rel.startsWith("features/spaces/e2ee/");
+  const isCodec = (s: string) => s === "@ishtarservices/core/space-keys";
+
+  it("the scanner sees who uses it", () => {
+    expect(offenders(isCodec, () => false).length).toBeGreaterThan(0);
+  });
+
+  it("it is imported only by the chunk, through its subpath", () => {
+    expect(offenders(isCodec, E2EE)).toEqual([]);
+    expect(dynamicOffenders(isCodec, () => false)).toEqual([]);
+  });
+
+  it("the core package's index does not re-export it", () => {
+    const index = import.meta.glob<string>("../../../packages/core/src/index.ts", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const texts = Object.values(index);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).not.toMatch(/crypto\/spaceKeys/);
   });
 });
 
@@ -426,6 +467,28 @@ describe("project notices stay out of the startup bundle", () => {
     for (const file of FILES.filter((f) => CHUNK(f.rel))) {
       expect(file.text, file.rel).not.toMatch(/addNotification|notificationSlice|osNotify|osBadge/);
     }
+  });
+});
+
+describe("the wallet and zap code stays out of the startup bundle", () => {
+  // The provider in the shell loads the connections (WalletSession) and the
+  // dialog (ZapModal), the event pipeline loads the receipt check with the first
+  // receipt. The settings tab is itself a lazy route.
+  const isWalletCode = (s: string) =>
+    /(^|\/)(lightning\/\w+|WalletSession|ZapModal|walletManager|zapPayments|useWallet)$/.test(s);
+  const LAZY = (rel: string) =>
+    isWalletCode(rel.replace(/\.tsx?$/, "")) ||
+    rel.startsWith("features/notifications/activity/") ||
+    rel === "features/settings/WalletSettingsTab.tsx";
+
+  it("nothing outside the lazy pieces imports it statically", () => {
+    expect(offenders(isWalletCode, LAZY)).toEqual([]);
+  });
+
+  it("it is loaded by the wallet provider and the event pipeline only", () => {
+    const loaders = new Set(["features/wallet/WalletProvider.tsx", "lib/nostr/pipeline/indexEvent.ts"]);
+    expect(dynamicOffenders(isWalletCode, (rel) => loaders.has(rel))).toEqual([]);
+    expect(dynamicOffenders(isWalletCode, () => false).length).toBeGreaterThan(0);
   });
 });
 

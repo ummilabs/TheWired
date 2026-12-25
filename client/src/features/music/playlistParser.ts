@@ -1,4 +1,4 @@
-import { hasFolderLabel } from "@ishtarservices/core";
+import { hasFolderLabel, httpUrl } from "@ishtarservices/core";
 import type { NostrEvent } from "@/types/nostr";
 import type { MusicPlaylist, MusicVisibility } from "@/types/music";
 
@@ -15,7 +15,7 @@ export function parsePlaylistEvent(event: NostrEvent): MusicPlaylist {
   const dTag = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
   const title = event.tags.find((t) => t[0] === "title")?.[1] ?? "Untitled Playlist";
   const description = event.tags.find((t) => t[0] === "summary")?.[1] ?? (event.content || undefined);
-  const imageUrl = event.tags.find((t) => t[0] === "image")?.[1];
+  const imageUrl = httpUrl(event.tags.find((t) => t[0] === "image")?.[1]);
 
   // Ordered track refs from `a` tags pointing to kind:31683
   const trackRefs = event.tags

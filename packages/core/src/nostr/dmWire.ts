@@ -425,10 +425,30 @@ export function signalTtlFor(cls: "call_control" | "media_key"): number {
   return typeof sec === "number" && sec > 0 ? sec : SIGNAL_TTL_FALLBACK_SEC;
 }
 
+/** A week: what `call_missed` gets when core is paired with a shared-types
+ *  that predates `callMissed` (the same guard as the signal fallback). */
+const MISSED_CALL_TTL_FALLBACK_SEC = 7 * 24 * 3600;
+
+/** Lifetime in seconds of a `call_missed` wrap (§5, 1.8.0) — pass it as the
+ *  wrap's `ttl`. Long on purpose: the wrap is what turns the ring left on
+ *  a phone into "missed call", so it has to outlive a phone that is off. */
+export function missedCallTtl(): number {
+  const sec = (DM_EXPIRATION_SECONDS as { callMissed?: number }).callMissed;
+  return typeof sec === "number" && sec > 0 ? sec : MISSED_CALL_TTL_FALLBACK_SEC;
+}
+
+/** Whether a call rumor (`call_invite`, `call_decline`, `call_missed`) may
+ *  still act on a ring or a call: no older than the invite's own lifetime
+ *  (§2). An older one is history — a `call_missed` may still be shown as a
+ *  missed call, it never ends anything. */
+export function isCallSignalFresh(rumorCreatedAt: number, nowSec: number = Math.floor(Date.now() / 1000)): boolean {
+  return nowSec - rumorCreatedAt <= DM_EXPIRATION_SECONDS.call;
+}
+
 /** The seal/wrap `expiration` a rumor class gets, relative to `createdAt`
  *  (§5). `undefined` = no expiration. */
 export function defaultExpirationFor(
-  cls: "typing" | "receipt" | "call" | "call_control" | "message" | "media_key",
+  cls: "typing" | "receipt" | "call" | "call_control" | "call_missed" | "message" | "media_key",
   createdAt: number,
   /** Per-conversation disappearing-messages timer, seconds (0/undefined = off). */
   disappearAfter?: number,
@@ -442,6 +462,8 @@ export function defaultExpirationFor(
       return createdAt + DM_EXPIRATION_SECONDS.call;
     case "call_control":
       return createdAt + signalTtlFor("call_control");
+    case "call_missed":
+      return createdAt + missedCallTtl();
     case "media_key":
       return createdAt + signalTtlFor("media_key");
     case "message":

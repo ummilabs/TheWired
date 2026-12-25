@@ -92,7 +92,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
 │   │   └── src/               # nostr/, protocol/, db/, music/
 │   ├── landing/               # Astro marketing site
 │   └── proxy/                 # Caddy production proxy config
-├── tools/                     # Tracked command-line tools (project-notices.ts → `pnpm notices`)
+├── tools/                     # Tracked command-line tools (project-notices.ts → `pnpm notices`, check-env.ts → `pnpm check:env`)
 ├── config/livekit.yaml        # LiveKit SFU config
 ├── docs/                      # Design notes, plans, roadmaps (AI_ENGINE, DECENTRALIZED_SPACES, …)
 ├── docker-compose.yml
@@ -133,7 +133,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
   - `secretStore.ts` -- transport-secret helpers (bunker URIs, NWC config, LLM keys) over the OS keychain
   - `giftWrap.ts` / `nip44.ts` / `nip17Room.ts` -- NIP-17 gift-wrap crypto (DMs, friend reqs, call signaling, group rooms)
   - `nip65.ts`, `filterBuilder.ts`, `channelRoutes.ts`, `publish.ts`
-- `lib/lightning/` -- `zap.ts`, `lnurl.ts` (NIP-57), `nwcClient.ts` (NIP-47 NWC)
+- `lib/lightning/` -- `zap.ts`, `lnurl.ts` (NIP-57), `bolt11.ts` (what an invoice asks for), `verifiedZap.ts` (is a zap receipt true?), `zapTotals.ts` (the zap numbers), `nwcClient.ts` (NIP-47 NWC)
 - `lib/relay/embeddedRelay.ts` -- Control surface for the in-process Tauri SQLite relay
 - `lib/db/` -- IndexedDB persistence (idb wrapper):
   - `database.ts` -- Schema definition, DB open/upgrade (versioned; one `thewired_v1` DB — per-account user-state rows are keyed by a `<pubkey>:` prefix in `userStateStore.ts`)
@@ -155,8 +155,9 @@ cd client/src-tauri && cargo build   # Build Rust binary
 
 ## Gateway Structure (`services/gateway/internal/`)
 
-- `auth/` -- NIP-98 (kind:27235) verification + middleware
-- `ratelimit/` -- Redis sliding-window per-pubkey rate limiting
+- `auth/` -- NIP-98 (kind:27235) verification + middleware; kind-24242 (Blossom) tokens go through untouched and carry no identity (the backend verifies them on upload and delete)
+- `requrl/` -- what "the URL of this request" is: the NIP-98 `u` check and the proxy both use it, so the signed path is the forwarded path. Never forward a path taken from `r.URL` directly
+- `ratelimit/` -- Redis sliding-window per-pubkey limits, plus in-process per-IP limits (IPv6 by /64) that run before signature verification
 - `proxy/` -- Reverse proxy to backend (strips `/api` prefix)
 - `cors/` -- CORS middleware
 - `logging/` -- Request logging middleware
@@ -164,9 +165,13 @@ cd client/src-tauri && cargo build   # Build Rust binary
 ## Relay Structure (`services/relay/src/`)
 
 - `nostr/` -- Event types, filter matching, schnorr verification, NIP-29 handlers
-- `protocol/` -- WebSocket message routing (REQ/EVENT/CLOSE/AUTH), subscription management, NIP-42, NIP-50
+- `protocol/` -- WebSocket message routing (REQ/EVENT/CLOSE/AUTH), subscription management, NIP-42, NIP-50, connection and publish limits
+  - Every frame to a client goes through `WsOut` (`connection.rs`), which bounds each write by a timeout: never write to the socket directly. A REQ's answer is streamed (`stored.rs`), never collected. Live events go out as `LiveEvent::shared(event)`; on the publish path use `accept_live` (`handler.rs`), which also charges the key's event budget.
 - `db/` -- **Two backends behind a `Db` enum**: PostgreSQL (`event_store.rs`, `group_store.rs`) and embedded SQLite (`sqlite.rs`, `sqlite_groups.rs`, `embedded` Cargo feature). `membership_source.rs` abstracts membership authority (relay-native vs backend). Parity-tested in `tests/db_parity.rs`.
   - `relay.events` mirrors every `["h", id]` tag into `h_tags TEXT[]` (GIN) and keeps the scalar `h_tag = h_tags[1]`; invariant `h_tag IS NULL ⇔ h_tags = '{}'`. Backend "is it public?" checks read `h_tag IS NULL`; any-of membership reads `h_tags && …`. Multi-h events: read = member of ANY listed space, publish = member of EVERY resolved space (`nostr/membership_gate.rs`, max 16). See `docs/MUSIC_VISIBILITY.md`.
+  - **Migrations** (`migrations/*.sql`, `db/migrations.rs`): `relay.schema_migrations` records each file, which then never runs again. Append a new numbered file and never edit one that shipped. A `Transaction` file runs before the relay serves; index builds go in a `Concurrent` file (`CREATE INDEX CONCURRENTLY`), which runs beside the serving relay, so no query may need its index to be correct. SQLite has its own ladder in `sqlite.rs` (`user_version`): change both.
+  - Single-letter tag filters without a column of their own (`#t`, `#a`, …) use the GIN index on `tags` through one jsonpath condition (`tag_path` in `event_store.rs`); do not add a second condition for the same tag, the planner then misjudges it.
+- `nostr/vanish.rs` -- NIP-62 (kind 62): deletes the account's events up to the request and the gift wraps addressed to it, and keeps them out (`relay.vanished`). A request has its own path past the space membership gate, so one with an `h` tag is refused: keep that. Requests stored before the relay acted on them are honoured at start. Relay events only: the backend's own tables are cleared by `DELETE /account`.
 - `music/` -- Custom music event kind handling
 
 ## Key Architecture Patterns
@@ -204,7 +209,7 @@ Optional built-ins (AI, self-hosted spaces) are gated by `featuresSlice` flags (
 Spaces run in three modes side-by-side, gated by one client predicate (`features/spaces/spaceType.ts` → `isBackendBacked`): **Platform** (backend `app.*`), **Decentralized A-lite** (Platform space on a creator-chosen `hostRelay`), **NIP-29-native** (relay-only, no backend). `space.id` IS a NIP-29 group id and chat targets an arbitrary `hostRelay`. See `docs/DECENTRALIZED_SPACES.md`.
 
 ### Encrypted Spaces (provisional, default-off feature)
-A space can be end-to-end encrypted (`features/spaces/e2ee/`, `docs/E2EE_SPACES.md`): chat travels as kind **4290** sealed events under a per-epoch space key handed out in kind **4291** key grants; the codec is `packages/core/src/crypto/spaceKeys.ts`, the contract constants `packages/shared-types/src/spaceE2ee.ts`. Load-bearing rules:
+A space can be end-to-end encrypted (`features/spaces/e2ee/`, `docs/E2EE_SPACES.md`): chat travels as kind **4290** sealed events under a per-epoch space key handed out in kind **4291** key grants; the codec is `packages/core/src/crypto/spaceKeys.ts` (imported only as `@ishtarservices/core/space-keys`; never re-export it from the package index, which puts it in the startup chunk), the contract constants `packages/shared-types/src/spaceE2ee.ts`. Load-bearing rules:
 - **Epoch keys NEVER touch Redux or IndexedDB** — only the keyring's memory + the keychain (`secretStore`). `spaceE2eeSlice` holds non-secret state only.
 - **Never publish plaintext content with an encrypted space's `h` tag.** `publish.ts` refuses to sign it; send through `sealForSpace`. The pipeline ignores plaintext kind 9 received there.
 - **The key reconcile acts on the authority's roster fetched at that moment** (`freshRoster.ts`), never the cached `memberPubkeys`, and on the key holders the relay serves (`freshHolders.ts`), never a local note.
@@ -227,6 +232,12 @@ Render errors are contained by `ErrorBoundary` (`components/ui/ErrorBoundary.tsx
 - **Crash log** (`lib/crash/`): a bounded, redacted ring buffer in `localStorage["wired:crashlog"]`, fed by boundaries and by global `error` / `unhandledrejection` handlers, surfaced only through "Copy diagnostics" (fallback UI + Settings → App) and `wiredDebug.crashes()`. It stays on the device. Records are built from an `Error`'s name, message and stack only and pass through `redact.ts`; never add props, state or event data to a record, and `label` must be a constant.
 - **Dev fault injection**: `wiredDebug.crash("<scope>:<label>", { id })` makes that boundary's content throw; `wiredDebug.crash()` disarms. Compiled out of production builds.
 
+### Untrusted Media and Embeds (Client)
+- **Content warnings (NIP-36)**: any view that shows an event's text or media wraps both in `<ContentWarning event={event}>` (`components/content/ContentWarning.tsx`). Covered children are not mounted, so nothing is fetched; keep work on the event's media (preloads) inside it. A one-line text preview uses `coveredText` (`lib/content/contentWarning.ts`). Every cover of one event on screen opens and closes together. The cover must not hide who posted: where the covered part is what names the author, pass that as `whileCovered`. A warning is the tag or its `L`/`l` label form (`contentWarningOf`), and a chat message is flagged when it or its edit is (`withEditTags`). Add a new view to `contentWarningSites.test.tsx`.
+- **Click to load** (Settings → App, "Load media automatically", on by default): `SmartImage`, `SmartVideo`, `InlineAudio`, `MediaGallery` and `EmbedRenderer` already wait for the click; a bare `<img>` of post media goes in `<ClickToLoad>`. Give it every URL the children may load (`url` plus `also`: other pictures, poster, fallback copies): the button names their hosts, and the click counts for those URLs only. With the setting off, `useMediaFallback` skips the author's own server list, which no button named. Pictures a post brings along (custom emoji, music, invite and link covers) show their placeholder instead; add new ones to `postCovers.test.tsx`.
+- **Frames**: `EmbedFrame` is the only `<iframe>`, for https on the hosts in `lib/content/embedPatterns.ts`. The CSP `frame-src` lists the same hosts.
+- **A URL from an event tag** goes through `httpUrl` (`@ishtarservices/core`) in the parser, before anything renders it.
+
 ### OS Notifications (Client)
 A notification is raised by dispatching `addNotification` (`notificationSlice`) and by nothing else. `osNotifyMiddleware` (`features/notifications/`) turns an entry that is really new into one OS notification, when the person has system notifications on and Do Not Disturb is off. Call sites and the toast never raise one themselves. (One native exception, outside the page on purpose: the first-close hint in "Background Mode" below.)
 - **`osNotify.ts` is the only file that talks to the OS**: `tauri-plugin-notification` in the desktop app (the webview's own `Notification` is refused without a prompt on macOS), the web `Notification` API in a browser. `osNotifyMiddleware.test.ts` fails on a second caller.
@@ -237,11 +248,18 @@ A notification is raised by dispatching `addNotification` (`notificationSlice`) 
 - **Loud and quiet.** Replies, mentions, DMs and zaps are loud: counted on the icon, may sound. Reactions, reposts, subscriptions, followed threads and channels set to "all" are `quiet`: a dot, never counted. Entries with a `groupKey` fold into one unread entry; ids that fall out of a group or off the 100-entry cap go to the dismissed list so a relay cannot bring them back. Do Not Disturb silences presentation only (toast, system notification, sound); the bell and the icon still count. Design and the shared records: `docs/NOTIFICATIONS.md`.
 - **A space's unread counts are kept only under channels the person can open.** A count is cleared by opening its channel, and a message's `channel` tag is the sender's word, so the evaluator counts nothing under a channel the space does not have or one hidden from the person, and the channel list dispatches `settleSpaceUnread` to drop anything filed before the channels were known. Counting under an id nothing can open leaves a badge on the space for good.
 - **The bell's list and the pop-ups are lazy chunks** (`NotificationPanel`, loaded when the pointer reaches the bell; `NotificationToast`, loaded by `Layout`). The toast stack shows every entry not yet marked `toastShown`, so one raised while it loads still pops up.
-- **Judging is lazy.** `notificationEvaluator.ts` (startup) only forwards what may concern the person; `features/notifications/activity/` (classify, zap gate, catch-up feed) and `subscriptions/` (the `thewired:notifications` and `thewired:thread_subs` record syncs, one engine in `selfRecordSync.ts`) are lazy chunks, pinned by `bundleHygiene.test.ts`.
+- **Judging is lazy.** `notificationEvaluator.ts` (startup) only forwards what may concern the person; `features/notifications/activity/` (classify, catch-up feed) and `subscriptions/` (the `thewired:notifications` and `thewired:thread_subs` record syncs, one engine in `selfRecordSync.ts`) are lazy chunks, pinned by `bundleHygiene.test.ts`.
 - **Shared records never publish blind**: nothing goes out before the app relay answered and every copy is decrypted; a subscribe made before the record was read is replayed onto it, never published over it. Keep `foldNotificationsRecord` equal to the merge other clients of the record use (document by `updatedAt`, `spaceModes` per space).
 - **Dock / taskbar badge**: `useOsBadge` mirrors the bell through `osBadge.ts`: a count with `setBadgeCount` (macOS, Linux), "•" via `setBadgeLabel` when only quiet entries wait (macOS), a drawn `setOverlayIcon` on Windows. On Windows and Linux the tray icon carries a red (loud) or blue (quiet) dot and the count in its tooltip (`background_set_unread`, drawn in Rust).
 - **Sound**: the system sound rides the banner (`systemSound()` per platform); with the window in front or banners off, loud entries play a short WebAudio chime instead, at most one per 2 s.
 - **Permissions go in two files.** Anything the webview calls on a plugin or a window must be granted in `capabilities/default.json` (the `tauri dev` origin) and in `capabilities/localhost.json` (the built app's origin), or it works in development and is refused in a release build. `ipc_acl_tests.rs` checks the notification ones.
+
+### Zaps and the Wallet (Client)
+- **A zap receipt proves nothing by itself: anyone can publish one, for any note and amount.** Everything that counts, shows or announces a zap goes through `verifyZap` (`lib/lightning/verifiedZap.ts`): the receipt must be signed by the key that the recipient's own Lightning provider announces, and the request in it by the zapper. While that key is not known, no number is shown. A receipt signed by another key is held to be false only after the relays were asked for the recipient's profile in this session, because a saved profile can name a provider they have left. Only `lib/lightning/zapTotals.ts` fills `zapsSlice`. Made-up receipts never add to a number, but a flood of them can hide true ones: a relay returns the newest 500 per filter.
+- **A payment whose end is not known has not failed, whatever the wallet called it.** Wallets answer `PAYMENT_FAILED` or `{"preimage": ""}` for payments that are still under way, and `expired` for any invoice whose time is up. Their records decide (`walletManager.checkPayment`): a `state` in the lookup first, then a preimage, which counts only when its SHA-256 is the payment hash. While the wallet is still sending, or may yet take up the request, nothing offers to pay again or takes the person's word that it was not paid (`canRetry`, `canDeny`).
+- **A retry pays the same invoice**, because a Lightning invoice is settled only once. A zap keeps the wallets that may still have its invoice (`told`). One gets on that list when it is told to pay, and off it only when its answer proves that it did nothing: the request never left, or it turned down the first one it got. With nobody on the list the zap can be changed and gets a new invoice. Otherwise `retryZap` hands out the same one for as long as it is valid; after that `startZap` asks every wallet on the list, and fetches another only when each of them, or the person who looked there, says that it was not paid. Both are in `features/wallet/zapPayments.ts`; do not add a way to pay around them, and do not show or copy an invoice anywhere: the list would no longer know who has it. A payment runs there and not in the dialog, so closing the dialog loses nothing and opening it again shows the payment.
+- **Wallet connection strings stay in the keychain (`secretStore`) and in `walletManager`'s memory**, for as long as `WalletSession` is mounted. Never in Redux, a log or an error message. Logs hold no invoices, preimages or balances either.
+- **Tests never reach a real wallet**: `FakeWallet` (`src/__tests__/helpers/fakeWalletRelay.ts`) sits behind the real nostr-tools socket code.
 
 ### Project Notices (Client)
 Banners only the project can send, shown under the top bar and over the screens that have no shell (login, starting, updating). One signed kind-30078 document (`d` = `thewired:project_notices`) asked for at the app relay, with a static mirror behind it. Design, reasons and the sending tool: `docs/PROJECT_NOTICES.md`.
@@ -295,6 +313,8 @@ The startup bundle is the shell plus the landing view (space sidebar, chat / not
 ### State Management (Client)
 - Redux is the single source of truth for all UI state
 - `eventsSlice` uses `createEntityAdapter` keyed by event ID
+- **Never select the event map in a component** (`s.events`, `s.events.entities`, `selectAll`): it changes with every incoming event. Use `useEventsByIds(ids)` (`store/eventSelectors.ts`) for an id list and `selectEventByAddress` (`eventsSlice.ts`) for a `kind:pubkey:d` address. The entity `ids` are in arrival order, not by time. `eventStoreRenders.test.tsx` counts renders and fails on a new whole-map selector
+- **Never work out an age while rendering** ("5m ago"): the view may not render again. Use `<TimeAgo at format>` (`components/ui/TimeAgo.tsx`); all labels share one timer
 - Secondary indices (`chatMessages`, `reels`, `longform`, `liveStreams`) are `Record<contextId, string[]>` pointing into the entity adapter
 - IndexedDB is the persistence layer -- write-through on event receipt, read-first on startup
 
@@ -306,7 +326,7 @@ Uses Drizzle ORM with PostgreSQL under the `app` schema. Separate from the relay
 
 ### Tauri IPC Commands
 Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
-- **`keystore.rs`** -- key + signing: `keystore_get_public_key`, `keystore_sign_event`, `keystore_has_key`, `keystore_get_secret_key`, `keystore_delete_key`, `keystore_import_key`, `keystore_generate_key`, `keystore_clear_active`; **multi-account**: `keystore_list_accounts`, `keystore_switch_account`; **NIP-44 v2**: `keystore_nip44_encrypt/_decrypt`; **transport secrets** (bunker URIs / NWC / LLM keys): `keystore_set_secret`, `keystore_get_secret`, `keystore_delete_secret`.
+- **`keystore.rs`** -- key + signing: `keystore_get_public_key`, `keystore_sign_event`, `keystore_has_key`, `keystore_get_secret_key`, `keystore_delete_key`, `keystore_import_key`, `keystore_generate_key`, `keystore_clear_active`; **multi-account**: `keystore_list_accounts`, `keystore_switch_account`; **NIP-44 v2**: `keystore_nip44_encrypt/_decrypt`; **transport secrets** (bunker URIs / NWC / LLM keys): `keystore_set_secret`, `keystore_get_secret`, `keystore_delete_secret`. A store that cannot be read is an error and not "nothing stored": lists are saved whole, so a caller that adds to one reads it first and saves nothing when that failed. On Linux, where the store is a service that may not be running, an empty `.in_store` file notes which secrets it has.
 - **`relay.rs`** -- embedded SQLite relay: `relay_start`, `relay_stop`, `relay_status`, `relay_stats`, `relay_reset`.
 - **`tunnel.rs` / `cloudflared.rs`** -- Cloudflare tunnel: `tunnel_start`, `tunnel_stop`, `tunnel_status`, `tunnel_named_identity`, `tunnel_set_custom`.
 - **`os_notifications.rs`** -- `os_notifications_trim` (macOS: removes this app's older notifications from Notification Center; a no-op elsewhere).
@@ -342,7 +362,7 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 - `react-virtuoso` -- list virtualization, used only through `components/virtual/` (`VirtualFeed`, `VirtualMessageList`); the plain `Virtuoso` component is MIT, its `VirtuosoMessageList` add-on is a paid product and is not used. Pinned to an exact version: the chat lists' bottom pin relies on it scrolling only through the element's `scrollBy` / `scrollTo`, which `virtualizerScrollContract.test.tsx` checks on every update
 - `hls.js` -- check `Hls.isSupported()` before use; Safari has native HLS
 - `idb` -- typed IndexedDB wrapper; schema in `client/src/lib/db/database.ts`
-- `nostr-tools` -- protocol utils + NIP-46 `BunkerSigner`. NOTE: `./nip04`/`./nip47` are not exported subpaths; import `nip04`/`nip47` from the package root.
+- `nostr-tools` -- protocol utils + NIP-46 `BunkerSigner`. In the client, import from its subpaths (`nostr-tools/nip19`, `nostr-tools/pure`, …), never from the package root: the root is one file the bundler cannot split, so a single import from it puts all of it in the startup bundle (`bundleHygiene.test.ts` fails on one). `nip47` has no subpath
 - `livekit-client` -- voice/video SFU client; value imports ONLY in `lib/webrtc/livekitClient.ts` and its E2EE helpers (type-only elsewhere). That module is itself loaded on demand through `lib/webrtc/livekit.ts`, so the SDK is not in the startup bundle
 - `marked` + `highlight.js` -- AI chat markdown + code highlighting; `recharts` -- AI artifact charts (lazy-loaded, code-split — keep it out of the main bundle)
 - Tauri crates and their npm packages -- `tauri` with `@tauri-apps/api` and `@tauri-apps/cli`, `tauri-plugin-<name>` with `@tauri-apps/plugin-<name>` must be on the same major.minor, or `tauri build` stops at its version check. Move both sides in one change (`client/src-tauri/Cargo.lock` and `pnpm-lock.yaml`); `version_parity_tests.rs` compares the two lockfiles
