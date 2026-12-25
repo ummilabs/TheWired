@@ -14,7 +14,7 @@ import { relayManager } from "../relayManager";
 import { loadAndApplyDisabledRelays } from "../relayList";
 import { adoptFollowList } from "../follow";
 import { EVENT_KINDS, type NostrEvent } from "../../../types/nostr";
-import { getActivePubkey, getUserState } from "../../db/userStateStore";
+import { getUserState } from "../../db/userStateStore";
 import { keptOwnList, takeOwnList } from "../ownListStore";
 import { adoptMuteList } from "../../../features/mutes/adoptMuteList";
 import { adoptPinList } from "../../../features/profile/adoptPinList";
@@ -22,17 +22,19 @@ import { profileCache } from "../profileCache";
 import { parseProfile } from "../../../features/profile/profileParser";
 import { createLogger } from "../../debug/logger";
 import { loginState } from "./state";
+import { unlessLeft } from "./unlessLeft";
 
 // The logged-in user's own data: profile, follows, mutes and pins from
 // relays, and the cached copies hydrated at login.
 
 const idLog = createLogger("identity");
 
-/** Ingest the logged-in user's own kind:0 from any subscription: parse it (which
- *  preserves fields we don't model, e.g. lud06), reconcile through the freshness
- *  guard, and keep the shared profile cache in sync. */
-export function ingestOwnProfileEvent(event: NostrEvent, pubkey: string): void {
-  if (event.pubkey !== pubkey || event.kind !== EVENT_KINDS.METADATA) return;
+/** Show the newest version of the person's own profile (kind:0). Only one with
+ *  their signature gets here (ownListStore): the next save is made on what is
+ *  shown. */
+async function showOwnProfile(pubkey: string, newest: Promise<NostrEvent | null>, isKept: boolean): Promise<void> {
+  const event = await unlessLeft(pubkey, newest);
+  if (!event) return;
   const profile = parseProfile(event);
   if (!profile) {
     idLog.warn(`own kind:0 had invalid JSON content — profile not updated`);
@@ -40,18 +42,34 @@ export function ingestOwnProfileEvent(event: NostrEvent, pubkey: string): void {
   }
   const latency = loginState.loginStartedAt ? `${(performance.now() - loginState.loginStartedAt).toFixed(0)}ms after login` : "";
   idLog.info(
-    `own kind:0 received → "${profile.display_name || profile.name || "unnamed"}" ${latency} — dispatching to identity slice`,
+    `own kind:0 ${isKept ? "kept here" : "received"} → "${profile.display_name || profile.name || "unnamed"}" ${latency} — dispatching to identity slice`,
   );
-  store.dispatch(setProfile({ profile, createdAt: event.created_at }));
+  store.dispatch(setProfile({ profile, createdAt: event.created_at, isKept }));
   profileCache.handleProfileEvent(event);
 }
 
-/** Show the newest copy of the person's follow, mute or pin list. Finding it
- *  takes a look at the disk. The account may have been left by then, and the list
- *  is neither for the next one's screen nor for what is kept for that one. */
+/** performLogin: the copy kept on this computer, before a relay has answered. */
+export function showKeptProfile(pubkey: string): Promise<void> {
+  return showOwnProfile(pubkey, keptOwnList(pubkey, EVENT_KINDS.METADATA), true);
+}
+
+/** Take in a copy that a relay has sent, or that was just saved, and show the
+ *  newest one. */
+export async function takeOwnProfile(pubkey: string, event: NostrEvent): Promise<void> {
+  if (event.kind === EVENT_KINDS.METADATA) await showOwnProfile(pubkey, takeOwnList(event, pubkey), false);
+}
+
+/** A relay has sent all it has of the profile. */
+export async function ownProfileAnswered(pubkey: string): Promise<void> {
+  // The store works in order: by then the copies that it sent are shown.
+  await keptOwnList(pubkey, EVENT_KINDS.METADATA);
+  if (store.getState().identity.pubkey === pubkey) store.dispatch(markProfileChecked());
+}
+
+/** Show the newest copy of the person's follow, mute or pin list. */
 async function showOwnList(pubkey: string, newest: Promise<NostrEvent | null>): Promise<void> {
-  const list = await newest;
-  if (!list || store.getState().identity.pubkey !== pubkey || getActivePubkey() !== pubkey) return;
+  const list = await unlessLeft(pubkey, newest);
+  if (!list) return;
   if (list.kind === EVENT_KINDS.FOLLOW_LIST) adoptFollowList(list);
   else if (list.kind === EVENT_KINDS.MUTE_LIST) adoptMuteList(list);
   else adoptPinList(list);
@@ -75,10 +93,9 @@ export function subscribeUserData(
       if (event.pubkey !== pubkey) return;
 
       switch (event.kind) {
-        case EVENT_KINDS.METADATA: {
-          ingestOwnProfileEvent(event, pubkey);
+        case EVENT_KINDS.METADATA:
+          void takeOwnProfile(pubkey, event);
           break;
-        }
         case EVENT_KINDS.FOLLOW_LIST:
         case EVENT_KINDS.MUTE_LIST:
         case EVENT_KINDS.PINNED_NOTES:
@@ -87,9 +104,7 @@ export function subscribeUserData(
       }
     },
     onEOSE: () => {
-      // We've heard back from the relays — whether or not a kind:0 was found, the
-      // profile editors can now safely build a republish (no real profile to clobber).
-      store.dispatch(markProfileChecked());
+      void ownProfileAnswered(pubkey);
       // If no kind:3 was found on relays (new user or contact list not on these
       // relays), mark the follow list as loaded so follow actions aren't blocked.
       // createdAt: 1 is a sentinel meaning "a relay has answered": what is kept

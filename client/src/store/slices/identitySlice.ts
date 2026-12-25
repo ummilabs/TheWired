@@ -45,9 +45,9 @@ interface IdentityState {
   pubkey: string | null;
   signerType: SignerType;
   profile: Kind0Profile | null;
-  /** True once we've resolved the user's current kind:0 (or confirmed none exists
-   *  via EOSE). The profile editors gate Save on this so a republish can't clobber
-   *  the real profile on relays with a thin form submitted before it loaded. */
+  /** A relay has answered for the person's profile (kind:0) in this session,
+   *  with one or without. Until then `profile` is at best the copy kept on this
+   *  computer. Not every relay: what a change is made on, saveProfile reads. */
   profileChecked: boolean;
   relayList: RelayListEntry[];
   /** Who the app shows as followed: `savedFollows` plus `pendingFollows`. */
@@ -121,17 +121,14 @@ export const identitySlice = createSlice({
     },
     setProfile(
       state,
-      action: PayloadAction<{ profile: Kind0Profile; createdAt: number }>,
+      action: PayloadAction<{ profile: Kind0Profile; createdAt: number; /** From this computer, not from a relay. */ isKept?: boolean }>,
     ) {
-      // We've now seen a real kind:0 — safe to edit/republish even if a stale
-      // (older created_at) duplicate is what arrived.
-      state.profileChecked = true;
+      if (!action.payload.isKept) state.profileChecked = true;
       if (action.payload.createdAt <= state.profileCreatedAt) return;
       state.profile = action.payload.profile;
       state.profileCreatedAt = action.payload.createdAt;
     },
-    /** Mark that we've finished looking for the user's kind:0 (e.g. EOSE with no
-     *  profile found — a brand-new user). Lets the editors enable Save. */
+    /** A relay has answered, whether it had a profile or not. */
     markProfileChecked(state) {
       state.profileChecked = true;
     },
