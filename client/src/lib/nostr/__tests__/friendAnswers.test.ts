@@ -515,6 +515,29 @@ describe("what the app sends on its own", () => {
       }
     });
 
+    it("has the current time while the date of the request is still ahead, and a removal right after it ends it", async () => {
+      await caughtUp();
+      alreadyFriends();
+      const request = asks(BOB, now() + 90);
+      await arrive(request);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(h.published).toEqual(["a: friend_request_accept to b"]);
+      const answer = sent();
+      expect(dateOf(answer)).toBe(now() - 1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      const later = removes(ME, now());
+      await arrive(later);
+      expect(friends()).toBe(false);
+
+      for (const order of permutations([request, answer, later])) {
+        h.saved.clear();
+        await start();
+        await arrive(...order);
+        expect(friends()).toBe(false);
+        expect(card()).toBe(true);
+      }
+    });
+
     it("has the current time when I click", async () => {
       await caughtUp();
       await arrive(asks(BOB, T0));

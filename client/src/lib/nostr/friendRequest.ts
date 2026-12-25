@@ -160,7 +160,7 @@ export async function sendFriendRequest(
  * Also syncs knownFollowers to ensure the friend appears in useFriends().
  *
  * One that the app sends on its own (not `clicked`) has the date of the
- * request it answers.
+ * request it answers, unless that is still ahead.
  */
 export async function acceptFriendRequestAction(
   requesterPubkey: string,
@@ -172,13 +172,12 @@ export async function acceptFriendRequestAction(
   // Clear from removed list if previously unfriended
   store.dispatch(clearRemovedPubkey(requesterPubkey));
 
-  const date = clicked ? undefined : requestsWith(requesterPubkey).theirs?.createdAt;
+  const asked = clicked ? undefined : requestsWith(requesterPubkey).theirs?.createdAt;
+  const date = asked && Math.min(asked, Math.round(Date.now() / 1000));
   const said = await publishFriendWrap(myPubkey, requesterPubkey, "friend_request_accept", "", date);
 
-  // Update local state. This answers the request that is here, also when their
-  // clock is ahead of ours.
-  const createdAt = Math.max(said.createdAt, requestsWith(requesterPubkey).theirs?.createdAt ?? 0);
-  store.dispatch(applyAcceptWrap({ ...said, createdAt, pubkey: requesterPubkey, direction: "incoming" }));
+  // Update local state, with the date that my other devices read
+  store.dispatch(applyAcceptWrap({ ...said, pubkey: requesterPubkey, direction: "incoming" }));
   store.dispatch(clearFriendDue(requesterPubkey));
   // A removal from after it can have come in while it was sent.
   if (requestsWith(requesterPubkey).theirs?.status !== "accepted") return;

@@ -144,7 +144,7 @@ The same applies when the local user *sends* a request while an incoming one fro
 
 An accept or a follow that nobody clicked for (a mutual request, or an accept that answers a request of the local user) waits until the stored wraps have been read. It is then decided from the rows as they stand, once: a removal that was among the stored wraps ends it.
 
-Such an accept carries the `created_at` of the request it answers. An accept of the same second as a request answers it.
+Such an accept carries the `created_at` of the request it answers, or the current time if that is earlier. An accept of the same second as a request answers it.
 
 Read means decrypted, not only received: the `EOSE` of a subscription comes before its wraps are opened, and a `REQ` with a `limit` does not return everything. Until then the client sends nothing on its own. Rows, cards and notifications do not wait.
 
