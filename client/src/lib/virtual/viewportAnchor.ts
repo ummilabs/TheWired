@@ -19,7 +19,8 @@
  * jump, a script), is taken as the new place. The one exception is announced
  * by the list itself: when rows are added above the viewport the virtualizer
  * scrolls by their estimated height to make room, and the remembered row is
- * kept through that and put back exactly once the new rows are measured.
+ * kept through that and put back exactly once the new rows are measured. Rows
+ * that are taken out there are announced too (see `expectRemoval`).
  *
  * It also stands down at the very top of a list, where new rows are meant to
  * push in, and while the list is pinned to its end.
@@ -35,6 +36,8 @@
  * back there and then, before anything is painted. If the virtualizer's
  * scroll was the right one, the row is already in place and nothing happens.
  */
+
+import type { VirtualizerScrollMethod } from "./virtualizerScrolls";
 
 /** How long after the last input the reader still counts as scrolling. */
 export const USER_SCROLL_IDLE_MS = 600;
@@ -78,6 +81,28 @@ interface Anchor {
   row: Element;
   /** The row's top edge relative to the scroller's top edge, in px. */
   top: number;
+  /** The last row on screen. */
+  last: Element;
+}
+
+/** Rows are being taken out of the list at or above the reader's row. */
+interface Removal {
+  /** The virtualizer's index for the held row, to find it by if the
+   *  virtualizer takes it off the page and draws it again. */
+  index: number;
+  /** How far the list is moved on screen, in px. */
+  moved: number;
+  /** Where the virtualizer last scrolled the list. If it is anywhere else, the
+   *  reader scrolled. */
+  scrollTop: number;
+  /** It is over by then, whether or not the list has come to rest. */
+  until: number;
+}
+
+/** The index the virtualizer wrote on a row's element. */
+function rowIndex(row: Element): number | null {
+  const value = row.getAttribute("data-item-index");
+  return value === null ? null : Number(value);
 }
 
 export class ViewportAnchor {
@@ -97,6 +122,8 @@ export class ViewportAnchor {
   /** Rows are being added above the viewport until this time. */
   private shiftUntil = 0;
   private shiftTimer: ReturnType<typeof setTimeout> | null = null;
+  /** While rows are being taken out above the viewport. */
+  private removal: Removal | null = null;
   private disposed = false;
 
   constructor({ scroller, list, isPinned }: ViewportAnchorOptions) {
@@ -108,6 +135,13 @@ export class ViewportAnchor {
 
   onScroll(): void {
     if (this.disposed) return;
+    if (this.removal) {
+      // A list that got shorter than where it was scrolled to is at its end.
+      const { scrollTop, scrollHeight, clientHeight } = this.scroller;
+      const expected = Math.min(this.removal.scrollTop, scrollHeight - clientHeight);
+      if (Math.abs(scrollTop - expected) < 1) return this.hold();
+      this.endRemoval(); // the reader is scrolling
+    }
     if (this.heldTop !== null) {
       if (Math.abs(this.scroller.scrollTop - this.heldTop) < 1) return;
       this.heldTop = null;
@@ -126,6 +160,7 @@ export class ViewportAnchor {
   /** The content or the scroller changed size. */
   onResize(): void {
     if (this.disposed) return;
+    if (this.removal) return this.hold();
     const programmatic = programmaticRemaining(this.scroller);
     if (programmatic > 0) {
       this.anchor = null;
@@ -149,18 +184,113 @@ export class ViewportAnchor {
    * place.
    */
   expectShift(): void {
+    this.endRemoval();
     if (this.disposed || !this.anchor) return;
     this.shiftUntil = Date.now() + SHIFT_HOLD_MS;
     this.holdAfterShift();
   }
 
+  /** The virtualizer's indexes of the row the reader is on and of the last row
+   *  on screen. Null while they scroll or have the start of the list in view. */
+  readerRows(): { index: number; last: number } | null {
+    if (!this.anchor) return null;
+    const index = this.removal?.index ?? rowIndex(this.anchor.row);
+    if (index === null) return null;
+    return { index, last: this.removal ? index : (rowIndex(this.anchor.last) ?? index) };
+  }
+
   /**
-   * The virtualizer has just scrolled the list itself, through the element's
-   * `scrollBy` (we are still inside its call). While a place is remembered
-   * and nothing else owns the position, put the remembered row back at once.
+   * Rows are about to be taken out of the list at or above the reader's row
+   * (called like `expectShift`, before anything has moved). The row with the
+   * index `was` stays where it is on screen, or else the one that will have
+   * `index` comes to the top. Returns how far from the top that is; the list
+   * then has the virtualizer jump there.
+   *
+   * The virtualizer keeps heights by index. For the rows that moved up it now
+   * has those of others, and it takes a few frames and further jumps until it
+   * has measured its way to the row. For that long the keeper holds the row by
+   * moving the list on screen, which changes nothing that is measured. If it
+   * scrolled, the virtualizer would draw other rows at other wrong heights,
+   * and the two would chase each other.
    */
-  onVirtualizerScroll(): void {
+  expectRemoval(was: number | null, index: number): number {
+    if (this.disposed || !this.anchor) return 0;
+    const row = (was !== null && this.rowAt(was)) || this.anchor.row;
+    const top = was === null ? 0 : this.topOf(row);
+    this.anchor = { row, top, last: row };
+    this.removal = {
+      index,
+      moved: this.removal?.moved ?? 0,
+      scrollTop: this.scroller.scrollTop,
+      until: Date.now() + SHIFT_HOLD_MS,
+    };
+    this.endRemovalWhenQuiet();
+    return top;
+  }
+
+  /** Move the list on screen so that the held row is where it was. */
+  private hold(): void {
+    if (!this.removal || !this.anchor) return;
+    if (programmaticRemaining(this.scroller) > 0) return this.endRemoval();
+    const row = this.anchor.row.isConnected ? this.anchor.row : this.rowAt(this.removal.index);
+    if (row) this.anchor.row = row;
+    // With little left above it, the row can't be as far down as it was.
+    const px = row ? Math.min(this.removal.moved + this.anchor.top - this.topOf(row), this.scroller.scrollTop) : 0;
+    this.removal.moved = px;
+    this.list.style.transform = Math.abs(px) < 1 ? "" : `translateY(${px}px)`;
+    this.endRemovalWhenQuiet();
+  }
+
+  private endRemovalWhenQuiet(): void {
+    if (!this.removal) return;
+    if (this.shiftTimer !== null) clearTimeout(this.shiftTimer);
+    this.shiftTimer = setTimeout(
+      () => {
+        this.hold();
+        this.endRemoval();
+        this.settleAfter(SCROLL_SETTLE_MS);
+      },
+      Math.max(0, Math.min(SHIFT_SETTLE_MS, this.removal.until - Date.now())),
+    );
+  }
+
+  /** What is left of the move on screen becomes a scroll: nothing moves. Unless
+   *  the app is jumping somewhere else: that is where the list belongs. */
+  private endRemoval(): void {
+    if (!this.removal) return;
+    const { moved } = this.removal;
+    this.removal = null;
+    if (this.shiftTimer !== null) clearTimeout(this.shiftTimer);
+    this.shiftTimer = null;
+    this.list.style.transform = "";
+    if (Math.abs(moved) >= 1 && programmaticRemaining(this.scroller) <= 0) this.scrollBy(-moved);
+    // At either end of the list the row may not get back to where it was.
+    if (this.anchor?.row.isConnected) this.anchor.top = this.topOf(this.anchor.row);
+  }
+
+  /** The rendered row with this index. */
+  private rowAt(index: number): Element | null {
+    return this.list.querySelector(`:scope > [data-item-index="${index}"]`);
+  }
+
+  /** How far a row's top edge is below the scroller's. */
+  private topOf(row: Element): number {
+    return row.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top;
+  }
+
+  /**
+   * The virtualizer has just scrolled the list itself (we are still inside its
+   * call). If it was a correction, which goes through the element's `scrollBy`
+   * (its jumps use `scrollTo`), then while a place is remembered and nothing
+   * else owns the position, put the remembered row back at once.
+   */
+  onVirtualizerScroll(method: VirtualizerScrollMethod = "scrollBy"): void {
     if (this.disposed || this.restoring || !this.anchor) return;
+    if (this.removal) {
+      this.removal.scrollTop = this.scroller.scrollTop;
+      return this.hold();
+    }
+    if (method !== "scrollBy") return;
     // A jump made by the app: the scroll event drops the place, as always.
     if (programmaticRemaining(this.scroller) > 0) return;
     // Making room for rows added above: put back once the shift has settled.
@@ -185,13 +315,14 @@ export class ViewportAnchor {
       this.settleAfter(SCROLL_SETTLE_MS);
       return;
     }
-    const top = this.anchor.row.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top;
-    const delta = top - this.anchor.top;
+    const delta = this.topOf(this.anchor.row) - this.anchor.top;
     if (Math.abs(delta) >= 1) this.scrollBy(delta);
   }
 
   dispose(): void {
     this.disposed = true;
+    if (this.removal) this.list.style.transform = "";
+    this.removal = null;
     if (this.settleTimer !== null) clearTimeout(this.settleTimer);
     if (this.shiftTimer !== null) clearTimeout(this.shiftTimer);
     this.settleTimer = null;
@@ -231,12 +362,14 @@ export class ViewportAnchor {
     this.anchor = null;
     this.heldTop = null;
     if (this.standsDown()) return;
-    const edge = this.scroller.getBoundingClientRect().top;
+    const { top: edge, bottom } = this.scroller.getBoundingClientRect();
     for (const row of this.list.children) {
       const rect = row.getBoundingClientRect();
-      if (rect.height > 0 && rect.bottom > edge + 1) {
-        this.anchor = { row, top: rect.top - edge };
-        return;
+      if (this.anchor) {
+        if (rect.top >= bottom - 1) return;
+        this.anchor.last = row;
+      } else if (rect.height > 0 && rect.bottom > edge + 1) {
+        this.anchor = { row, top: rect.top - edge, last: row };
       }
     }
   }

@@ -14,7 +14,12 @@ import {
 } from "react";
 import { Virtuoso, type Components, type ListItem, type ListRange, type VirtuosoHandle } from "react-virtuoso";
 import { initialHeightEstimates, rememberItemHeight } from "@/lib/virtual/itemHeights";
-import { nextFirstItemIndex, type PrependState } from "@/lib/virtual/prependShift";
+import {
+  nextFirstItemIndex,
+  placeAfterRemoval,
+  type KeptPlace,
+  type PrependState,
+} from "@/lib/virtual/prependShift";
 import { markProgrammaticScroll } from "@/lib/virtual/viewportAnchor";
 import { useViewportAnchor } from "./useViewportAnchor";
 
@@ -143,6 +148,21 @@ function VirtualFeedInner<T>({
   const virtuoso = useRef<VirtuosoHandle>(null);
   const keys = useMemo(() => items.map(itemKey), [items, itemKey]);
 
+  // While the reader is idle, hold the row they are on when content above it
+  // changes height (media arriving late in a card above the viewport).
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  const feedContext = useMemo<FeedContext>(
+    () => ({
+      // Never store a passing null: the virtualizer re-attaches refs while it
+      // renders, and a null in between would loop this state.
+      setListEl: (el) => {
+        if (el) setListEl(el);
+      },
+    }),
+    [],
+  );
+  const place = useViewportAnchor(scrollParent, listEl);
+
   // The row keys and index of the last render React committed, and whether
   // the top of the list was in view when last looked at. Both are written
   // only outside rendering (an effect, a scroll listener); a render only
@@ -158,14 +178,20 @@ function VirtualFeedInner<T>({
   // is further down keeps their place: the virtualizer is told how many rows
   // were added above, as in the chat lists. A reader who has the top of the
   // list in view gets the usual behaviour instead: the new rows push in.
+  //
+  // Rows can also leave (the notes of someone who was blocked, or banned from
+  // the space), from anywhere above the reader. The index never goes up for
+  // that: the virtualizer would forget such a shift as soon as it measures a
+  // row. It is sent back to the reader's row instead (below).
   let firstItemIndex: number;
+  let kept: KeptPlace | null = null;
   if (committed.current === null) firstItemIndex = nextFirstItemIndex(null, keys);
   else if (committed.current.keys === keys) firstItemIndex = committed.current.firstItemIndex;
   else {
-    firstItemIndex = nextFirstItemIndex(committed.current, keys);
-    if (firstItemIndex < committed.current.firstItemIndex && topInView.current) {
-      firstItemIndex = committed.current.firstItemIndex;
-    }
+    const first = committed.current.firstItemIndex;
+    const reader = place.readerRows();
+    if (reader) kept = placeAfterRemoval(committed.current.keys, keys, reader.index - first, reader.last - first);
+    firstItemIndex = kept || topInView.current ? first : Math.min(first, nextFirstItemIndex(committed.current, keys));
   }
 
   // Committed with the render, before any layout effect: the latest props for
@@ -180,8 +206,27 @@ function VirtualFeedInner<T>({
     // to scroll by their height, which is not the reader going anywhere. Said
     // here, ahead of the virtualizer's own effects, because that scroll can
     // come straight away.
-    if (prev !== null && firstItemIndex < prev.firstItemIndex) expectShift();
+    if (prev !== null && firstItemIndex < prev.firstItemIndex) place.expectShift();
+    if (prev !== null && kept) {
+      const was = kept.was === null ? null : prev.firstItemIndex + kept.was;
+      goTo.current = { index: kept.position, top: place.expectRemoval(was, firstItemIndex + kept.position) };
+    }
   });
+
+  // Rows left above the reader: the virtualizer has the new rows by now, so
+  // send it to the row that keeps the place.
+  const goTo = useRef<{ index: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!goTo.current) return;
+    const { index, top } = goTo.current;
+    goTo.current = null;
+    virtuoso.current?.scrollToIndex({ index, align: "start", offset: -top });
+    // The virtualizer hears of its jump from the scroll event, a frame from
+    // now. Until then it would draw the rows of the old position, and so take
+    // the reader's card off the page with whatever they had opened in it.
+    // (`suppressFlushSync` is its own mark for a call from inside an effect.)
+    scrollParent.dispatchEvent(Object.assign(new Event("scroll"), { suppressFlushSync: true }));
+  }, [keys, scrollParent]);
 
   // Whether the top of the list is in view: looked at when the list scrolls
   // and after its rows change, never while rendering.
@@ -216,21 +261,6 @@ function VirtualFeedInner<T>({
     }),
     [gap, scrollParent],
   );
-
-  // While the reader is idle, hold the row they are on when content above it
-  // changes height (media arriving late in a card above the viewport).
-  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
-  const feedContext = useMemo<FeedContext>(
-    () => ({
-      // Never store a passing null: the virtualizer re-attaches refs while it
-      // renders, and a null in between would loop this state.
-      setListEl: (el) => {
-        if (el) setListEl(el);
-      },
-    }),
-    [],
-  );
-  const expectShift = useViewportAnchor(scrollParent, listEl);
 
   // Entrance animations are for the first paint only.
   const [intro, setIntro] = useState(true);
