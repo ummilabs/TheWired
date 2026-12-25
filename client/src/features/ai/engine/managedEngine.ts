@@ -454,6 +454,8 @@ export function dismissManagedError(id: string): void {
 
 // --- Start / stop ---------------------------------------------------------------
 
+const CANCELLED: ManagedEngineError = { code: "cancelled", message: "Cancelled." };
+
 function rememberModel(modelId: string): void {
   if (store.getState().ai.prefs.managedModelId === modelId) return;
   store.dispatch(setPrefs(saveAIPrefs({ managedModelId: modelId })));
@@ -490,8 +492,11 @@ async function startCore(modelId: string): Promise<void> {
  * It never returns another model's start as if it were the one asked for.
  */
 async function startOnce(modelId: string): Promise<void> {
+  const mine = session;
   while (startInFlight && startInFlight.modelId !== modelId) {
     await startInFlight.promise.catch(() => {});
+    // The account left meanwhile: there is nobody to start it for.
+    if (mine !== session) throw CANCELLED;
   }
   if (!startInFlight) {
     const promise = startCore(modelId).finally(() => {
@@ -540,8 +545,7 @@ function waitWhileTransitioning(signal?: AbortSignal): Promise<void> {
     const check = () => {
       if (!isTransitioning(managed().status?.phase)) finish(resolve);
     };
-    const onAbort = () =>
-      finish(() => reject({ code: "cancelled", message: "Cancelled." } satisfies ManagedEngineError));
+    const onAbort = () => finish(() => reject(CANCELLED));
     const timer = setTimeout(
       () =>
         finish(() =>
@@ -555,6 +559,16 @@ function waitWhileTransitioning(signal?: AbortSignal): Promise<void> {
     const unsubscribe = store.subscribe(check);
     signal?.addEventListener("abort", onAbort);
     check();
+  });
+}
+
+/** Wait for a start until the chat that waits is stopped. The start itself goes
+ *  on: another chat may want the same model, and the next question will. */
+function untilStopped(start: Promise<void>, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(CANCELLED);
+    signal?.addEventListener("abort", onAbort);
+    void start.then(resolve, reject).finally(() => signal?.removeEventListener("abort", onAbort));
   });
 }
 
@@ -576,16 +590,19 @@ export async function ensureManagedRunning(
   modelId: string,
   signal?: AbortSignal,
 ): Promise<LLMProvider> {
+  const mine = session;
   // Bounded: two chats asking for different models could otherwise keep
   // switching the engine out from under each other.
   for (let attempt = 0; attempt < 3; attempt++) {
+    // Every wait below can end with the chat stopped, or the account gone. What
+    // is started after that runs for nobody.
+    if (signal?.aborted || mine !== session) throw CANCELLED;
     if (runningModel() === modelId && transport) return transport;
 
     if (startInFlight) {
-      const joined = startInFlight;
+      const joined = untilStopped(startInFlight.promise, signal);
       // Our own model: its outcome is ours. Another model: just wait it out.
-      if (joined.modelId === modelId) await joined.promise;
-      else await joined.promise.catch(() => {});
+      await (startInFlight.modelId === modelId ? joined : joined.catch(() => {}));
       continue;
     }
     if (isTransitioning(managed().status?.phase)) {
@@ -604,7 +621,7 @@ export async function ensureManagedRunning(
       }
       continue;
     }
-    await startOnce(modelId);
+    await untilStopped(startOnce(modelId), signal);
   }
   if (runningModel() === modelId && transport) return transport;
   throw {
