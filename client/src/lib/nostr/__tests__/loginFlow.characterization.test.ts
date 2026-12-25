@@ -649,9 +649,15 @@ function ev(kind: number, over: Partial<NostrEvent> = {}): NostrEvent {
   return { id: hex64(0xe000 + seq), pubkey: ME, created_at: NOW - 60, kind, tags: [], content: "", sig: SIG, ...over };
 }
 
-/** Let pending I/O stubs and IndexedDB requests run. */
+/** Let pending I/O stubs and IndexedDB requests run, and what the login loads
+ *  on demand: with the whole suite at work that takes longer than any turns. */
 async function settle(turns = 30): Promise<void> {
-  for (let i = 0; i < turns; i++) await new Promise<void>((r) => setImmediate(() => r()));
+  const run = async () => {
+    for (let i = 0; i < turns; i++) await new Promise<void>((r) => setImmediate(() => r()));
+  };
+  await run();
+  await vi.dynamicImportSettled();
+  await run();
 }
 
 /** Everything logged since the last call, then cleared. */
