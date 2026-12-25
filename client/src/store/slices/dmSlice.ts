@@ -7,6 +7,7 @@ import {
   setDMFlag as coreSetDMFlag,
   setDMExpireAfter as coreSetDMExpireAfter,
   isDMFlagSet,
+  fitRoom,
   roomAfter,
   sortDate,
   MUTED_FOREVER,
@@ -1009,7 +1010,7 @@ export const dmSlice = createSlice({
               ...c,
               lastMessageAt: Math.min(c.lastMessageAt, now),
               // Earlier versions counted me in.
-              ...(c.participants && { participants: c.participants.filter((p) => p !== state.myPubkey) }),
+              ...(c.participants && fitRoom({ ...c, participants: c.participants.filter((p) => p !== state.myPubkey) })),
             }));
         }
       } else if (contacts) {

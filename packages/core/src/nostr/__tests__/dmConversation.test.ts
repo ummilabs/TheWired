@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   addedLater,
+  fitRoom,
   groupMembers,
   placeDM,
   roomAfter,
@@ -162,6 +163,30 @@ describe("placeDM: how many people a room can have", () => {
     expect(full.participants).toHaveLength(MAX_ROOM_OTHERS);
     expect(full.participants.slice(0, 2)).toEqual([ANN, BEN]);
     expect(Object.keys(full.since!)).toHaveLength(MAX_ROOM_OTHERS);
+  });
+
+  it("nor do I, from several devices", () => {
+    const opened = roomAfter(undefined, { me: ME, by: ME, names: [ANN, BEN], at: 1 });
+    const here = roomAfter(opened, { me: ME, by: ME, names: [ANN, ...crowd(7)], at: 2 });
+    const there = roomAfter(here, { me: ME, by: ME, names: [ANN, CAT, ...crowd(20)], at: 3 });
+    expect(there.participants).toEqual([ANN, BEN, ...crowd(7), CAT, ...crowd(20).slice(6)].slice(0, MAX_ROOM_OTHERS));
+  });
+
+  it("a stored list that is longer leaves out who joined last", () => {
+    const r = roomAfter(undefined, { me: ME, by: ANN, names: [ANN, BEN], at: 1 });
+    const late = crowd(13);
+    r.participants.push(...late);
+    late.forEach((p, i) => (r.since![p] = { at: 90 - i, by: ME }));
+    const fits = fitRoom({ ...r, id: "kept" });
+    expect(fits.participants).toEqual([ANN, BEN, ...late.slice(-8)]);
+    expect(Object.keys(fits.since!).sort()).toEqual([...fits.participants].sort());
+    expect(fits.id).toBe("kept");
+  });
+
+  it("but never somebody it opened with, or was stored with before that was noted", () => {
+    const mine = roomAfter(undefined, { me: ME, by: ME, names: [ANN, BEN, ...crowd(14)], at: 1 });
+    expect(mine.participants).toHaveLength(15);
+    for (const r of [mine, { participants: crowd(14), openedAt: 1 }, { participants: crowd(14) }]) expect(fitRoom(r)).toBe(r);
   });
 });
 

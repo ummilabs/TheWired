@@ -150,8 +150,9 @@ export function roomAfter(room: DMRoom | undefined, msg: DMRoomMessage): DMRoom 
   for (const who of names) {
     const first = since[who];
     if (!participants.includes(who)) {
-      // Somebody else cannot make a room so large that I could not answer in it.
-      if (by !== me && participants.length >= MAX_ROOM_OTHERS) continue;
+      // Nobody makes a room so large that I could not answer in it, nor do two
+      // of my devices together.
+      if (room && participants.length >= MAX_ROOM_OTHERS) continue;
       participants.push(who);
     } else if (
       !first ||
@@ -180,6 +181,20 @@ export function roomAfter(room: DMRoom | undefined, msg: DMRoomMessage): DMRoom 
     news = true;
   }
   return room && !news && next.openedAt === room.openedAt ? room : next;
+}
+
+/** The room with no more people than an answer can go to. Left out are those
+ *  who joined last; the ones it opened with stay, however many they are. */
+export function fitRoom<T extends DMRoom>(room: T): T {
+  const { participants, since = {}, openedAt = Infinity } = room;
+  const joined = participants.filter((p) => since[p]?.at > openedAt).sort((a, b) => since[a].at - since[b].at);
+  const gone = joined.slice(Math.max(0, MAX_ROOM_OTHERS - participants.length + joined.length));
+  if (!gone.length) return room;
+  return {
+    ...room,
+    participants: participants.filter((p) => !gone.includes(p)),
+    since: Object.fromEntries(Object.entries(since).filter(([p]) => !gone.includes(p))),
+  };
 }
 
 /** Somebody brought people into a room that was there already. */

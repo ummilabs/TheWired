@@ -550,6 +550,29 @@ describe("who is in a room", () => {
     expect((await answer(MARCUS)).to).toEqual([MARCUS]);
   });
 
+  it("is at most ten others, whatever I add from two devices", async () => {
+    await backlog(opens);
+    await backlog({ from: ME, to: [MARCUS, ZARA, ...MANY.slice(0, 7)], g: ROOM, text: "seven more", ago: 600 });
+    await backlog({ from: ME, to: [MARCUS, ZARA, KAI, ...MANY.slice(20, 26)], g: ROOM, text: "and these", ago: 300 });
+    expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA, KAI, ...MANY.slice(0, 7)].sort());
+    expect((await answer(ROOM)).to).toEqual(expect.arrayContaining([MARCUS, ZARA, KAI]));
+  });
+
+  it("can be written to again when its list had grown longer", async () => {
+    await backlog(opens);
+    flushPendingSave();
+    const saved = JSON.parse(h.saved.get("dm_state")!);
+    const { participants, since, openedAt } = saved.contacts[0];
+    MANY.slice(0, 12).forEach((who, i) => {
+      participants.push(who);
+      since[who] = { at: openedAt + 1 + i, by: ME };
+    });
+    h.saved.set("dm_state", JSON.stringify(saved));
+    await start();
+    expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA, ...MANY.slice(0, 8)].sort());
+    expect((await answer(ROOM)).to).toEqual(expect.arrayContaining([MARCUS, ZARA]));
+  });
+
   it("is at most ten others, whatever its people add", async () => {
     await backlog(opens);
     await backlog({ from: ZARA, to: [ME, MARCUS, ...MANY], g: ROOM, text: "and them" });

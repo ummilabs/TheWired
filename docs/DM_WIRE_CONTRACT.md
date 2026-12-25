@@ -159,13 +159,13 @@ Voice notes are kind 15 with `file-type` `audio/mp4` or `audio/ogg` and an optio
 9. An answer goes to everybody on the stored list. It carries `g` only when the room has a random id.
 10. A rumor dated more than 120 s ahead counts as sent when it arrived.
 
-**Size.** A message of somebody else that names more than 10 people besides me opens no room and belongs to the chat with its sender. The messages of others do not take the list of a room beyond 10 people besides me either. A room that a client stored with more before 1.14.0 stays readable; nothing can be sent to it.
+**Size.** A message of somebody else that names more than 10 people besides me opens no room and belongs to the chat with its sender. No message takes the list of a room that is here beyond 10 people besides me, not even one of mine from another device: whoever would be the eleventh is not added. A stored list that is longer leaves out those who joined last (`fitRoom`). People a room opened with are never left out, so one that a client stored with more before 1.14.0, or that a message of mine to more people opened, stays readable; nothing can be sent to it.
 
 **Rooms stored before 1.14.0** are sorted once, by every message stored in them and not only by those that are loaded. Nothing is deleted: a message that is not the room's goes to the chat with its sender.
 
 **An id is somebody else's string.** Look a room up as an own property of the record that holds it.
 
-Core: `placeDM(message, rooms, isPerson)` applies rules 1 to 6 and answers `{ kind: "person", id, claims? }` or `{ kind: "room", id, names }`; `addressOf(dm, me)` reads the address off an opened message; `roomAfter(room, message)` gives the room to store after a message and `addedLater(room)` who joined it when, and through whom; `sortDate(sentAt, now, here)` is rule 10. What only the client knows it hands in: the rooms it has stored, and whether a key is somebody's. `conversationIdOf` and the `conversationId` of `parseDMWire` go by the rumor alone, that is by the same rules with no room and nobody's key known; a client that keeps rooms asks `placeDM`.
+Core: `placeDM(message, rooms, isPerson)` applies rules 1 to 6 and answers `{ kind: "person", id, claims? }` or `{ kind: "room", id, names }`; `addressOf(dm, me)` reads the address off an opened message; `roomAfter(room, message)` gives the room to store after a message, `fitRoom(room)` a stored one within the size limit, and `addedLater(room)` who joined it when, and through whom; `sortDate(sentAt, now, here)` is rule 10. What only the client knows it hands in: the rooms it has stored, and whether a key is somebody's. `conversationIdOf` and the `conversationId` of `parseDMWire` go by the rumor alone, that is by the same rules with no room and nobody's key known; a client that keeps rooms asks `placeDM`.
 
 ## 5. Expiration (NIP-40) defaults
 
