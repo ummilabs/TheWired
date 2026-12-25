@@ -1,6 +1,6 @@
 import type { RootState } from "../../store";
 import type { Space } from "../../types/space";
-import { refreshSpaceFeed, switchSpaceChannel } from "../../lib/nostr/groupSubscriptions";
+import { switchSpaceChannel } from "../../lib/nostr/groupSubscriptions";
 import { getSpaceChannelRoute } from "./spaceChannelRoutes";
 import { parseChannelIdPart } from "./spaceSelectors";
 
@@ -20,9 +20,6 @@ export function resubscribeActiveChannel(state: RootState, space: Space): void {
   const channel = state.spaces.channels[space.id]?.find((c) => c.id === channelIdPart);
   if (!channel || getSpaceChannelRoute(channel.type)?.filterMode !== "authors") return;
   switchSpaceChannel(space, channel.type, channel.id);
-  // A media channel also shows the pictures in people's notes, which it fetches
-  // on the side.
-  if (channel.type === "media") refreshSpaceFeed(space, "notes", true);
 }
 
 /** The same after the member list moved from `before`. Nothing happens when it

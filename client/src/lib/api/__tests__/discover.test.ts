@@ -1,5 +1,9 @@
-import { describe, it, expect } from "vitest";
-import { parseCategories, parseDiscoverSpaces, parseScenes } from "../discover";
+import { describe, it, expect, vi } from "vitest";
+
+vi.mock("../client", () => ({ api: vi.fn().mockResolvedValue({ data: [] }) }));
+
+import { api } from "../client";
+import { discoverSpaces, parseCategories, parseDiscoverSpaces, parseScenes } from "../discover";
 
 const SPACE = {
   id: "seed1",
@@ -15,6 +19,15 @@ const SPACE = {
   listed: true,
   tags: ["anime", "manga"],
 };
+
+describe("discoverSpaces", () => {
+  it("asks for the order it was given", async () => {
+    await discoverSpaces({ sort: "trending", by: "zaps", limit: 25, offset: 50 });
+    expect(api).toHaveBeenLastCalledWith("/discovery/spaces?sort=trending&by=zaps&limit=25&offset=50", { auth: false });
+    await discoverSpaces({ sort: "newest" });
+    expect(api).toHaveBeenLastCalledWith("/discovery/spaces?sort=newest", { auth: false });
+  });
+});
 
 describe("parseDiscoverSpaces", () => {
   it("parses the backend {data: [...]} envelope", () => {

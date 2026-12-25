@@ -7,27 +7,26 @@ import type { PipelineContext } from "./types";
 import type { Batching } from "./batching";
 
 /**
- * kind:9005 (NIP-29) moderator deletes: the `case EVENT_KINDS.MOD_DELETE_EVENT`
- * of `indexEvent`. Synchronous on purpose: `indexEvent` calls it without
+ * kind:9005 (NIP-29) moderator deletes: the check `ingest.ts` makes before one
+ * may enter the store, and the `case EVENT_KINDS.MOD_DELETE_EVENT` of
+ * `indexEvent`. Synchronous on purpose: `indexEvent` calls it without
  * awaiting, exactly as the inline case ran.
- *
- * The body is the case as it stood in the switch; its four early `break`s out
- * of the switch are `return`s here.
  */
 export function createModDeleteIndexer(ctx: PipelineContext, batching: Batching) {
   const { deps, dispatch, getState, dedup } = ctx;
   const { flushEventPipeline } = batching;
 
-  function indexModDelete(event: NostrEvent, relayUrl: string): void {
-    // NIP-29 kind:9005: moderator delete — admin removes a message from the group.
-    const groupId = event.tags.find((t) => t[0] === "h")?.[1];
-    if (!groupId) return;
+  const groupOf = (event: NostrEvent) => event.tags.find((t) => t[0] === "h")?.[1];
 
-    // #5 — authority check. The chat read set includes non-enforcing mirrors and
-    // imported relays, so anyone could publish a 9005 to wipe arbitrary messages.
-    // Require the author to be in the space's pinned authority set, or (platform
-    // spaces) the event to come from the space's own host relay, which enforces
-    // the backend's MANAGE_MESSAGES roles.
+  /** #5 — authority check. The chat read set includes non-enforcing mirrors and
+   *  imported relays, so anyone could publish a 9005 to wipe arbitrary messages.
+   *  Require the author to be in the space's pinned authority set, or (platform
+   *  spaces) the event to come from the space's own host relay, which enforces
+   *  the backend's MANAGE_MESSAGES roles. */
+  function admitModDelete(event: NostrEvent, relayUrl: string): boolean {
+    const groupId = groupOf(event);
+    if (!groupId) return false;
+
     const space = getState().spaces.list.find((s) => s.id === groupId);
     const verdict = verifySpaceModAuthority(event, space, relayUrl);
     if (verdict === "defer-unknown-space") {
@@ -35,19 +34,19 @@ export function createModDeleteIndexer(ctx: PipelineContext, batching: Batching)
       // Drop without persisting and unmark so a relay redelivery can retry once
       // the space metadata is present.
       dedup.unmarkSeen(event.id);
-      return;
     }
     if (verdict === "defer-host-relay") {
       // A platform space's role-holding moderator is vouched for only by the
       // host relay's delivery. Leave the id unseen so that copy is processed
       // even when a mirror delivered this one first.
       dedup.unmarkSeen(event.id);
-      return;
     }
-    if (verdict === "drop-unauthorized") {
-      return;
-    }
+    return verdict === "apply";
+  }
 
+  /** An admin removes messages from the group. Only for an admitted event. */
+  function indexModDelete(event: NostrEvent): void {
+    const groupId = groupOf(event)!;
     // Apply buffered adds first so refs to same-burst messages resolve.
     flushEventPipeline();
     for (const tag of event.tags) {
@@ -73,5 +72,5 @@ export function createModDeleteIndexer(ctx: PipelineContext, batching: Batching)
     deps.persistence.putEvent(event).catch(() => {});
   }
 
-  return { indexModDelete };
+  return { admitModDelete, indexModDelete };
 }

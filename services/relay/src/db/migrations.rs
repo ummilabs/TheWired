@@ -92,6 +92,7 @@ const MIGRATIONS: &[Migration] = &[
         Step::Concurrent { builds: &["idx_events_pubkey_created", "idx_events_d_tag"] },
         None
     ),
+    migration!(14, "014_group_history", Step::Transaction, None),
     migration!(17, "017_slow_mode", Step::Transaction, None),
 ];
 

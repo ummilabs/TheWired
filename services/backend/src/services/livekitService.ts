@@ -64,9 +64,9 @@ export const livekitService = {
     });
   },
 
-  /** List all active rooms */
-  async listRooms() {
-    return roomService.listRooms();
+  /** List the active rooms: all of them, or those of `names` that exist. */
+  async listRooms(names?: string[]) {
+    return roomService.listRooms(names);
   },
 
   /** List participants in a room */

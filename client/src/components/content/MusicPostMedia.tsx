@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useMemo, useState, type MouseEvent } from "react";
+import { memo, useCallback, useMemo, useState, type MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { MoreHorizontal, Pause, Play } from "lucide-react";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
@@ -14,12 +14,9 @@ import type { MusicRef } from "@/lib/content/musicPost";
 import { MediaGallery, MediaBackdrop, type MediaDensity } from "../media";
 import { useMediaFallback } from "../media/useMediaFallback";
 import { MediaLightbox } from "../ui/MediaLightbox";
-import { MusicEmbedCard, formatTrackDuration } from "./MusicEmbedCard";
+import { LazyMusicEmbedMenu, MusicEmbedCard, formatTrackDuration } from "./MusicEmbedCard";
+import { MutedRelease } from "./MutedRelease";
 import { coverKey, NoteMediaContext } from "./musicEmbedContext";
-
-const LazyMusicEmbedMenu = lazy(() =>
-  import("./MusicEmbedMenu").then((m) => ({ default: m.MusicEmbedMenu })),
-);
 
 interface MusicPostMediaProps {
   /** The note's media, as `useMusicNote` returns it. */
@@ -90,7 +87,9 @@ function MusicRows({ refs }: { refs: MusicRef[] }) {
   return (
     <div className="flex flex-col">
       {refs.map((r) => (
-        <MusicEmbedCard key={r.addressableId} kind={r.kind} pubkey={r.pubkey} identifier={r.identifier} />
+        <MutedRelease key={r.addressableId} address={r.addressableId}>
+          <MusicEmbedCard kind={r.kind} pubkey={r.pubkey} identifier={r.identifier} />
+        </MutedRelease>
       ))}
     </div>
   );
@@ -139,7 +138,9 @@ function MusicPostHero({
   const rest = media.filter((m) => m.type !== "image");
   return (
     <div className="mt-2 flex flex-col gap-2">
-      <HeroCard musicRef={musicRef} track={track} images={images} height={height} />
+      <MutedRelease address={musicRef.addressableId}>
+        <HeroCard musicRef={musicRef} track={track} images={images} height={height} />
+      </MutedRelease>
       {rest.length > 0 && <MediaGallery media={rest} density={density} />}
     </div>
   );
@@ -193,7 +194,7 @@ function HeroCard({
     // The picture is gone: the track still plays from its row.
     return (
       <NoteMediaContext.Provider value={NO_PICTURES}>
-        <MusicRows refs={[musicRef]} />
+        <MusicEmbedCard kind={musicRef.kind} pubkey={musicRef.pubkey} identifier={musicRef.identifier} />
       </NoteMediaContext.Provider>
     );
   }
@@ -251,9 +252,7 @@ function HeroCard({
         <MediaLightbox srcs={images.map((m) => m.url)} startIndex={lightbox} onClose={() => setLightbox(null)} />
       )}
       {menuOpen && (
-        <Suspense fallback={null}>
-          <LazyMusicEmbedMenu track={track} onClose={() => setMenuOpen(false)} />
-        </Suspense>
+        <LazyMusicEmbedMenu track={track} onClose={() => setMenuOpen(false)} />
       )}
     </>
   );

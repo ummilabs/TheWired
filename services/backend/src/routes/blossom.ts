@@ -1,22 +1,20 @@
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { join, resolve } from "node:path";
-import { mkdir, rename, rm, stat, unlink } from "node:fs/promises";
-import { createReadStream, createWriteStream } from "node:fs";
-import { createHash } from "node:crypto";
+import { mkdir, stat, unlink } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { eq, and, desc, lt } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { blobs, blobOwners } from "../db/schema/blobs.js";
-import { musicUploads } from "../db/schema/music.js";
 import { spaces } from "../db/schema/spaces.js";
 import { config } from "../config.js";
-import { nanoid } from "../lib/id.js";
 import { verifyBlossomAuth } from "../middleware/blossomAuth.js";
-import { authorizeBlobRead, invalidateBlobScope } from "../services/blobReadAccess.js";
-import { isDenylisted, recordBlobOwner } from "../services/blobStore.js";
+import { authorizeBlobRead } from "../services/blobReadAccess.js";
+import { isDenylisted, releaseBlob, storeBlob } from "../services/blobStore.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { spacesMemberOf } from "../services/musicVisibility.js";
 import { blobDescriptorUrl, blobServePolicy, OCTET_STREAM, sniffBlobType } from "../lib/blobMime.js";
 import { recordUploadBytes, takeUploadSlot, uploadQuota } from "../lib/uploadGuard.js";
+import { spoolUpload } from "../lib/spoolUpload.js";
 import { z } from "zod";
 import { limitParam, nonNegativeInt, validate } from "../lib/validation.js";
 
@@ -34,7 +32,6 @@ import {
   mayHaveCoverVariants,
   negotiateCoverFormat,
   pickCoverWidth,
-  removeCoverVariants,
 } from "../lib/coverVariants.js";
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
@@ -57,6 +54,10 @@ function tooManyUploads(reply: FastifyReply, retryAfter: number, error: string) 
     .header("Retry-After", String(retryAfter))
     .header("X-Reason", error === "upload_rate_limited" ? "Upload rate exceeded" : "Daily upload quota exceeded")
     .send({ error });
+}
+
+function tooLarge(reply: FastifyReply) {
+  return reply.status(413).header("X-Reason", "File too large").send();
 }
 
 function denylisted(reply: FastifyReply) {
@@ -83,6 +84,24 @@ async function scopedUploadRejection(
   return null;
 }
 
+/** The answer for a blob that isn't here and for one the caller may not read:
+ *  telling them apart would confirm that a hidden file was uploaded. */
+function blobNotFound(reply: FastifyReply) {
+  return reply.status(404).header("X-Reason", "Blob not found").send();
+}
+
+/**
+ * Who asks for a blob with a `t=get` token (BUD-01), or null. The token has to
+ * name this server: one that doesn't is good on every Blossom server, so any
+ * other server it was shown to could fetch the signer's private media here. A
+ * token that doesn't hold is an anonymous request, not an error, because an
+ * error would tell a hidden blob from a missing one.
+ */
+function blossomViewer(request: FastifyRequest, sha256: string): string | null {
+  const auth = verifyBlossomAuth(request, "get", sha256);
+  return auth.ok && auth.namesThisServer ? auth.pubkey : null;
+}
+
 export async function blossomRoutes(server: FastifyInstance) {
   // Blossom PUT /upload sends raw binary bodies with arbitrary content types.
   // Register a wildcard parser so Fastify doesn't reject with 415.
@@ -99,9 +118,7 @@ export async function blossomRoutes(server: FastifyInstance) {
     const sha256 = match[1];
 
     const [blob] = await db.select().from(blobs).where(eq(blobs.sha256, sha256)).limit(1);
-    if (!blob) {
-      return reply.status(404).header("X-Reason", "Blob not found").send();
-    }
+    if (!blob) return blobNotFound(reply);
 
     // Read gate (services/blobReadAccess.ts): music + space scope. 404 on
     // denial hides existence; a correctly signed but EXPIRED token (music token
@@ -109,13 +126,13 @@ export async function blossomRoutes(server: FastifyInstance) {
     const tk = (request.query as { tk?: unknown }).tk;
     const access = await authorizeBlobRead(sha256, {
       tk: typeof tk === "string" ? tk : null,
-      authPubkey: (request as { pubkey?: string }).pubkey ?? null,
+      viewer: () => (request as { pubkey?: string }).pubkey ?? blossomViewer(request, sha256),
     });
     if (!access.ok) {
       if (access.reason === "token_expired") {
         return reply.status(401).header("Cache-Control", "no-store").send({ error: "token_expired" });
       }
-      return reply.status(404).send();
+      return blobNotFound(reply);
     }
 
     const filePath = join(BLOB_DIR, sha256);
@@ -216,43 +233,9 @@ export async function blossomRoutes(server: FastifyInstance) {
       return reply.status(auth.status).header("X-Reason", auth.reason).send();
     }
 
-    // Remove this pubkey's ownership
-    const deleted = await db
-      .delete(blobOwners)
-      .where(and(eq(blobOwners.sha256, sha256), eq(blobOwners.pubkey, auth.pubkey)))
-      .returning();
-
-    if (deleted.length === 0) {
+    if (!(await releaseBlob(sha256, auth.pubkey))) {
       return reply.status(404).header("X-Reason", "Blob not found or not owned by you").send();
     }
-    // This owner's blob_scopes rows went with it (FK cascade). Their upload
-    // rows have no such key: left behind, they would keep counting this pubkey
-    // as an owner in the read gate (services/blobAccess.ts).
-    await db
-      .delete(musicUploads)
-      .where(and(eq(musicUploads.sha256, sha256), eq(musicUploads.pubkey, auth.pubkey)));
-    invalidateBlobScope(sha256);
-
-    // Check if any owners remain
-    const remaining = await db
-      .select()
-      .from(blobOwners)
-      .where(eq(blobOwners.sha256, sha256))
-      .limit(1);
-
-    if (remaining.length === 0) {
-      const [blob] = await db.select().from(blobs).where(eq(blobs.sha256, sha256)).limit(1);
-      if (blob) {
-        await unlink(join(BLOB_DIR, sha256)).catch(() => {});
-        // The ladder made from an audio upload is the same recording: without
-        // this it keeps playing, and with no owner left the read gate would
-        // take it for public.
-        await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
-        await removeCoverVariants(BLOB_DIR, sha256);
-        await db.delete(blobs).where(eq(blobs.sha256, sha256));
-      }
-    }
-
     return reply.status(204).send();
   });
 
@@ -277,8 +260,9 @@ export async function blossomRoutes(server: FastifyInstance) {
     // Abuse guard: uploads per minute, then the day's byte quota.
     const slot = await takeUploadSlot(pubkey);
     if (!slot.ok) return tooManyUploads(reply, slot.retryAfter, "upload_rate_limited");
-    const quota = await uploadQuota(pubkey);
     const declaredLength = Number(request.headers["content-length"]);
+    if (declaredLength > MAX_BLOB_SIZE) return tooLarge(reply);
+    const quota = await uploadQuota(pubkey);
     if (quota.remaining <= 0 || (Number.isFinite(declaredLength) && declaredLength > quota.remaining)) {
       return tooManyUploads(reply, quota.retryAfter, "upload_quota_exceeded");
     }
@@ -300,33 +284,14 @@ export async function blossomRoutes(server: FastifyInstance) {
     // Ensure blob directory exists
     await mkdir(BLOB_DIR, { recursive: true });
 
-    // Stream body to temp file, compute SHA256
-    const tempPath = join(BLOB_DIR, `.tmp_${nanoid(16)}`);
-    const writeStream = createWriteStream(tempPath);
-    const hash = createHash("sha256");
-    let size = 0;
-
-    for await (const chunk of request.raw) {
-      size += chunk.length;
-      if (size > MAX_BLOB_SIZE) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        return reply.status(413).header("X-Reason", "File too large").send();
-      }
-      if (size > quota.remaining) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        return tooManyUploads(reply, quota.retryAfter, "upload_quota_exceeded");
-      }
-      hash.update(chunk);
-      writeStream.write(chunk);
+    const limit = Math.min(MAX_BLOB_SIZE, quota.remaining);
+    const upload = await spoolUpload(request.raw, BLOB_DIR, limit);
+    if (!upload) {
+      return limit === MAX_BLOB_SIZE
+        ? tooLarge(reply)
+        : tooManyUploads(reply, quota.retryAfter, "upload_quota_exceeded");
     }
-    await new Promise<void>((resolve, reject) => {
-      writeStream.end(() => resolve());
-      writeStream.on("error", reject);
-    });
-
-    const sha256 = hash.digest("hex");
+    const { tempPath, sha256, size } = upload;
 
     // Validate declared hash matches computed hash
     if (declaredHash && declaredHash !== sha256) {
@@ -345,38 +310,23 @@ export async function blossomRoutes(server: FastifyInstance) {
       return denylisted(reply);
     }
 
-    const finalPath = join(BLOB_DIR, sha256);
-    let [row] = await db.select().from(blobs).where(eq(blobs.sha256, sha256)).limit(1);
-    let created = false;
-    if (row) {
-      // Dedup. The row can outlive its file (a failed write, a manual
-      // cleanup); these bytes hash to the same sha, so they restore it.
-      const onDisk = await stat(finalPath).then(() => true, () => false);
-      if (onDisk) await unlink(tempPath).catch(() => {});
-      else await rename(tempPath, finalPath);
-    } else {
-      // The stored type comes from the bytes; the client's Content-Type is
-      // only a hint for what the sniffer can't identify (lib/blobMime.ts).
-      const type = await sniffBlobType(tempPath, request.headers["content-type"]);
-      await rename(tempPath, finalPath);
-      const uploaded = Math.floor(Date.now() / 1000);
-      // DO NOTHING on conflict: an identical upload running concurrently may
-      // have inserted the row first, and both uploads succeed.
-      const inserted = await db.insert(blobs).values({ sha256, size, type, uploaded }).onConflictDoNothing().returning();
-      created = inserted.length > 0;
-      [row] = created ? inserted : await db.select().from(blobs).where(eq(blobs.sha256, sha256)).limit(1);
-      row ??= { sha256, size, type, uploaded };
-    }
-
-    await recordBlobOwner(sha256, pubkey, spaceId ? { state: "scoped", spaceId } : { state: "public" });
+    // The stored type comes from the bytes; the client's Content-Type is only
+    // a hint for what the sniffer can't identify (lib/blobMime.ts).
+    const type = await sniffBlobType(tempPath, request.headers["content-type"]);
+    const { blob, created } = await storeBlob(
+      upload,
+      type,
+      pubkey,
+      spaceId ? { state: "scoped", spaceId } : { state: "public" },
+    );
     await recordUploadBytes(pubkey, size);
 
     return reply.status(created ? 201 : 200).send({
-      url: blobDescriptorUrl(sha256, row.type),
+      url: blobDescriptorUrl(sha256, blob.type),
       sha256,
-      size: row.size,
-      type: row.type ?? OCTET_STREAM,
-      uploaded: row.uploaded,
+      size: blob.size,
+      type: blob.type ?? OCTET_STREAM,
+      uploaded: blob.uploaded,
     });
   });
 
@@ -388,17 +338,19 @@ export async function blossomRoutes(server: FastifyInstance) {
     }
 
     const declaredHash = request.headers["x-sha-256"] as string;
-    const contentLength = parseInt(request.headers["x-content-length"] as string, 10);
+    const declaredSize = request.headers["x-content-length"] as string | undefined;
 
     if (!declaredHash || !/^[0-9a-f]{64}$/.test(declaredHash)) {
       return reply.status(400).header("X-Reason", "Invalid X-SHA-256").send();
     }
-    if (!contentLength) {
+    if (declaredSize === undefined) {
       return reply.status(411).header("X-Reason", "X-Content-Length required").send();
     }
-    if (contentLength > MAX_BLOB_SIZE) {
-      return reply.status(413).header("X-Reason", "File too large").send();
+    // Digits only: parseInt reads "12abc" and "-5", Number reads "1e3" and "".
+    if (!/^\d+$/.test(declaredSize) || Number(declaredSize) === 0) {
+      return reply.status(400).header("X-Reason", "Invalid X-Content-Length").send();
     }
+    if (Number(declaredSize) > MAX_BLOB_SIZE) return tooLarge(reply);
     // The same refusals PUT would give, before any bytes move.
     if (await isDenylisted(declaredHash)) {
       return reply.status(451).header("X-Reason", "Blob removed by moderation").send();
@@ -415,16 +367,25 @@ export async function blossomRoutes(server: FastifyInstance) {
     return reply.status(204).send();
   });
 
-  // ---- BUD-02: GET /list/<pubkey> -- List blobs for pubkey ----
-  // Owner-only (BUD-02 permits an auth-gated list). The list enumerates every
-  // sha a user uploaded, including audio whose only protection is the sha
-  // itself (unpublished uploads, NIP-44-private tracks — docs/MUSIC_VISIBILITY.md
-  // §Blob protection rule 4), so it must never be an anonymous oracle.
+  // ---- BUD-12: GET /list/<pubkey> -- List blobs for pubkey ----
+  // Owner-only (the spec permits an auth-gated list), over NIP-98 or a `t=list`
+  // token. The list enumerates every sha a user uploaded, including audio whose
+  // only protection is the sha itself (unpublished uploads, NIP-44-private
+  // tracks — docs/MUSIC_VISIBILITY.md §Blob protection rule 4), so it must
+  // never be an anonymous oracle, and a token has to name this server: one that
+  // doesn't could be replayed here by any other server it was sent to.
   server.get("/list/:pubkey", async (request, reply) => {
     const { pubkey } = request.params as { pubkey: string };
-    const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
+    let authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
     if (!authPubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const auth = verifyBlossomAuth(request, "list");
+      if (!auth.ok || !auth.namesThisServer) {
+        return reply
+          .status(auth.ok ? 401 : auth.status)
+          .header("X-Reason", auth.ok ? "List token must carry a server tag naming this server" : auth.reason)
+          .send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      }
+      authPubkey = auth.pubkey;
     }
     if (authPubkey !== pubkey) {
       return reply.status(403).send({ error: "Can only list your own blobs", code: "FORBIDDEN" });

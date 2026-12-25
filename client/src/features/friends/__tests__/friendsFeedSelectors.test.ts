@@ -57,6 +57,7 @@ function makeState({
     },
     identity: { muteList },
     feedPrefs: { showReplies, showReposts, hiddenPubkeys },
+    feed: { meta: {} },
   } as unknown as RootState;
 }
 
@@ -147,7 +148,7 @@ describe("selectFriendsFeedNotes — visibility filtering", () => {
 describe("selectFriendsFeedNoteIds", () => {
   it("maps reposts to the original note id (for the engagement sub)", () => {
     const root = note("root");
-    const repost = note("repost", { kind: 6, tags: [["e", "orig-id"]] });
+    const repost = note("repost", { kind: 6, tags: [["e", "thread-root"], ["e", "orig-id"]] });
     const ids = selectFriendsFeedNoteIds(
       makeState({
         entities: { root, repost },

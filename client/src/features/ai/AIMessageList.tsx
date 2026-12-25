@@ -53,6 +53,7 @@ export function AIMessageList({ conversationId }: { conversationId: string }) {
     programmatic.current = true;
     el.scrollTop = el.scrollHeight;
     lastTop.current = el.scrollTop;
+    setShowJump(false);
     // The scroll event from the assignment is queued; clear the guard after it
     // (and before paint) so a genuine user scroll on the next frame is honored.
     requestAnimationFrame(() => {
@@ -110,11 +111,16 @@ export function AIMessageList({ conversationId }: { conversationId: string }) {
     requestAnimationFrame(scrollToBottom);
   }, [conversationId, scrollToBottom]);
 
-  const jumpToBottom = () => {
+  const jumpToBottom = useCallback(() => {
     stick.current = true;
     scrollToBottom();
-    setShowJump(false);
-  };
+  }, [scrollToBottom]);
+
+  // A turn has started: its answer comes at the end, wherever the reader was
+  // (editing an older message, for one).
+  useEffect(() => {
+    if (isStreaming) jumpToBottom();
+  }, [isStreaming, jumpToBottom]);
 
   const renderRow = useCallback(
     (row: AIRow) =>

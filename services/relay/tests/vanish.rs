@@ -216,7 +216,7 @@ mod embedded {
     use super::*;
     use std::sync::Arc;
     use thewired_relay::config::Config;
-    use thewired_relay::db::{sqlite, Db};
+    use thewired_relay::db::{sqlite, Db, MemberOp};
     use thewired_relay::protocol::live::LiveSender;
     use thewired_relay::relay_identity::RelayIdentity;
     use thewired_relay::server::AppState;
@@ -255,7 +255,8 @@ mod embedded {
         let stranger = TestIdentity::from_seed(10);
         let (state, tx) = state_owned_by(&owner).await;
         state.pool.create_group("g1", "Group", &owner.pubkey).await.unwrap();
-        state.pool.add_member("g1", &member.pubkey).await.unwrap();
+        let joining = [(member.pubkey.clone(), MemberOp::Put(None))];
+        state.pool.change_members("g1", &joining, 0).await.unwrap();
         let chat = |who: &TestIdentity| sign_event(who, 9, vec![tag("h", "g1")], "hello", 1_700_000_000);
         // `left` wrote something and is no longer a member.
         for who in [&member, &left] {

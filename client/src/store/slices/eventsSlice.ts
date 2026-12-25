@@ -7,6 +7,7 @@ import {
 import type { NostrEvent } from "../../types/nostr";
 import { addressOf } from "../../features/music/sharedKey/members";
 import { isNewerEvent, isReplaceable } from "../../lib/nostr/replaceable";
+import { recordOf } from "../recordOf";
 
 // Unsorted on purpose: with a `sortComparer` every flush pays for keeping `ids`
 // in order. `ids` is arrival order; a reader that needs a time order sorts the
@@ -50,16 +51,16 @@ interface EventsExtraState {
 
 const initialState = eventsAdapter.getInitialState<EventsExtraState>({
   addrIndex: {},
-  chatMessages: {},
-  reels: {},
-  longform: {},
-  liveStreams: {},
+  chatMessages: recordOf(),
+  reels: recordOf(),
+  longform: recordOf(),
+  liveStreams: recordOf(),
   notesByAuthor: {},
   spaceFeeds: {},
-  musicTracks: {},
-  musicAlbums: {},
-  replies: {},
-  reposts: {},
+  musicTracks: recordOf(),
+  musicAlbums: recordOf(),
+  replies: recordOf(),
+  reposts: recordOf(),
   repostsByAuthor: {},
   quotes: {},
   deletedMessageIds: {},
@@ -69,11 +70,14 @@ const initialState = eventsAdapter.getInitialState<EventsExtraState>({
   pendingDeletions: {},
 });
 
-/** Max distinct pending (unconfirmed) deletions kept — attacker-growable, so FIFO-capped. */
-const PENDING_DELETION_CAP = 2000;
+/** Max distinct pending (unconfirmed) deletions kept — attacker-growable, so FIFO-capped.
+ *  Room for both shares of what is kept on disk (`KEPT_DELETIONS`). */
+const PENDING_DELETION_CAP = 4000;
 
-/** Max events per feed index to prevent unbounded memory growth */
-const FEED_INDEX_CAP = 500;
+/** Max events per feed and per author, against unbounded memory growth. Well
+ *  above what "Load more" and the catch-up after a long absence bring in: beyond
+ *  it a feed shows its newest posts only (see addToFeeds). */
+const FEED_INDEX_CAP = 2_000;
 
 /** Max reply/repost/quote IDs kept per target note. A single hot note can attract
  *  thousands of kind 7/6/1 events; keeping them all bloats memory and makes the
@@ -81,11 +85,6 @@ const FEED_INDEX_CAP = 500;
  *  events-slice change. Newest-N is plenty for counts + "did I repost" checks;
  *  counts on very hot notes saturate at the cap (display reads "300+"). */
 const ENGAGEMENT_INDEX_CAP = 300;
-
-/** Per-author note index cap. Profile feeds reload older notes via REQ, so
- *  trimming the in-memory index is recoverable, and it lets the entity sweep
- *  reclaim the dropped notes. */
-const AUTHOR_INDEX_CAP = 1000;
 
 /** Media/library index caps (reels, articles, live streams, music). All
  *  recoverable — addressable kinds are IDB-persisted and reload; reels/streams
@@ -113,6 +112,28 @@ function pushToIndex(
 }
 
 type EventsState = typeof initialState;
+
+/** Add events to feeds, that is to lists that "Load more" extends at the old end.
+ *  Over the cap the oldest posts go, not the first to arrive: those are the top
+ *  of the feed. Of the same second it is the first to arrive. Reads each list
+ *  once, however many events come. */
+function addToFeeds(state: EventsState, index: Record<string, string[]>, entries: [key: string, eventId: string][]) {
+  // The state before this action: reading it through the draft is slow.
+  const before = original(index)!;
+  const { entities } = original(state)!;
+  const date = (id: string) => entities[id]?.created_at ?? 0;
+  const lists = new Map<string, Set<string>>();
+  for (const [key, eventId] of entries) lists.set(key, (lists.get(key) ?? new Set(before[key])).add(eventId));
+  for (const [key, ids] of lists) {
+    if (ids.size === before[key]?.length) continue;
+    let list = [...ids];
+    if (list.length > FEED_INDEX_CAP) {
+      const kept = new Set([...list].reverse().sort((a, b) => date(b) - date(a)).slice(0, FEED_INDEX_CAP));
+      list = list.filter((id) => kept.has(id));
+    }
+    index[key] = list;
+  }
+}
 
 /** Point the event's address at it, unless a newer version is already there. */
 function indexAddress(state: EventsState, event: NostrEvent) {
@@ -223,23 +244,13 @@ export const eventsSlice = createSlice({
       state,
       action: PayloadAction<{ pubkey: string; eventId: string }>,
     ) {
-      pushToIndex(
-        state.notesByAuthor,
-        action.payload.pubkey,
-        action.payload.eventId,
-        AUTHOR_INDEX_CAP,
-      );
+      addToFeeds(state, state.notesByAuthor, [[action.payload.pubkey, action.payload.eventId]]);
     },
     indexSpaceFeed(
       state,
       action: PayloadAction<{ contextId: string; eventId: string }>,
     ) {
-      pushToIndex(
-        state.spaceFeeds,
-        action.payload.contextId,
-        action.payload.eventId,
-        FEED_INDEX_CAP,
-      );
+      addToFeeds(state, state.spaceFeeds, [[action.payload.contextId, action.payload.eventId]]);
     },
     clearSpaceFeed(state, action: PayloadAction<string>) {
       delete state.spaceFeeds[action.payload];
@@ -325,9 +336,9 @@ export const eventsSlice = createSlice({
     // ── Batched index reducers (eventPipeline flush) ──────────────────
     // One dispatch applies many index entries, collapsing burst-path
     // dispatch density. Each mirrors its single-item counterpart above
-    // and reuses pushToIndex, so cap/dedup behaviour is identical.
+    // and uses the same helper, so cap/dedup behaviour is identical.
     indexNotes(state, action: PayloadAction<{ pubkey: string; eventId: string }[]>) {
-      for (const it of action.payload) pushToIndex(state.notesByAuthor, it.pubkey, it.eventId, AUTHOR_INDEX_CAP);
+      addToFeeds(state, state.notesByAuthor, action.payload.map((it) => [it.pubkey, it.eventId]));
     },
     indexReplies(state, action: PayloadAction<{ parentEventId: string; eventId: string }[]>) {
       for (const it of action.payload) pushToIndex(state.replies, it.parentEventId, it.eventId, ENGAGEMENT_INDEX_CAP);
@@ -360,7 +371,7 @@ export const eventsSlice = createSlice({
       for (const it of action.payload) pushToIndex(state.musicAlbums, it.contextId, it.eventId, MEDIA_INDEX_CAP);
     },
     indexSpaceFeeds(state, action: PayloadAction<{ contextId: string; eventId: string }[]>) {
-      for (const it of action.payload) pushToIndex(state.spaceFeeds, it.contextId, it.eventId, FEED_INDEX_CAP);
+      addToFeeds(state, state.spaceFeeds, action.payload.map((it) => [it.contextId, it.eventId]));
     },
     /** Locally hide a message (delete for me) */
     hideMessage(state, action: PayloadAction<string>) {
@@ -425,31 +436,35 @@ export const eventsSlice = createSlice({
     trackDeletedNote(state, action: PayloadAction<string>) {
       state.deletedNoteIds[action.payload] = true;
     },
-    /** Track a deleted addressable ID with its deletion timestamp.
-     *  Events with created_at <= deletedAt are rejected on re-delivery. */
-    trackDeletedAddr(state, action: PayloadAction<{ addr: string; deletedAt: number }>) {
-      const prev = state.deletedAddrIds[action.payload.addr] ?? 0;
-      state.deletedAddrIds[action.payload.addr] = Math.max(prev, action.payload.deletedAt);
-    },
-    /** Bulk restore deleted addressable IDs from persisted deletion events on startup */
-    restoreDeletedAddrIds(state, action: PayloadAction<Record<string, number>>) {
+    /** Track deleted addressable IDs with their deletion timestamps.
+     *  Events with created_at <= the timestamp are rejected on re-delivery.
+     *  All of one event at once: each change copies the whole record. */
+    trackDeletedAddrs(state, action: PayloadAction<Record<string, number>>) {
       for (const [addr, ts] of Object.entries(action.payload)) {
         const prev = state.deletedAddrIds[addr] ?? 0;
         state.deletedAddrIds[addr] = Math.max(prev, ts);
       }
     },
-    /** Record a kind:5 whose target is not yet known. Applied (with an author
-     *  check) only when the target event arrives. (#21) */
-    trackPendingDeletion(state, action: PayloadAction<{ eventId: string; deleter: string }>) {
-      const { eventId, deleter } = action.payload;
-      const existing = state.pendingDeletions[eventId];
-      if (existing) {
-        if (!existing.includes(deleter)) existing.push(deleter);
-        return;
+    /** Record a kind:5 whose targets are not yet known. Applied (with an author
+     *  check) only when a target event arrives. (#21) */
+    trackPendingDeletions(state, action: PayloadAction<{ eventIds: string[]; deleter: string }>) {
+      const { pendingDeletions } = state;
+      const { eventIds, deleter } = action.payload;
+      for (const id of eventIds) {
+        if (!pendingDeletions[id]) pendingDeletions[id] = [deleter];
+        else if (!pendingDeletions[id].includes(deleter)) pendingDeletions[id].push(deleter);
       }
-      const keys = Object.keys(state.pendingDeletions);
-      if (keys.length >= PENDING_DELETION_CAP) delete state.pendingDeletions[keys[0]];
-      state.pendingDeletions[eventId] = [deleter];
+      for (const id of Object.keys(pendingDeletions).slice(0, -PENDING_DELETION_CAP)) delete pendingDeletions[id];
+    },
+    /** Bulk version for the deletions saved by earlier sessions, at startup.
+     *  In order of rising worth: over the cap, the first ones go. */
+    restorePendingDeletions(state, action: PayloadAction<Record<string, string[]>>) {
+      // A Map, because an id is whatever somebody wrote in a tag: "constructor" too.
+      const all = new Map(Object.entries(action.payload));
+      for (const [id, deleters] of Object.entries(state.pendingDeletions)) {
+        all.set(id, [...new Set([...(all.get(id) ?? []), ...deleters])]);
+      }
+      state.pendingDeletions = Object.fromEntries([...all].slice(-PENDING_DELETION_CAP));
     },
     clearPendingDeletion(state, action: PayloadAction<string>) {
       delete state.pendingDeletions[action.payload];
@@ -505,8 +520,8 @@ export const {
   indexEditedMessage,
   unindexEditedMessage,
   trackDeletedNote,
-  trackDeletedAddr,
-  restoreDeletedAddrIds,
-  trackPendingDeletion,
+  trackDeletedAddrs,
+  trackPendingDeletions,
+  restorePendingDeletions,
   clearPendingDeletion,
 } = eventsSlice.actions;

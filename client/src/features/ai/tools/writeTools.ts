@@ -29,14 +29,26 @@ function openPendingCount(conversationId: string): number {
   ).length;
 }
 
-function register(write: Omit<PendingWrite, "id" | "status" | "createdAt">): string {
-  if (openPendingCount(write.conversationId) >= MAX_OPEN_PENDING) {
+/** What a tool says about its draft. Which call it belongs to comes from the call. */
+type Draft = Omit<
+  PendingWrite,
+  "id" | "status" | "createdAt" | "conversationId" | "messageId" | "toolCallId"
+>;
+
+function register(ctx: ToolContext, write: Draft): string {
+  // A call that was stopped or timed out has already been reported as failed:
+  // finishing late must not leave a draft waiting to be signed.
+  if (ctx.signal?.aborted) throw new Error("This call was stopped; nothing was drafted.");
+  if (openPendingCount(ctx.conversationId) >= MAX_OPEN_PENDING) {
     throw new Error(
       "There are already several drafts waiting for the user's approval. Ask them to review those before drafting more.",
     );
   }
   const pending: PendingWrite = {
     ...write,
+    conversationId: ctx.conversationId,
+    messageId: ctx.messageId,
+    toolCallId: ctx.toolCallId,
     id: nanoid(),
     status: "pending",
     createdAt: Date.now(),
@@ -60,13 +72,10 @@ const publish_note: ToolDef = {
     required: ["content"],
   },
   access: "write",
-  run(args, ctx: ToolContext) {
+  run(args, ctx) {
     const content = clampContent(args.content);
     if (!content.trim()) return { output: "Error: empty note content." };
-    const id = register({
-      toolCallId: ctx.toolCallId,
-      conversationId: ctx.conversationId,
-      messageId: ctx.messageId,
+    const id = register(ctx, {
       kind: "note",
       summary: "Post a public note",
       content,
@@ -94,10 +103,7 @@ const reply_to: ToolDef = {
     const target = store.getState().events.entities[eventId];
     if (!target) return { output: "Error: that note isn't loaded; can't reply." };
     if (!content.trim()) return { output: "Error: empty reply content." };
-    const id = register({
-      toolCallId: ctx.toolCallId,
-      conversationId: ctx.conversationId,
-      messageId: ctx.messageId,
+    const id = register(ctx, {
       kind: "reply",
       summary: `Reply to ${displayName(target.pubkey)}`,
       content,
@@ -130,10 +136,7 @@ const send_dm: ToolDef = {
         output:
           "Error: couldn't resolve that recipient. Provide an npub/hex pubkey, or the name of an existing contact.",
       };
-    const id = register({
-      toolCallId: ctx.toolCallId,
-      conversationId: ctx.conversationId,
-      messageId: ctx.messageId,
+    const id = register(ctx, {
       kind: "dm",
       summary: `DM ${recipient.label}`,
       content,
@@ -174,10 +177,7 @@ const post_to_space: ToolDef = {
     const chatChannel = chatChannels.find((c) => offersPosting(rights, c));
     if (chatChannels.length > 0 && !chatChannel)
       return { output: "Error: the user can't post in that space's chat channels." };
-    const id = register({
-      toolCallId: ctx.toolCallId,
-      conversationId: ctx.conversationId,
-      messageId: ctx.messageId,
+    const id = register(ctx, {
       kind: "space_message",
       summary: `Post to ${space.name}`,
       content,
@@ -207,10 +207,7 @@ const publish_article: ToolDef = {
     const title = clampTitle(args.title);
     const content = clampContent(args.content, 20000);
     if (!title || !content.trim()) return { output: "Error: article needs a title and body." };
-    const id = register({
-      toolCallId: ctx.toolCallId,
-      conversationId: ctx.conversationId,
-      messageId: ctx.messageId,
+    const id = register(ctx, {
       kind: "article",
       summary: `Publish article: ${title}`,
       title,

@@ -443,5 +443,33 @@ describe("operator notification", () => {
     expect(text).not.toContain("private words");
     expect(text).not.toContain("hash");
   });
+
+  it("webhook text keeps a reported address inside its code span", async () => {
+    const text = await webhookMessage({
+      id: "abc123",
+      source: "http",
+      reporterPubkey: null,
+      reporterIpHash: null,
+      targetType: "track",
+      targetEventId: null,
+      targetCoordinate: `31683:${LUNA.pubkey}:a\`b\r\n**bold** @everyone`,
+      targetPubkey: null,
+      targetKind: 31683,
+      targetContext: null,
+      category: "spam",
+      note: null,
+      reportEventId: null,
+      status: "open",
+      resolution: null,
+      resolutionNote: null,
+      resolvedBy: null,
+      createdAt: new Date(),
+      resolvedAt: null,
+      triage: null,
+    });
+    const lines = text.split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toBe(`coordinate: \`31683:${LUNA.pubkey}:a?b??**bold** @everyone\``);
+  });
 });
 

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { SlidersHorizontal, X } from "lucide-react";
 import { useAppSelector } from "../../store/hooks";
-import { OnboardingFlow } from "./OnboardingFlow";
+import { OnboardingFlow } from "./lazyModals";
 
 interface OnboardingBannerProps {
   spaceId: string;

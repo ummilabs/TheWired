@@ -49,6 +49,12 @@ describe("resolveEmbedRef — inline note-embed resolver", () => {
     expect(r!.relays).toEqual(expect.arrayContaining(PROFILE_RELAYS));
   });
 
+  it("takes three hints at most from a post that names many", () => {
+    const relays = ["wss://10.1.2.3", ...Array.from({ length: 50 }, (_, i) => `wss://r${i}.example.com`)];
+    const r = resolveEmbedRef({ id: ID, relays });
+    expect(r!.relays).toEqual([...PROFILE_RELAYS, "wss://r0.example.com", "wss://r1.example.com", "wss://r2.example.com"]);
+  });
+
   it("falls back to PROFILE_RELAYS when every hint is unsafe", () => {
     const r = resolveEmbedRef({ id: ID, relays: ["wss://10.1.2.3"] });
     expect(r!.relays).toEqual(PROFILE_RELAYS);

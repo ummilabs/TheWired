@@ -231,15 +231,35 @@ describe("relay manager — NIP-42 ingest role (own relay)", () => {
     expect(reqFrames(own).map((r) => r[1])).not.toContain("ingester-reports");
     own.simulateMessage(["OK", ev.id, true, ""]);
     await tick();
-    const reqs = reqFrames(own);
-    expect(reqs.map((r) => r[1])).toEqual([
+    const reqs = reqFrames(own).slice(-2);
+    expect(reqs.map((r) => r[1])).toEqual(["ingester-wraps", "ingester-reports"]);
+    expect((reqs[0][2] as { kinds: number[] }).kinds).toEqual([1059]);
+    expect((reqs[1][2] as { kinds: number[] }).kinds).toEqual([1984]);
+  });
+
+  it("asks again, once, for what it asked before it had answered the challenge", async () => {
+    // The relay serves space events to the ingest role only, and decides who is
+    // asking when the REQ arrives: what was said in spaces during a restart was
+    // left out whenever the REQ was faster than the challenge.
+    await startManager();
+    const own = await waitForWs(config.relayUrl);
+    own.simulateOpen();
+    await tick();
+    own.simulateMessage(["AUTH", "challenge-late"]);
+    await tick();
+    const frames = own.sent.map((s) => JSON.parse(s));
+    expect(frames.map((f) => (f[0] === "REQ" ? f[1] : f[0]))).toEqual([
       "ingester",
       "ingester-music-backfill",
-      "ingester-wraps",
-      "ingester-reports",
+      "AUTH",
+      "ingester",
     ]);
-    expect((reqs[2][2] as { kinds: number[] }).kinds).toEqual([1059]);
-    expect((reqs[3][2] as { kinds: number[] }).kinds).toEqual([1984]);
+    expect(frames[3]).toEqual(frames[0]);
+
+    own.simulateMessage(["OK", frames[2][1].id, true, ""]);
+    own.simulateMessage(["AUTH", "challenge-again"]);
+    await tick();
+    expect(reqFrames(own).filter((r) => r[1] === "ingester")).toHaveLength(2);
   });
 
   it("logs the own-relay connect and the ingest AUTH acceptance", async () => {
@@ -374,12 +394,7 @@ describe("relay manager — NIP-42 ingest role (own relay)", () => {
     const a2 = second.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "AUTH")!;
     second.simulateMessage(["OK", a2[1].id, true, ""]);
     await tick();
-    expect(reqFrames(second).map((r) => r[1])).toEqual([
-      "ingester",
-      "ingester-music-backfill",
-      "ingester-wraps",
-      "ingester-reports",
-    ]);
+    expect(reqFrames(second).slice(-2).map((r) => r[1])).toEqual(["ingester-wraps", "ingester-reports"]);
   });
 
   it("ignores AUTH challenges when no ingest key is configured (legacy path)", async () => {
@@ -511,6 +526,24 @@ describe("relay manager — per-relay cursor", () => {
     expect(await getRedis().get(key)).toBe("1234567");
     // The own-relay cursor key is untouched (separate from externals).
     expect(await getRedis().get("ingester:last_seen")).not.toBe("1234567");
+  });
+
+  it("never asks from a time that is still to come, nor keeps one", async () => {
+    const url = "wss://ext.ahead";
+    const key = `ingester:last_seen:${Buffer.from(url).toString("base64url")}`;
+    const now = () => Math.floor(Date.now() / 1000);
+    await getRedis().set(key, String(now() + 86_400));
+    await insertSpaceWithRelay("spaceA", url);
+    await startManager();
+    const ext = await waitForWs(url);
+    ext.simulateOpen();
+    await tick();
+    const [chat] = reqFrames(ext).filter((r) => r[1] === "ext-chat");
+    expect((chat[2] as { since: number }).since).toBeLessThanOrEqual(now());
+
+    ext.simulateMessage(["EVENT", "ext-chat", { id: "e2", pubkey: "relaykey", kind: 9, created_at: now() + 86_400, tags: [["h", "spaceA"]], content: "", sig: "s" }]);
+    await tick();
+    expect(Number(await getRedis().get(key))).toBeLessThanOrEqual(now());
   });
 });
 

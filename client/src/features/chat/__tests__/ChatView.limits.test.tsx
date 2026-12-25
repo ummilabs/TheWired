@@ -12,6 +12,7 @@ import type { MyRights } from "@/features/spaces/postingLimits";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { VirtualViewport, virtualListSettled } from "@/__tests__/helpers/virtualList";
+import { resetRetainedStateForTests } from "@/hooks/useRetainedState";
 
 const ME = "aa".repeat(32);
 const NOW = 1_800_000_000;
@@ -23,7 +24,7 @@ const t = vi.hoisted(() => ({
   editing: null as { event: NostrEvent; displayContent: string } | null,
   hasAttachments: false,
   divert: undefined as ((file: File) => boolean) | undefined,
-  send: vi.fn(),
+  send: vi.fn(async () => {}),
   resend: vi.fn(),
   discard: vi.fn(),
 }));
@@ -147,6 +148,7 @@ const type = (text: string) => fireEvent.change(box(), { target: { value: text }
 const pressEnter = () => fireEvent.keyDown(box(), { key: "Enter" });
 
 beforeEach(() => {
+  resetRetainedStateForTests();
   // The clock only: the list needs its timers to settle.
   vi.useFakeTimers({ now: NOW * 1000, toFake: ["Date"], shouldAdvanceTime: true });
   t.rights = { isAdmin: false, space: ["SEND_MESSAGES", "ATTACH_FILES", "ADD_REACTIONS"], channels: {} };

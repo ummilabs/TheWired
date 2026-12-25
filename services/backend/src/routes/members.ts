@@ -27,6 +27,9 @@ const memberListQuery = z.object({
 const feedSourcesBody = z.object({
   pubkeys: z.array(hexId).min(1).max(100),
 });
+/** Feed sources of one space. Every member's client asks relays for all of
+ *  them in one filter. */
+const MAX_FEED_SOURCES = 500;
 const feedSourceDeleteParams = z.object({ id: nonEmptyString, pubkey: hexId });
 
 export const membersRoutes: FastifyPluginAsync = async (server) => {
@@ -67,8 +70,8 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
 
   /** POST /:id/members/me — Join a listed space (adds the authenticated user as a member) */
   server.post<{ Params: { id: string } }>("/:id/members/me", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(idParams, request.params, reply);
     if (!params) return;
@@ -144,8 +147,8 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
 
   /** DELETE /:id/members/me — Leave a space (removes the authenticated user's membership) */
   server.delete<{ Params: { id: string } }>("/:id/members/me", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(idParams, request.params, reply);
     if (!params) return;
@@ -200,14 +203,27 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
       });
     }
 
-    // Insert feed sources (ignore duplicates)
-    for (const pk of new Set(body.pubkeys)) {
-      await db
-        .insert(spaceFeedSources)
-        .values({ spaceId: id, pubkey: pk })
-        .onConflictDoNothing();
+    const list = await db.transaction(async (tx) => {
+      // One writer per space at a time, so that two requests cannot both find
+      // room for the last places.
+      await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, id)).for("update");
+      const current = await tx
+        .select({ pubkey: spaceFeedSources.pubkey })
+        .from(spaceFeedSources)
+        .where(eq(spaceFeedSources.spaceId, id));
+      const known = new Set(current.map((r) => r.pubkey));
+      const added = [...new Set(body.pubkeys)].filter((pk) => !known.has(pk));
+      if (added.length === 0) return [...known];
+      if (known.size + added.length > MAX_FEED_SOURCES) return null;
+      await tx.insert(spaceFeedSources).values(added.map((pk) => ({ spaceId: id, pubkey: pk })));
+      return [...known, ...added];
+    });
+    if (!list) {
+      return reply.status(400).send({
+        error: `A space can have at most ${MAX_FEED_SOURCES} feed sources`,
+        code: "FEED_SOURCE_LIMIT",
+      });
     }
-
     notifySpaceChanged(id, "feed");
     return { data: await feedSourcesIn(id) };
   });

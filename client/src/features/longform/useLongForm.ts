@@ -29,10 +29,18 @@ export function parseLongFormEvent(event: NostrEvent): LongFormArticle {
   };
 }
 
-/** An article in the shape `ContentWarning` takes an event. */
-export function articleWarning(article: LongFormArticle): { id: string; tags: string[][] } {
+/** An article in the shape `Muted` and `ContentWarning` take an event. */
+export function articleEvent(article: LongFormArticle): { id: string; pubkey: string; tags: string[][]; content: string } {
+  const { eventId, pubkey, title, summary, content, hashtags, contentWarning } = article;
   return {
-    id: article.eventId,
-    tags: article.contentWarning === undefined ? [] : [["content-warning", article.contentWarning]],
+    id: eventId,
+    pubkey,
+    tags: [
+      ["title", title],
+      ["summary", summary ?? ""],
+      ...hashtags.map((t) => ["t", t]),
+      ...(contentWarning === undefined ? [] : [["content-warning", contentWarning]]),
+    ],
+    content,
   };
 }

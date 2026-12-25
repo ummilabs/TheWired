@@ -3,6 +3,8 @@ import { spaceActivityDaily, memberEngagement } from "../db/schema/analytics.js"
 import { sql } from "drizzle-orm";
 import { startLockedInterval } from "../lib/workerLock.js";
 import { recordJobFailure } from "../lib/metrics/index.js";
+import { notSuspended } from "../services/engagement.js";
+import { notBanned } from "../services/spaceStanding.js";
 
 /** Lock + metric names of the two passes. */
 const DAILY_JOB = "analyticsDailyAggregation";
@@ -216,20 +218,27 @@ export async function runDailyAggregation(): Promise<void> {
  * every space is LEFT JOINed against the aggregate so spaces with no activity
  * in the window are zeroed rather than left stale. The IS DISTINCT FROM guard
  * skips rewriting rows whose values are unchanged.
+ *
+ * What somebody wrote before they were banned from the space, or suspended, does
+ * not count: these numbers are shown on Discover and decide a space's place
+ * there. The daily history above keeps everything, it is a record.
  */
 export async function refreshRollingStats(): Promise<void> {
   try {
     const windowStart = Math.floor(Date.now() / 1000) - 86_400;
+    const author = sql`e.pubkey`;
     await db.execute(
       sql`WITH agg AS (
             SELECT
               h_tag,
               COUNT(*) FILTER (WHERE kind IN (1, 9))::int AS message_count,
               COUNT(DISTINCT pubkey) FILTER (WHERE kind IN (1, 9))::int AS unique_authors
-            FROM relay.events
+            FROM relay.events e
             WHERE created_at >= ${windowStart}
               AND kind IN (1, 9)
               AND h_tag IS NOT NULL
+              AND ${await notSuspended(author)}
+              AND ${notBanned(sql`e.h_tag`, author)}
             GROUP BY h_tag
           )
           UPDATE app.spaces AS s

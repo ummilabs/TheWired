@@ -7,13 +7,14 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { db } from "../../src/db/connection.js";
-import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { nip19 } from "nostr-tools";
 import {
+  deleteProfiles,
+  deleteRelayEventsBySlugPrefix,
   ensureRelayEventsTable,
   insertMusicEvent,
-  deleteRelayEventsBySlugPrefix,
+  insertProfile,
 } from "../helpers/relayEvents.js";
 import { LUNA } from "../helpers/testUsers.js";
 
@@ -51,6 +52,7 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await deleteRelayEventsBySlugPrefix(SLUG);
+  await deleteProfiles([LUNA.pubkey]);
   await closeTestServer();
 });
 
@@ -142,13 +144,11 @@ describe("GET /music/:type/:pubkey/:slug — OG share pages", () => {
 });
 
 describe("GET /profile/:pubkey — OG share page", () => {
-  it("renders the cached profile name and picture", async () => {
-    await db.insert(cachedProfiles).values({
-      pubkey: LUNA.pubkey,
+  it("renders the profile's name and picture", async () => {
+    await insertProfile(LUNA.pubkey, {
       name: "luna",
-      displayName: "Luna Vega",
+      display_name: "Luna Vega",
       picture: "https://cdn.example.com/luna.jpg",
-      fetchedAt: Date.now(),
     });
 
     const res = await server.inject({
@@ -269,7 +269,7 @@ describe("share pages for the other universal-link paths", () => {
   });
 
   it("a bare npub renders the public profile; other entities are generic", async () => {
-    await db.insert(cachedProfiles).values({ pubkey: LUNA.pubkey, name: "luna", fetchedAt: Date.now() });
+    await insertProfile(LUNA.pubkey, { name: "luna" });
     const res = await server.inject({ method: "GET", url: `/e/${nip19.npubEncode(LUNA.pubkey)}` });
     expect(res.payload).toContain("<title>luna</title>");
     const other = await server.inject({ method: "GET", url: "/e/nevent1notreal" });

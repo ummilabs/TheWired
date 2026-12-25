@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Lock, Music, Upload, Search, LayoutGrid, List, RefreshCw, Play } from "lucide-react";
 import { useAppSelector } from "@/store/hooks";
 import { useEventsByIds } from "@/store/eventSelectors";
+import { selectMuteRules } from "@/lib/content/muted";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { TrackCard } from "./TrackCard";
 import { TrackRow } from "./TrackRow";
@@ -29,6 +30,7 @@ import {
   sortShelfNewest,
   type ShelfItem,
 } from "./shelf";
+import { canReleaseInto } from "./releaseListing";
 import type { TrackSortKey, AlbumSortKey, SortDir } from "@/types/music";
 import { EVENT_KINDS } from "@/types/nostr";
 import { parseChannelIdPart, selectActiveFeedAuthors } from "@/features/spaces/spaceSelectors";
@@ -42,7 +44,6 @@ type Tab = "all" | "tracks" | "albums" | "links";
 type ViewMode = "grid" | "list";
 
 const EMPTY_IDS: string[] = [];
-const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /** Album sort for the mixed "All" view follows the track sort where the keys overlap. */
 function albumKeyFor(trackKey: TrackSortKey): AlbumSortKey {
@@ -64,7 +65,7 @@ export function SpaceMusicView() {
     return id ? s.spaces.list.find((sp) => sp.id === id) : undefined;
   });
   const pubkey = useAppSelector((s) => s.identity.pubkey);
-  const muteList = useAppSelector((s) => s.identity.muteList);
+  const muted = useAppSelector(selectMuteRules);
   const allChannels = useAppSelector((s) => activeSpace ? s.spaces.channels[activeSpace.id] : undefined);
   const activeChannelIdPart = activeChannelId ? parseChannelIdPart(activeChannelId) : undefined;
   const activeChannel = allChannels?.find((c) => c.id === activeChannelIdPart);
@@ -95,14 +96,8 @@ export function SpaceMusicView() {
   const [inlineAlbumId, setInlineAlbumId] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
 
-  const mutedSet = useMemo<ReadonlySet<string>>(() => {
-    const s = new Set<string>();
-    for (const m of muteList) if (m.type === "pubkey") s.add(m.value);
-    return s.size ? s : EMPTY_SET;
-  }, [muteList]);
-
   // ── Shelf ────────────────────────────────────────────────────────────
-  const shelf = useMemo<ShelfItem[]>(() => {
+  const rows = useMemo<ShelfItem[]>(() => {
     const feedTracks = [];
     const feedAlbums = [];
     for (const event of feedEvents) {
@@ -129,18 +124,18 @@ export function SpaceMusicView() {
         posts,
         resolvedTracks: tracks,
         resolvedAlbums: albums,
-        muted: mutedSet,
+        muted,
         spaceId: activeSpace?.id,
       }),
     );
-  }, [feedEvents, feedAuthors, postEvents, deletedMessageIds, tracks, albums, mutedSet, activeSpace?.id, activeChannelIdPart]);
+  }, [feedEvents, feedAuthors, postEvents, deletedMessageIds, tracks, albums, muted, activeSpace?.id, activeChannelIdPart]);
 
   // Posted refs the catalog hasn't seen: ask the host relay once per ref.
   const requestedRefs = useRef(new Set<string>());
   useEffect(() => {
     const hostRelay = activeSpace?.hostRelay;
     if (!hostRelay) return;
-    const missing = pendingRefs(shelf).filter((ref) => !requestedRefs.current.has(ref));
+    const missing = pendingRefs(rows).filter((ref) => !requestedRefs.current.has(ref));
     if (missing.length === 0) return;
     const groups = new Map<string, string[]>();
     for (const ref of missing) {
@@ -154,9 +149,12 @@ export function SpaceMusicView() {
       return { kinds: [parseInt(kind, 10)], authors: [author], "#d": dTags };
     });
     void subscriptionManager.subscribeOnce({ filters, relayUrls: [hostRelay], priority: "view" });
-  }, [shelf, activeSpace?.hostRelay]);
+  }, [rows, activeSpace?.hostRelay]);
 
   // ── Derived lists ────────────────────────────────────────────────────
+  // A posted release that never arrives may be one this account can't see. It
+  // has no card, so it isn't counted either.
+  const shelf = useMemo(() => rows.filter((r) => r.kind !== "pending"), [rows]);
   const shelfForTab = tab === "all" ? collapseMemberTracks(shelf) : shelf;
   const trackRows = useMemo(
     () => shelfForTab.filter((r): r is Extract<ShelfItem, { kind: "track" }> => r.kind === "track"),
@@ -195,11 +193,11 @@ export function SpaceMusicView() {
 
   const allTrackCount = shelf.filter((r) => r.kind === "track").length;
   const hasContent = shelf.length > 0;
-  const isMember = !!pubkey && activeSpace?.mode === "read-write";
+  const canUpload = !!activeSpace && canReleaseInto(activeSpace, pubkey);
   // Where the space's settings don't let me post, say so in the button's place.
   const { rights } = usePermissions(activeSpace?.id ?? null);
   const blocked = postingBlock(rights, activeChannel);
-  const blockedNote = isMember && blocked && (
+  const blockedNote = canUpload && blocked && (
     <span role="status" className="flex items-center gap-1.5 text-xs text-muted">
       <Lock size={12} />
       {blocked}
@@ -218,6 +216,7 @@ export function SpaceMusicView() {
     return (
       <SpaceAlbumDetail
         albumId={inlineAlbumId}
+        spaceId={activeSpace?.id}
         onBack={() => setInlineAlbumId(null)}
       />
     );
@@ -233,6 +232,10 @@ export function SpaceMusicView() {
     />
   );
 
+  const loadMoreButton = (
+    <LoadMoreButton isLoading={meta.isLoadingMore} hasMore={meta.hasMore} onLoadMore={loadMore} error={meta.loadMoreError} />
+  );
+
   // Empty state
   if (!hasContent) {
     return (
@@ -242,7 +245,7 @@ export function SpaceMusicView() {
           {isCurated ? "Nothing on this shelf yet" : "No music yet from space members"}
         </p>
         {blockedNote}
-        {isMember && !blocked && (
+        {canUpload && !blocked && (
           <button
             onClick={() => setUploadOpen(true)}
             className="mt-1 flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-sm font-medium text-white hover:opacity-90 press-effect"
@@ -251,6 +254,7 @@ export function SpaceMusicView() {
             Upload Track
           </button>
         )}
+        {meta.hasMore && !meta.isRefreshing && loadMoreButton}
         {uploadModal}
       </div>
     );
@@ -370,7 +374,7 @@ export function SpaceMusicView() {
 
         {/* Upload */}
         {blockedNote}
-        {isMember && !blocked && (
+        {canUpload && !blocked && (
           <button
             onClick={() => setUploadOpen(true)}
             className="flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs text-soft transition-colors hover:border-faint hover:text-heading"
@@ -464,7 +468,7 @@ export function SpaceMusicView() {
           </div>
         )}
 
-        <LoadMoreButton isLoading={meta.isLoadingMore} hasMore={meta.hasMore} onLoadMore={loadMore} error={meta.loadMoreError} />
+        {loadMoreButton}
       </div>
 
       {uploadModal}

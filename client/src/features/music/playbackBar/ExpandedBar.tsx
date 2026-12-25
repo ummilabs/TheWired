@@ -23,6 +23,7 @@ import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { setBarMode, toggleNowPlaying, setActiveDetailId } from "@/store/slices/musicSlice";
 import { openRightPanelToTab, toggleRightPanel, setSidebarMode } from "@/store/slices/uiSlice";
 import { useLibrary } from "../useLibrary";
+import { CoverImage } from "../CoverImage";
 import { getTrackImage } from "../trackImage";
 import { useResolvedArtist, resolveArtistDetailTarget } from "../useResolvedArtist";
 import { ProgressBar } from "./ProgressBar";
@@ -126,7 +127,7 @@ export function ExpandedBar() {
               className="shrink-0 group relative"
             >
               {imageUrl ? (
-                <img
+                <CoverImage
                   src={imageUrl}
                   alt={currentTrack.title}
                   className="h-11 w-11 rounded-lg object-cover ring-1 ring-inset ring-border-light"

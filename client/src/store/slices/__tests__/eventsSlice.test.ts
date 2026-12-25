@@ -23,7 +23,9 @@ const {
   removeChatMessage,
   indexEditedMessage,
   trackDeletedNote,
-  trackDeletedAddr,
+  trackDeletedAddrs,
+  trackPendingDeletions,
+  restorePendingDeletions,
   clearSpaceFeed,
   indexNotes,
   indexReplies,
@@ -109,16 +111,42 @@ describe("eventsSlice", () => {
     expect(store.getState().events.spaceFeeds["space:notes"]).toEqual(["evt-1"]);
   });
 
-  it("caps space feed at 500 entries", () => {
+  it("caps space feed at 2000 entries", () => {
     const store = createTestStore();
-    // Add 501 events
-    for (let i = 0; i < 501; i++) {
-      store.dispatch(
-        indexSpaceFeed({ contextId: "space:notes", eventId: `evt-${i}` }),
-      );
-    }
+    store.dispatch(indexSpaceFeeds(Array.from({ length: 2000 }, (_, i) => ({ contextId: "space:notes", eventId: `evt-${i}` }))));
+    store.dispatch(indexSpaceFeed({ contextId: "space:notes", eventId: "evt-2000" }));
     const feed = store.getState().events.spaceFeeds["space:notes"];
-    expect(feed.length).toBeLessThanOrEqual(500);
+    expect(feed).toHaveLength(2000);
+    expect(feed).toContain("evt-2000");
+  });
+
+  it("a feed over the cap loses its oldest posts, not those that arrived first", () => {
+    const store = createTestStore();
+    // The newest first, as "Load more" brings them, and one more from now.
+    const posts = Array.from({ length: 2050 }, (_, i) => makeEvent({ id: `e${i}`, created_at: 1_000_000 - i }));
+    const now = makeEvent({ id: "now", created_at: 1_000_001 });
+    store.dispatch(addEvents([...posts, now]));
+    store.dispatch(indexSpaceFeeds(posts.map((e) => ({ contextId: "f:notes", eventId: e.id }))));
+    store.dispatch(indexNotes([...posts, now].map((e) => ({ pubkey: "pk-1", eventId: e.id }))));
+    expect(store.getState().events.spaceFeeds["f:notes"]).toEqual(posts.slice(0, 2000).map((e) => e.id));
+    expect(store.getState().events.notesByAuthor["pk-1"]).toEqual([...posts.slice(0, 1999), now].map((e) => e.id));
+
+    store.dispatch(indexSpaceFeed({ contextId: "f:notes", eventId: "now" }));
+    expect(store.getState().events.spaceFeeds["f:notes"]).toEqual([...posts.slice(0, 1999), now].map((e) => e.id));
+  });
+
+  it("also when many of them are from the same second", () => {
+    const store = createTestStore();
+    // Four posts a second, so the cap falls into the middle of one.
+    const posts = Array.from({ length: 2002 }, (_, i) => makeEvent({ id: `e${i}`, created_at: 1_000_000 - Math.floor((i + 2) / 4) }));
+    const live = Array.from({ length: 50 }, (_, i) => makeEvent({ id: `live${i}`, created_at: 1_000_001 + i }));
+    store.dispatch(addEvents([...posts, ...live]));
+    store.dispatch(indexSpaceFeeds(posts.map((e) => ({ contextId: "f:notes", eventId: e.id }))));
+    for (const e of live) store.dispatch(indexSpaceFeed({ contextId: "f:notes", eventId: e.id }));
+    const feed = store.getState().events.spaceFeeds["f:notes"];
+    expect(feed).toHaveLength(2000);
+    expect(feed.slice(0, 1940)).toEqual(posts.slice(0, 1940).map((e) => e.id));
+    expect(feed.slice(-50)).toEqual(live.map((e) => e.id));
   });
 
   it("clears space feed", () => {
@@ -180,14 +208,38 @@ describe("eventsSlice", () => {
 
   it("tracks deleted addressable IDs with max timestamp", () => {
     const store = createTestStore();
-    store.dispatch(trackDeletedAddr({ addr: "30023:pk:slug", deletedAt: 100 }));
+    store.dispatch(trackDeletedAddrs({ "30023:pk:slug": 100 }));
     expect(store.getState().events.deletedAddrIds["30023:pk:slug"]).toBe(100);
     // Higher timestamp overwrites
-    store.dispatch(trackDeletedAddr({ addr: "30023:pk:slug", deletedAt: 200 }));
+    store.dispatch(trackDeletedAddrs({ "30023:pk:slug": 200, "30023:pk:other": 5 }));
     expect(store.getState().events.deletedAddrIds["30023:pk:slug"]).toBe(200);
     // Lower timestamp does not overwrite
-    store.dispatch(trackDeletedAddr({ addr: "30023:pk:slug", deletedAt: 50 }));
-    expect(store.getState().events.deletedAddrIds["30023:pk:slug"]).toBe(200);
+    store.dispatch(trackDeletedAddrs({ "30023:pk:slug": 50 }));
+    expect(store.getState().events.deletedAddrIds).toEqual({ "30023:pk:slug": 200, "30023:pk:other": 5 });
+  });
+
+  it("restores saved deletions next to one that has already arrived, and drops the first ones over the cap", () => {
+    const store = createTestStore();
+    store.dispatch(trackPendingDeletions({ eventIds: ["both", "live-only"], deleter: "live" }));
+    const saved = Object.fromEntries(Array.from({ length: 4000 }, (_, i) => [`e${i}`, ["pk"]]));
+    store.dispatch(restorePendingDeletions({ ...saved, both: ["pk", "live"] }));
+    const pending = store.getState().events.pendingDeletions;
+    expect(Object.keys(pending)).toHaveLength(4000);
+    expect(pending.both).toEqual(["pk", "live"]);
+    expect(pending["live-only"]).toEqual(["live"]);
+    expect(pending.e1).toBeUndefined();
+    expect(pending.e2).toEqual(["pk"]);
+  });
+
+  it("remembers who asked for each pending deletion, once each, and drops the first ones over the cap", () => {
+    const store = createTestStore();
+    const all = Array.from({ length: 4000 }, (_, i) => `e${i}`);
+    store.dispatch(trackPendingDeletions({ eventIds: all, deleter: "one" }));
+    store.dispatch(trackPendingDeletions({ eventIds: ["e0", "e5"], deleter: "two" }));
+    store.dispatch(trackPendingDeletions({ eventIds: ["e5", "new", "newer"], deleter: "two" }));
+    const pending = store.getState().events.pendingDeletions;
+    expect(Object.keys(pending)).toEqual([...all.slice(2), "new", "newer"]);
+    expect(pending).toMatchObject({ e5: ["one", "two"], new: ["two"], e2: ["one"] });
   });
 
   // ─── removeChatMessage ─────────────────────────
@@ -289,17 +341,17 @@ describe("eventsSlice — batched index reducers", () => {
     expect(store.getState().events.chatMessages["g2"]).toEqual(["m2"]);
   });
 
-  it("indexSpaceFeeds enforces the 500-cap within a single batch", () => {
+  it("indexSpaceFeeds enforces the 2000-cap within a single batch", () => {
     const store = createTestStore();
-    const items = Array.from({ length: 501 }, (_, i) => ({
+    const items = Array.from({ length: 2001 }, (_, i) => ({
       contextId: "space:notes",
       eventId: `e${i}`,
     }));
     store.dispatch(indexSpaceFeeds(items));
     const feed = store.getState().events.spaceFeeds["space:notes"];
-    expect(feed).toHaveLength(500);
+    expect(feed).toHaveLength(2000);
     // Oldest trimmed, newest kept
-    expect(feed[feed.length - 1]).toBe("e500");
+    expect(feed[feed.length - 1]).toBe("e2000");
     expect(feed).not.toContain("e0");
   });
 });
@@ -342,15 +394,14 @@ describe("eventsSlice — engagement index cap (300)", () => {
 
 // B1 — bound the previously-uncapped recoverable indices, but NEVER chat.
 describe("eventsSlice — recoverable index caps (B1)", () => {
-  it("caps notesByAuthor at 1000 (newest kept, oldest trimmed)", () => {
+  it("caps notesByAuthor at 2000 (newest kept, oldest trimmed)", () => {
     const store = createTestStore();
-    for (let i = 0; i < 1100; i++) {
-      store.dispatch(indexNote({ pubkey: "author", eventId: `n${i}` }));
-    }
+    store.dispatch(indexNotes(Array.from({ length: 2050 }, (_, i) => ({ pubkey: "author", eventId: `n${i}` }))));
+    store.dispatch(indexNote({ pubkey: "author", eventId: "n2050" }));
     const notes = store.getState().events.notesByAuthor["author"];
-    // PRE-fix: notesByAuthor was uncapped → length 1100 (unbounded growth).
-    expect(notes).toHaveLength(1000);
-    expect(notes[notes.length - 1]).toBe("n1099");
+    // PRE-fix: notesByAuthor was uncapped (unbounded growth).
+    expect(notes).toHaveLength(2000);
+    expect(notes[notes.length - 1]).toBe("n2050");
     expect(notes).not.toContain("n0");
   });
 

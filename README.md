@@ -2,7 +2,7 @@
 
 Decentralized Nostr-native media platform -- streaming, messaging, music, voice/video calls, long-form content, zaps, an AI assistant, and self-hostable spaces in a desktop app. Built with Tauri v2, React 19, and the Nostr protocol.
 
-Current version: **v0.7.2**. Auto-updating Tauri desktop app with macOS, Windows, and Linux builds.
+Auto-updating Tauri desktop app with macOS, Windows, and Linux builds: see [Releases](https://github.com/ummilabs/TheWired/releases) for the current version.
 
 ## Architecture
 
@@ -20,7 +20,7 @@ Current version: **v0.7.2**. Auto-updating Tauri desktop app with macOS, Windows
 | LiveKit | - | 7880 | WebRTC SFU for voice/video channels |
 | Embedded Relay | Rust (in-client) | 7787 | Optional self-hosted NIP-29 relay running in-process (SQLite), exposed via Cloudflare tunnel |
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design document. Feature deep-dives: [docs/AI_ENGINE.md](./docs/AI_ENGINE.md), [docs/DECENTRALIZED_SPACES.md](./docs/DECENTRALIZED_SPACES.md), [docs/NIP17_GROUP_ROOMS.md](./docs/NIP17_GROUP_ROOMS.md), [docs/DM_WIRE_CONTRACT.md](./docs/DM_WIRE_CONTRACT.md), [docs/E2EE_CALLS.md](./docs/E2EE_CALLS.md), [docs/MEDIA_STORAGE.md](./docs/MEDIA_STORAGE.md), [docs/MUSIC_VISIBILITY.md](./docs/MUSIC_VISIBILITY.md), [docs/MUSIC_LIBRARY_SYNC.md](./docs/MUSIC_LIBRARY_SYNC.md).
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design document. Feature deep-dives: [docs/AI_ENGINE.md](./docs/AI_ENGINE.md), [docs/DECENTRALIZED_SPACES.md](./docs/DECENTRALIZED_SPACES.md), [docs/NIP17_GROUP_ROOMS.md](./docs/NIP17_GROUP_ROOMS.md), [docs/DM_WIRE_CONTRACT.md](./docs/DM_WIRE_CONTRACT.md), [docs/VOICE_CONTRACT.md](./docs/VOICE_CONTRACT.md), [docs/E2EE_CALLS.md](./docs/E2EE_CALLS.md), [docs/MEDIA_STORAGE.md](./docs/MEDIA_STORAGE.md), [docs/MUSIC_VISIBILITY.md](./docs/MUSIC_VISIBILITY.md), [docs/MUSIC_LIBRARY_SYNC.md](./docs/MUSIC_LIBRARY_SYNC.md).
 
 ## Requirements
 
@@ -136,22 +136,23 @@ DX, so `pnpm dev` is preferred for active development.
 | `pnpm dev:down` | Stop the managed app processes (infra stays up) |
 | `pnpm dev:down:infra` | Stop Postgres + Redis + Meilisearch |
 | `pnpm reports:list` / `show` / `resolve` / `lift` / `restore` | Operator CLI for the user-report queue (same service functions as the admin routes) |
+| `pnpm music:rebuild-index` | Write the music search index, its counts and the profile ranking fields again from Postgres. Host only: maintenance has no HTTP route |
 | `pnpm build` | Build all packages |
 | `pnpm typecheck` | TypeScript check all packages |
 | `cd client && pnpm tauri build` | Production desktop app bundle |
 
 ## Testing
 
-The project has a test suite covering every service plus the shared `core` package. Approximate sizes as of v0.7.2:
+The project has a test suite covering every service plus the shared `core` package. Approximate sizes in December 2026:
 
 | Suite | Tests | Needs |
 |-------|-------|-------|
-| `packages/core` (Vitest) | ~260 | Nothing |
-| Client (Vitest) | ~1,950 | Nothing |
-| Backend (Vitest + Fastify inject) | ~790 | PostgreSQL |
-| Gateway (Go) | 84 | Nothing |
-| Relay (Rust) | ~140 unit + ~60 integration | Integration tests need PostgreSQL |
-| Client E2E (Playwright) | 11 | Full stack |
+| `packages/core` (Vitest) | ~530 | Nothing |
+| Client (Vitest) | ~5,100 | Nothing |
+| Backend (Vitest + Fastify inject) | ~2,150 | PostgreSQL |
+| Gateway (Go) | ~200 | Nothing |
+| Relay (Rust) | ~400, and ~450 with the `embedded` feature | Integration tests need PostgreSQL |
+| Client E2E (Playwright) | ~25 | Full stack |
 
 ### Quick Start
 
@@ -296,11 +297,12 @@ TheWiredV1/
 │   │   │   ├── ai/                # Toggleable AI assistant: chat, multi-provider LLM, gated tools, artifacts
 │   │   │   ├── calling/           # 1:1 DM calls over a private LiveKit room (invite, controller, ringtone; frame E2EE)
 │   │   │   ├── chat/              # Kind:9 real-time chat, edits, context menu, GIFs, emoji
-│   │   │   ├── discover/          # /discover page: Spaces, Music, People segments + space preview panel
+│   │   │   ├── discover/          # /discover page: Spaces, Music, Posts, People segments + space preview panel
 │   │   │   ├── dm/                # NIP-17 encrypted DMs + group rooms, contacts, typing/receipts, friend list
 │   │   │   ├── emoji/             # Emoji picker, custom emoji sets
 │   │   │   ├── friends/           # Friends Feed virtual space (follow list aggregation, feed prefs)
 │   │   │   ├── identity/          # Login, multi-account switcher, profile card
+│   │   │   ├── links/             # Links that open the app (nostr:, thewired:)
 │   │   │   ├── listenTogether/    # Synced playback sessions (now playing, vote-skip, DJ transfer)
 │   │   │   ├── longform/          # Kind:30023 article reader + rich editor (drafts stay local in IndexedDB)
 │   │   │   ├── media/             # Video playback (HLS via hls.js) + shared MediaStage tile layout for calls/voice
@@ -321,6 +323,7 @@ TheWiredV1/
 │   │   │   │   ├── moderation/    # Ban/mute/kick, member context menu, audit log
 │   │   │   │   ├── notes/         # Thread view, quoted notes, reply composer
 │   │   │   │   └── settings/      # Tabbed Space Settings modal (incl. discovery listing request)
+│   │   │   ├── status/            # NIP-38 user statuses, and the "listening to" one from the player
 │   │   │   ├── voice/             # LiveKit voice/video channels, screen share, pre-join, device picker
 │   │   │   └── wallet/            # NIP-47 NWC wallet + NIP-57 zaps (ZapModal, walletManager, zap totals)
 │   │   ├── lib/
@@ -359,7 +362,7 @@ TheWiredV1/
 │   │       ├── services/          # Business logic (35 service modules)
 │   │       ├── workers/           # Background jobs (9 workers + ingestHandlers)
 │   │       ├── db/schema/         # Drizzle ORM tables (app schema, 40+ tables)
-│   │       ├── db/migrations/     # SQL migrations (0001-0035)
+│   │       ├── db/migrations/     # SQL migrations
 │   │       ├── middleware/        # Auth context, error handler, Blossom auth
 │   │       ├── scripts/           # Operator CLIs (reports) + backfills (transcodes, cover variants)
 │   │       └── lib/               # Redis, Meilisearch, Nostr utils, transcode, media tokens, SSRF guard
@@ -461,8 +464,8 @@ TheWiredV1/
 | 62 | NIP-62 | Request to vanish (the relay deletes the account's events and keeps them out) |
 | 1984 | NIP-56 | Reports (ingested by the backend into the moderation queue) |
 | 30311 | NIP-53 | Live streams (indexed; no player UI yet) |
-| 1311 | NIP-53 | Live chat (used in voice/video channels) |
-| 30312 / 10312 | NIP-53 | Interactive room metadata / room presence (voice channels) |
+| 30315 | NIP-38 | User statuses: what somebody is up to, and (off by default) what they are listening to |
+| 1311 | NIP-53 | Live chat (voice/video channels subscribe to it; nothing shows or sends it yet) |
 | 1059 | NIP-17 | Gift wraps (encrypted DMs, friend requests, call invites, group rooms) |
 | 13 | NIP-17 | Seals (intermediate encryption layer) |
 | 14 / 15 | NIP-17 | Rumors: DM message / encrypted file message |
@@ -539,7 +542,7 @@ Custom relay, backend API, gateway, infrastructure.
 - RBAC permission system with enforcement on write routes (invites, content, push)
 - Space directory with pagination, invite system, push notification infrastructure
 - `relayIngester` worker: full event indexing pipeline (profiles, chat, reactions, zaps, memberships, group metadata) into PostgreSQL + Redis + Meilisearch
-- `trendingComputer` worker: engagement scoring (zaps, reactions, views, comments, time decay) across 4 periods (1h/6h/24h/7d)
+- `trendingComputer` worker: what people engaged with in the last 24 hours (zaps, comments, reposts, reactions, plays, time decay), one list per kind of post
 - `profileRefresher` worker: stale profile re-fetch from relay every hour
 - `notificationDispatcher` worker: WebPush delivery with VAPID auth
 - `analyticsAggregator` worker: daily rollup of space activity and member engagement
@@ -661,7 +664,8 @@ Real-time voice and video via LiveKit SFU, plus 1:1 DM WebRTC calls.
 
 **Backend:**
 - `livekitService`: token generation, room management
-- `/voice` routes: `POST /voice/token` (room join), `GET /voice/rooms/:id/participants`, presence helpers
+- `/voice` routes: tokens for channels and calls, who is in a channel (`GET /voice/rooms/:spaceId`), kick and mute ([docs/VOICE_CONTRACT.md](./docs/VOICE_CONTRACT.md))
+- `temporaryChannelSweep` worker: removes a temporary channel after ten minutes without anybody in it
 - LiveKit service added to `docker-compose.yml` (port 7880, TURN on 7881/7882)
 - `config/livekit.yaml` for SFU configuration
 
@@ -686,23 +690,24 @@ Real-time voice and video via LiveKit SFU, plus 1:1 DM WebRTC calls.
 Content-addressed decentralized file storage built into the Fastify backend.
 
 - **BUD-01:** `GET/HEAD /<sha256>` blob retrieval with protected blob access
-- **BUD-02:** `PUT /upload`, `DELETE /<sha256>`, `GET /list/<pubkey>`
+- **BUD-02:** `PUT /upload`
+- **BUD-12:** `DELETE /<sha256>`, `GET /list/<pubkey>` (the signer's own)
 - **BUD-06:** `HEAD /upload` preflight
 - **BUD-11:** Kind 24242 auth tokens (signed Nostr events)
-- `app.blossom_blobs` table (migration 0018): SHA-256 keyed, visibility flags, owner pubkey
-- Client `lib/api/blossom.ts` + `blossomAuth.ts` for kind-24242 signed uploads
+- `app.blobs` table (migration 0018), one row per SHA-256, and `app.blob_owners` for who uploaded it
+- Client `lib/api/blossom.ts` + core `media/blossomAuth.ts` for kind-24242 signed uploads
 - Music uploads now write through Blossom storage layer (content-addressed)
 
 ### Phase 7: Discovery & Onboarding -- COMPLETE
 
 **Discover page (`/discover`):**
-- Originally four tabs (Spaces, Relays, Communities, People). Rebuilt in v0.7 as three segments, **Spaces, Music, People**, with a right-panel space preview. The Relays tab was retired and the Communities tab was never populated.
+- Originally four tabs (Spaces, Relays, Communities, People). Rebuilt in v0.7 as three segments, **Spaces, Music, People**, with a right-panel space preview. The Relays tab was retired and the Communities tab was never populated. **Posts** (notes, articles, pictures and videos) came later as a fourth segment.
 - Featured spaces (horizontal scroll), trending section, category chip filter, browse-all with search
-- `app.listing_requests`, `app.space_categories` (11 seeded), `app.relay_directory` tables
-- `discoveryService`: browse, featured, categories, listing submission/review, relay directory
-- `discoveryScoreComputer` worker (every 15 min): `members*2 + active24h*5 + messages24h + recency` scoring, auto-delist inactive spaces
+- `app.listing_requests`, `app.space_categories` (11 seeded) tables
+- `discoveryService`: browse, featured, categories, listing submission/review
+- `discoveryScoreComputer` worker (every 15 min): scores spaces by members, activity, zaps and age (`lib/ranking/`), auto-delist inactive spaces
 - `ADMIN_PUBKEYS` bypass, `MIN_LISTING_MEMBERS=5`, auto-approve path for 20+ members & 7+ days
-- `GET /discovery/spaces|spaces/featured|categories|relays`, `POST/PATCH /discovery/listing-requests`
+- `GET /discovery/spaces|spaces/featured|categories`, `POST/PATCH /discovery/listing-requests`
 
 **Onboarding:**
 - `ProfileWizard` (display name, about, picture)
@@ -748,6 +753,7 @@ Expanded from basic upload/playback into a full artist + release workflow.
 - **Auto-updater:** Tauri updater with branded overlay, runs on startup
 - **GitHub Releases CI:** Multi-platform builds (macOS, Windows, Linux ARM/x64) + signed updates
 - **NIP-05 identities:** `app.nip05_identities` table (migration 0017), `.well-known/nostr.json` route; one name is valid on thewired.app and soot.win (`NIP05_DOMAINS`), the profile's kind 0 picks which is shown
+- **Confirmed addresses:** the backend asks the domain of a profile's NIP-05 address whether it names that person (`app.nip05_checks`, migration 0064). The app shows a check mark on a confirmed address and hides one that names somebody else
 - **Custom branding:** Logo assets, landing page (Astro) set in Space Grotesk + Geist
 - **Resizable panels:** Drag handles between Sidebar / Center / RightPanel
 - **Collapsible sidebar:** Compact + expanded modes
@@ -838,15 +844,13 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 **Partial**
 - **Join from Discover:** only from the preview panel; list rows have no Join button or joined badge
 - **People segment:** NIP-05 browse, search and follow. No starter packs (kind:39089) or 2-hop follow suggestions.
-- **Trending / personalized feeds:** music trending has UI; the generic `/feeds/trending` and `/feeds/personalized` endpoints have none
+- **Trending / personalized feeds:** trending has UI for music and posts; the `/feeds/personalized` endpoint has none
 - **NIP-77 negentropy:** relay and client support it, but only the DM inbox uses it; channel and feed reconnects don't
 - **Custom emoji per space:** the picker, emoji reactions and emoji tags on send work, but the emoji-set subscription and `EmojiSetManager` are not mounted
-- **NIP-53:** live chat runs inside voice/video channels; there's no live-stream channel or player UI
+- **NIP-53:** voice/video channels subscribe to live chat, but there's no UI for it; no live-stream channel or player UI either
 
 **Not started**
-- **Meilisearch spaces index:** space search still uses SQL `ILIKE`
-- **Relay directory worker:** NIP-66 monitor ingestion + NIP-11 probing (the table and read route exist; nothing writes to them)
-- **`ingestHandlers`** for kind:10002 (relay usage counts) and kind:34550 (communities)
+- **`ingestHandlers`** for kind:34550 (communities)
 - **Communities:** NIP-72 moderated communities
 - **"Friends Are In":** spaces your follows are members of
 - **Command palette (Cmd+K):** global search overlay
@@ -868,8 +872,8 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 - **Video transcoding** and two-pass loudness measurement
 - **NIP-89 app handler registration**
 - **Plugin/extension API**
-- **Monitoring** (Prometheus + Grafana; today there are only health endpoints)
-- **`spamService` reputation model** (the table and service exist with no callers) and rate anomaly detection
+- **Monitoring dashboards.** The backend and the gateway export Prometheus metrics with example alert rules ([docs/METRICS.md](./docs/METRICS.md)); there are no dashboards.
+- **Rate anomaly detection**
 
 ## License
 

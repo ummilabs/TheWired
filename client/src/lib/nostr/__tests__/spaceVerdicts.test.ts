@@ -31,8 +31,12 @@ vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: { publish: vi.fn() } 
 vi.mock("../forgetSeen", () => ({ forgetSeenEvents: h.forget }));
 
 import { addEvent, indexChatMessage, indexEditedMessage } from "@/store/slices/eventsSlice";
+import { addTrack } from "@/store/slices/musicSlice";
 import { addReaction, selectMyReaction } from "@/store/slices/reactionsSlice";
+import { makeTrack } from "@/__tests__/fixtures/music";
+import { momentLabel } from "@/features/spaces/postingLimits";
 import { publishOutbox } from "../publishOutbox";
+import { noteRefusal } from "../publishRefusals";
 import {
   awaitNewVerdict,
   confirmSpacePost,
@@ -69,7 +73,7 @@ function send(event: NostrEvent, shown = event, key = GENERAL) {
   h.store.dispatch(indexChatMessage({ groupId: key, eventId: event.id }));
 }
 const answer = (event: NostrEvent, message?: string, relay = HOST) =>
-  publishOutbox.handleOK(event.id, !message, relay, message);
+  message ? noteRefusal(event.id, message, relay) : publishOutbox.handleOK(event.id, true, relay);
 
 const inChannel = (key = GENERAL) => h.store.getState().events.chatMessages[key] ?? [];
 const refused = (key = GENERAL) => h.store.getState().spacePosts.refused[key] ?? [];
@@ -331,5 +335,72 @@ describe("confirmSpacePost", () => {
     await expect(confirmSpacePost(e.id)).resolves.toBeUndefined();
     expect(wasRefused(e.id)).toBe(false);
     expect(inChannel()).toContain(e.id);
+  });
+});
+
+describe("a release that the space's relay refuses", () => {
+  const release = () => post({ kind: EVENT_KINDS.MUSIC_TRACK, tags: [["d", `track-${n}`], ["title", "Night Drive"], ["h", "s1"]] });
+  const keep = ({ id, tags }: NostrEvent) => h.store.dispatch(addTrack(makeTrack(ME, tags[0][1], { title: "Night Drive", eventId: id })));
+  /** What the bell says; the part of the app that says it is loaded on demand. */
+  const bell = async () => {
+    await vi.dynamicImportSettled();
+    return h.store.getState().notifications.notifications.map((said) => [said.title, said.body]);
+  };
+  const NOT_OUT = "“Night Drive” wasn't published";
+
+  it("stays on this device, and the bell says why it is nowhere else", async () => {
+    const e = release();
+    publishOutbox.record(e, [HOST]);
+    keep(e);
+    answer(e, NO);
+    expect(await bell()).toEqual([
+      [NOT_OUT, "The relay refused it: only admins can post in this channel. This version is only on this device."],
+    ]);
+    expect(h.deleteEvent).not.toHaveBeenCalled();
+    expect(refused()).toEqual([]);
+  });
+
+  it("is told once, also when the refusal came before it was kept here", async () => {
+    const e = release();
+    publishOutbox.record(e, [HOST]);
+    answer(e, NO);
+    expect(await bell()).toEqual([]);
+    keep(e);
+    takeBackIfRefused(e);
+    takeBackIfRefused(e);
+    expect((await bell()).map(([title]) => title)).toEqual([NOT_OUT]);
+  });
+
+  it("says until when I am muted as a time", async () => {
+    const e = release();
+    publishOutbox.record(e, [HOST]);
+    keep(e);
+    answer(e, "restricted: you are muted in this space until 1900000000");
+    expect(await bell()).toEqual([
+      [NOT_OUT, `You're muted in this space until ${momentLabel(1_900_000_000_000)}. This version is only on this device.`],
+    ]);
+  });
+
+  it("isn't told by the bell when the form it was sent from says so", async () => {
+    const e = release();
+    publishOutbox.record(e, [HOST]);
+    keep(e);
+    const confirmed = confirmSpacePost(e.id);
+    answer(e, NO);
+    await expect(confirmed).rejects.toThrow("Only admins can post in this channel.");
+    expect(await bell()).toEqual([]);
+  });
+
+  it("isn't said to be waiting once a mirror has it, though the space's own relay is silent", async () => {
+    vi.useFakeTimers();
+    const [taken, silent] = [release(), release()];
+    for (const e of [taken, silent]) {
+      publishOutbox.record(e, [HOST, MIRROR]);
+      keep(e);
+    }
+    answer(taken, undefined, MIRROR);
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.useRealTimers();
+    expect((await bell()).map(([, body]) => body)).toEqual(["No relay has answered. The app keeps trying for a day."]);
   });
 });

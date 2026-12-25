@@ -140,6 +140,7 @@
 | Comment | 1111 | NIP-22 | Regular | Replies to videos, articles, tracks |
 | Live Stream | 30311 | NIP-53 | Addressable | `streaming` URL (HLS m3u8), `status`, `p` tags with roles |
 | Live Chat | 1311 | NIP-53 | Regular | Chat tied to live stream via `a` tag |
+| User Status | 30315 | NIP-38 | Addressable | `d` = `general` or `music`, optional `r` link and `expiration`; an empty `content` clears it |
 | Zap Request | 9734 | NIP-57 | Regular | NOT published to relays; sent to lnurl callback |
 | Zap Receipt | 9735 | NIP-57 | Regular | Published by recipient's LN wallet |
 | NWC Info | 13194 | NIP-47 | Replaceable | Wallet capabilities/encryption negotiation |
@@ -387,8 +388,13 @@ ObjectStore: "events"
     - "by_created":   { keyPath: "created_at" }
     - "by_kind_time": { keyPath: ["kind", "created_at"] }
     - "by_group":     { keyPath: "group_id" }
-  TTL: 7 days regular events, 30 days addressable/replaceable
-  Max entries: 50,000 (LRU eviction)
+  TTL: 7 days regular events, 30 days addressable
+  Max: 50,000 rows and 200 million characters, the longest cached go first
+  Kept at any age: releases that exist only on this computer, own addressable
+  events and those of shared music projects, saved / filed / downloaded music,
+  kind:5 deletions (naming 2,000 events by the accounts here, 2,000 by others)
+  Not kept: messages of a space that no account on this computer is in any more
+  Upkeep: `lib/db/eviction.ts`, in small steps while the app is idle
 
 ObjectStore: "profiles"
   keyPath: "pubkey"
@@ -403,7 +409,8 @@ ObjectStore: "subscriptions"
 
 ObjectStore: "user_state"
   keyPath: "key"
-  Data: relay_list, follow_list, mute_list, bookmarks, groups, blossom_servers
+  Data: relay_list, follow_list, mute_list, bookmarks, groups, blossom_servers,
+        unsent messages (`<pubkey>:draft:<conversation>`; never of an encrypted space)
 ```
 
 ### 3.5 Redux Store Shape
@@ -505,6 +512,7 @@ interface RootState {
     contacts: Record<pubkey, { messages: DMMessage[]; unreadCount: number }>;
     activeConversation: string | null;
     processedWrapIds: string[];  // dedup relay echoes, capped at 3000
+    keyWrapIds: string[];        // those of them with a shared-project key
   };
 
   notifications: {
@@ -684,9 +692,12 @@ DMs use NIP-17 triple-layer encryption: **Gift Wrap (kind:1059) → Seal (kind:1
 - `lib/nostr/giftWrap.ts` -- Gift wrap creation and unwrapping
 - `lib/nostr/nip44.ts` -- NIP-44 encrypt/decrypt dispatcher (NIP-07 or Tauri)
 - `lib/nostr/pipeline/giftWrapHandler.ts` -- `handleGiftWrap()` decrypts and routes the rumor; `pipeline/friendWraps.ts` and `pipeline/callWraps.ts` hold the friend-request and call-signalling handlers
+- `lib/nostr/dmPlacement.ts` -- Which conversation a message belongs to: asks core's `placeDM` with the rooms and the keys this account knows
 - `store/slices/dmSlice.ts` -- Redux state: contacts, messages, unread counts, active conversation
 - `features/dm/dmPersistence.ts` -- IndexedDB persistence (200 msgs/conversation, 3000 processedWrapIds cap)
 - `features/dm/dmService.ts` -- Send DM with optimistic local dispatch
+- `features/drafts/MessageComposer.tsx` -- The message box of DMs and space chat (`DMInput` and `ChatInput` wrap it and say how a message is sent)
+- `features/drafts/messageDrafts.ts` + `draftStorage.ts` -- Unsent messages, per account and conversation, in memory, across restarts and between browser tabs
 
 **Self-wraps:** Every sent DM publishes two gift wraps (one to recipient, one to self) so sent messages survive app reload.
 
@@ -737,8 +748,11 @@ Backend (relayIngester)
 - `features/notifications/osBadge.ts` + `useOsBadge.ts` -- Unread count on the dock / taskbar icon (desktop app)
 - `src-tauri/src/os_notifications.rs` -- macOS: caps how many of the app's notifications stay in Notification Center (each one waiting for a click costs a thread and a timer)
 - `src-tauri/src/background.rs` (+ `background/tray.rs`) -- Keep running when the window is closed: the native close handler (hide, ask first during a call, first-close hint), the Dock reopen, the Windows / Linux tray icon
-- `features/settings/backgroundMode.ts` + `backgroundStartup.ts` -- What the page tells that handler: the Settings → App choice and whether a call is live (started by `App` after the first paint)
+- `features/settings/backgroundMode.ts` + `backgroundStartup.ts` -- What the page tells that handler: the Settings → App choice and whether a call is live (started by `app/afterStart.ts` after the first paint)
 - `lib/windowHidden.ts` -- Tells `backgroundStartup.ts` when the window goes out of sight, so pending saves are written (a hidden window never unloads its page)
+- `src-tauri/src/window_state.rs` -- Puts the window back where it was at the last start, on a screen that is there now, before it is shown
+- `src-tauri/src/links.rs` + `features/links/` -- `nostr:` and `thewired:` links clicked in another program: kept in Rust until the page asks, then a route and nothing else
+- `src-tauri/src/dropped_files.rs` -- The page's only way to a file: the bytes of one that was just dropped on the window
 - `src-tauri/src/relaunch.rs` -- Restart after an update. On macOS: exit, then a helper opens the app once the old process is gone, so the Dock keeps one icon
 - `features/settings/NotificationSettingsTab.tsx` -- Toggles for mentions/DMs/followers/chat/browser/sound + DND
 - `features/notices/` + `components/layout/ProjectNoticeBar.tsx` -- Project notices: banners only the project can send (one signed kind-30078 document, checked against keys pinned in `packages/shared-types/src/projectNotices.ts`). Separate from notifications and from the updater; one lazy chunk. See `docs/PROJECT_NOTICES.md`
@@ -788,11 +802,7 @@ Full NIP-57 flow per track:
 4. Send to artist's lnurl callback with `nostr` query param
 5. Receive bolt11 invoice, pay via NIP-47 NWC or external wallet
 6. Artist's lnurl server publishes kind:9735 zap receipt
-7. Backend `relayIngester` picks up receipt, updates Redis zap counters
-
-**Redis Keys:**
-- `zap_total:a:31683:<pubkey>:<d-tag>` -- sum of sats
-- `zap_count:a:31683:<pubkey>:<d-tag>` -- number of zaps
+7. The receipt reaches our relay: the backend notifies the artist, and the rankings (§9) count it
 
 ---
 
@@ -802,40 +812,26 @@ Full NIP-57 flow per track:
 
 ```
 Step 1: UPLOAD
-  POST /api/content/upload (multipart/form-data)
-  -> Go Gateway verifies NIP-98 auth (kind:27235 event)
-  -> Fastify contentService validates file type + size
-  -> Store raw file in object storage
+  Images, video, files:   PUT /upload on a Blossom server (kind:24242 auth)
+  Music audio and covers: POST /api/music/upload, POST /api/music/upload/cover (NIP-98, multipart)
+  -> which server a file goes to depends on where it is posted (docs/MEDIA_STORAGE.md)
+  -> our server checks size and quota, reads the type from the bytes, and stores the file by its SHA-256
 
-Step 2: TRANSCODE (future work)
-  Video:
-    - Multi-bitrate: 1080p/5Mbps, 720p/2.5Mbps, 480p/1Mbps, 360p/500kbps
-    - HLS segmentation: 6-second segments, master playlist
-    - Thumbnail: frame at 25% duration
-    - Preview clip: first 15s at 480p
-  Audio:
-    - Normalize to -14 LUFS (EBU R128)
-    - 320kbps + 128kbps MP3 variants
-    - Waveform data extraction
+Step 2: TRANSCODE (music audio only, on the server, after the upload has answered)
+  -> transcodeWorker (BullMQ): one ffmpeg run writes 128 kbps and 256 kbps AAC as HLS (fMP4, 6 s segments),
+     normalized to -14 LUFS in a single pass
+  -> off unless TRANSCODE_ENQUEUE (backend) and TRANSCODE_WORKER (worker) are set
+  -> until it is done, or when it fails, players use the original file
+  Video is not transcoded: it is served as uploaded.
 
-Step 3: STORE
-  -> Primary object storage -> CDN origin
-  -> Blossom server upload (NIP-B7) -> SHA-256 addressed
-  -> Compute SHA-256 hash for each output
+Step 3: CONSTRUCT EVENT
+  The client builds the event with NIP-92 imeta tags:
+    ["imeta", "url https://.../<sha256>.mp4", "m video/mp4", "x <sha256>", "dim 1080x1920", ...]
 
-Step 4: CONSTRUCT EVENT
-  Client builds kind 21/22 event with imeta tags per NIP-71/NIP-92:
-    ["imeta", "dim 1080x1920", "url https://cdn.../1080.mp4", "x abc123...",
-     "m video/mp4", "fallback https://blossom.../abc123.mp4",
-     "bitrate 5000000", "duration 29.5"]
-  Include HLS variant: "m application/x-mpegURL"
-
-Step 5: SIGN AND PUBLISH
-  Client signs via NIP-07/Tauri -> Published to relays
-  relayIngester picks up event, indexes metadata
+Step 4: SIGN AND PUBLISH
+  The active signer signs it, and it goes to the relays of the place it is posted in.
+  The backend's ingestHandlers index it when it arrives from a relay.
 ```
-
-**Note:** Transcoding (Step 2) is planned for Phase 3. Initial implementation supports direct file upload and passthrough storage without server-side transcoding.
 
 ### 6.2 Blossom Integration (NIP-B7)
 
@@ -845,20 +841,21 @@ Discovery: On URL failure, read publisher's kind:10063, try alternate servers
 Verify: Downloaded file's SHA-256 must match event's imeta `x` field
 ```
 
-### 6.3 CDN Caching Strategy
+### 6.3 Caching
 
-| Pattern | Edge TTL | Notes |
-|---------|----------|-------|
-| `/v/*/segments/*` | 30 days, immutable | HLS segments are content-addressed |
-| `/v/*/master.m3u8` | 1 hour | Manifests may update |
-| `/tracks/*` | 30 days, immutable | Audio files |
-| `/covers/*` | 7 days, stale-while-revalidate | Album art |
-| `/thumbnails/*` | 7 days | Video thumbnails |
-| `/avatars/*` | 1 day | User avatars can change |
+Files are addressed by their SHA-256, so a public one never changes and may be kept for good.
+
+| What | Cache-Control |
+|------|---------------|
+| `/<sha256>` public | long, `immutable` |
+| `/<sha256>` that needs a grant (private music, members-only media) | `private`, 1 day |
+| `/hls/<sha256>/<rendition>/*.m4s`, `init.mp4` | 1 year, `immutable` (`private`, 1 day when it needs a grant) |
+| `/hls/<sha256>/**/*.m3u8` | `public`, 60 s (`private`, 1 day when it needs a grant) |
+| A resized cover (`?w=`) that is not rendered yet | 60 s, so the sized address does not keep the original |
 
 ### 6.4 Adaptive Bitrate Streaming
 
-HLS master playlist with 4 quality tiers. Client uses hls.js (web) or native Tauri media to auto-select based on bandwidth.
+The HLS master playlist of a track lists two renditions (128 and 256 kbps AAC). The client plays it through hls.js, or natively where the webview supports HLS (Safari's engine).
 
 ---
 
@@ -951,7 +948,7 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `analytics` | View counts, engagement metrics |
 | `insights` | Artist analytics dashboard (plays, listener stats, chart data) |
 | `content` | Media upload handling, content metadata |
-| `profiles` | Profile cache and resolution |
+| `profiles` | Profile cache and resolution. `nip05State` says whether the profile's NIP-05 address is confirmed. Reading never has a domain asked; `POST /profiles/batch` with `checkNip05`, signed, has the addresses checked that are due (`nip05Due`) |
 | `music` | Audio/cover upload, music CRUD, delete |
 | `proposals` | Music proposal (draft edit) submission and review |
 | `revisions` | Track revision history |
@@ -975,13 +972,15 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `moderationService` | Ban/mute/kick, active-ban/mute queries |
 | `permissionService` | RBAC checks (bans → auto-deny all, mutes → auto-deny SEND_MESSAGES, then roles) |
 | `inviteService` | Invite code lifecycle (create, validate, redeem) |
-| `searchService` | Meilisearch index management and query execution (events, profiles, tracks, albums) |
-| `feedService` | Feed composition from precomputed Redis sorted sets, follow-graph personalization |
-| `discoveryService` | Listed spaces, featured, categories, listing request lifecycle, relay directory |
+| `searchService` | Search of posts, people and music |
+| `eventSearchIndex` | The public `events` search index: what goes in and out, and search answers read back from `relay.events` |
+| `spaceSearch` | The search index of listed spaces |
+| `engagement` | What people did lately (zaps, comments, reposts, reactions, plays), as the rankings count it |
+| `feedService` | Trending posts per kind, follow-graph personalization |
+| `discoveryService` | Listed spaces, featured, categories, listing request lifecycle, space scores |
 | `pushService` | Push notification delivery (VAPID) |
 | `notificationEnqueue` | Notification queue writer used by `relayIngester` |
 | `analyticsService` | Event counting, engagement tracking |
-| `spamService` | Reputation scoring, rate anomaly detection (stub -- full model TODO) |
 | `contentService` | Upload handling, file metadata management |
 | `musicService` | Audio/cover upload with MIME validation, SHA-256, Blossom-backed storage |
 | `revisionService` | Track revision history, snapshot/rollback |
@@ -993,19 +992,22 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `relayRegistrationService` | Decentralized-space relay registry, desired-set reconciliation |
 | `cloudflareTunnelService` | Cloudflare API: create tunnel + CNAME, manage connector secrets |
 
-**Background Workers (7 workers + `ingestHandlers`):**
+**Background Workers:**
 
 > **Architecture change (v0.5+):** the single `relayIngester` worker was generalized into **`relayConnectionManager`** (manages WebSocket connections to N relays — the platform relay plus every registered decentralized-space relay) plus **`ingestHandlers`** (the per-kind indexing logic, extracted so it can run against any source connection). The indexing behavior below is unchanged; it just runs per-relay now with a desired-set diff, per-relay collapse, SSRF guard, rate cap, and an `allowedSpaceIds` h-tag guard.
 
 | Worker | Schedule/Trigger | Purpose |
 |--------|-----------------|---------|
-| `relayConnectionManager` + `ingestHandlers` | Continuous (WebSocket, multi-relay) | Subscribes to kinds 0/1/7/9/22/30023/34236/9735/9021/9022/39000/31683/33123/30119 across all connected relays. Indexes profiles into `cached_profiles` + Meilisearch, tracks space activity + member engagement, updates Redis zap counters, manages space membership, syncs group metadata, indexes music tracks/albums into Meilisearch. `ingestion_tier` (none → discovery → full) bounds how much each decentralized relay costs. Tracks `since` for reconnect. |
+| `relayConnectionManager` + `ingestHandlers` | Continuous (WebSocket, multi-relay) | Subscribes to `OWN_RELAY_INGEST_KINDS` on our own relay, and to the registered spaces' chat and metadata on the others. Indexes profiles into `cached_profiles` + Meilisearch and public posts into Meilisearch, tracks space activity + member engagement, manages space membership, syncs group metadata, indexes music tracks/albums into Meilisearch. `ingestion_tier` (none → discovery → full) bounds how much each decentralized relay costs. Tracks `since` for reconnect. |
 | `transcodeWorker` | Queue-driven | Transcodes uploaded media (HLS variants); gated by `TRANSCODE_WORKER`/`TRANSCODE_ENQUEUE` env flags. |
-| `trendingComputer` | Every 5 minutes | Scores events using `(zap_count*10 + reaction_count*3 + view_count + comment_count*5 + log2(zap_sats)*2) * time_decay`. 4 periods (1h/6h/24h/7d), top 100 per period to `trending_snapshots` + Redis sorted sets. Includes music kinds 31683/33123 → `trending:music:tracks` and `trending:music:albums`. |
+| `trendingComputer` | Every 30 minutes | What trends (§9): the top 100 of each kind of post (notes, articles, pictures and videos, tracks, albums) by what people did in the last 24 hours. Writes `trending_snapshots`, and the music lists to Redis. |
+| `searchIndexSweep` | Every 24 hours | Holds the `events` search index against `relay.events`: takes out documents of posts that were replaced, deleted, have expired or are not public, adds posts that have none. For the second part it looks at the newest 50,000 posts and, each time, at the next 50,000 further back, so an index that lost its data fills up again over some days. Small steps, each decided from the two stores as they are, so it can stop anywhere. |
 | `profileRefresher` | Every hour | Finds profiles with `fetched_at > 24h` (limit 50), batch-fetches kind:0 from relay, upserts into `cached_profiles` + Meilisearch. |
+| `nip05Checker` | Every 30 seconds | Asks the domains of foreign NIP-05 addresses whether they name the profile's key (`lib/nip05Check.ts`): for the people of this platform (who used one of the apps or is in a space), and for an address somebody signed in has on screen. At most 40 checks a pass, shared out fairly (`Places` in `nip05CheckService.ts`), 5 of one domain, 4 domains at once. A confirmed address is checked again after a day; any other answer after 5 minutes, then three times as long each time, up to a day. A denial counts at once. When the domain does not answer, or not with a list of names, a confirmation still counts for 7 days and then reads as unknown, never as wrong. |
 | `notificationDispatcher` | Every 30 seconds | Queries unsent `notification_queue` (limit 100), sends via `web-push` with VAPID, removes 410 Gone subscriptions. |
 | `analyticsAggregator` | Every 24 hours | Aggregates yesterday's relay events by space into `space_activity_daily`. Rolls up per-member engagement. Updates `spaces.messages_last_24h` and `active_members_24h`. |
-| `discoveryScoreComputer` | Every 15 minutes | Computes `discovery_score = members*2 + active24h*5 + messages24h + recency_boost` for listed spaces. Auto-delists inactive spaces (0 msgs, 0 active, <3 members, listed 30+ days). |
+| `discoveryScoreComputer` | Every 15 minutes | Counts each space's zaps of the last 24 hours and scores the listed spaces (§9). Auto-delists inactive spaces (0 msgs, 0 active, <3 members, listed 30+ days). Keeps the search index of listed spaces. |
+| `temporaryChannelSweep` | Every minute | Removes voice/video channels created as temporary once they have had no room for 10 minutes (docs/VOICE_CONTRACT.md §9). |
 
 ### 7.4 PostgreSQL Schema Design
 
@@ -1022,7 +1024,7 @@ relay.group_roles     -- Group roles and permissions (group_id, pubkey, role)
 relay.invite_codes    -- Group invite codes (code, group_id, creator, uses_remaining)
 ```
 
-**`app` schema** -- Managed by the Fastify backend via Drizzle ORM migrations (0001-0039):
+**`app` schema** -- Managed by the Fastify backend via SQL migrations (`services/backend/src/db/migrations/`):
 
 ```sql
 app.spaces                  -- Space directory (id, group_id, name, mode, listed, listed_at, discovery_score, messages_last_24h, active_members_24h, featured, space_mode, ingestion_tier, external_origin)
@@ -1041,17 +1043,18 @@ app.analytics               -- View counts, engagement metrics, aggregations
 app.moderation              -- Active bans and mutes
 app.feeds                   -- Precomputed feed entries and metadata
 app.feed_sources            -- Per-space feed source configuration
-app.music_uploads           -- Uploaded audio/cover files (sha256, url, mime_type, file_size, duration, status)
+app.music_uploads           -- Uploaded audio files (sha256 → app.blobs and gone with it, url, mime_type, file_size, duration, status)
 app.music_revisions         -- Track revision history + release notes
 app.music_proposals         -- Draft proposed edits pending approval
 app.saved_album_versions    -- Fan's saved version per track/project + newest seen (update detection)
 app.music_plays             -- Per-user listening history
 app.listing_requests        -- Space listing request queue for /discover
-app.relay_directory         -- NIP-66/NIP-11 relay metadata (name, NIPs, RTT, user_count)
 app.onboarding_state        -- Profile wizard completion + app tour progress
+app.nip05_checks            -- What a foreign domain said about a profile's NIP-05 address (confirmed / mismatch / unknown), and when it is asked again [migration 0064]
 app.nip05_identities        -- NIP-05 names (one per pubkey, no domain column): valid on every `NIP05_DOMAINS` host (thewired.app, soot.win), served via `.well-known/nostr.json`
-app.blossom_blobs           -- Content-addressed blob metadata (sha256, owner pubkey, visibility, mime_type, size)
-app.temporary_channels      -- Ephemeral space channels
+app.blobs                   -- Content-addressed blob metadata, one row per sha256 (size, MIME type, uploaded)
+app.blob_owners             -- Who uploaded a blob, and how: public / scoped / neutral [docs/MEDIA_STORAGE.md]
+app.blob_scopes             -- The spaces a scoped owner uploaded a blob into
 app.space_relays            -- Decentralized-space relay registry (space_id, relay_url, status, registered_by, last_event_at) [migration 0024]
 app.relay_tunnels           -- Cloudflare tunnel records for self-hosted relays (tunnel id, hostname, status) [migration 0025]
 app.space_channel_categories -- Channel subfolders (stable id, name, position) per space [migration 0039; docs/CHANNEL_LAYOUT.md]
@@ -1070,11 +1073,8 @@ Redis 7 serves two distinct roles:
 - `rate:{pubkey}:search` -- Sliding window counter (10/min)
 
 **Backend (caching and precomputed data):**
-- `trending:reels` / `trending:tracks` / `trending:longform` -- Sorted sets (ZSET)
-- `trending:music:tracks` / `trending:music:albums` -- Music trending sorted sets (ZSET)
-- `personalized:{pubkey}:reels` -- Sorted set, 1hr TTL
-- `featured:artists` -- Sorted set
-- `view_count:{event_id}` / `zap_total:{event_id}` / `zap_count:{event_id}` -- Counters
+- `trending:music:tracks` / `trending:music:albums` / `trending:music:tracks:genre:{genre}` -- What trends in music, sorted sets (ZSET) of event ids
+- `personalized:{pubkey}:feed` -- Sorted set, 1hr TTL
 - `profile:{pubkey}` -- Cached profile JSON, 1hr TTL
 - `space:directory` -- Cached space listings
 
@@ -1082,7 +1082,9 @@ Redis 7 serves two distinct roles:
 
 Meilisearch v1.6 provides full-text search for the API layer:
 
-- **Indexes:** events, profiles, tracks, albums
+- **Indexes:** events, profiles, tracks, albums, spaces
+- **`events` index:** public notes, articles, pictures, videos and playlists. A document is keyed by the event id, or for an addressable event by its address, so a new version takes the place of the old one (`lib/eventSearchDoc.ts`). It only names an event: the answer is read from `relay.events` through the public gate, so a document that lags behind cannot show a deleted or private post
+- **`spaces` index:** name, tags and description of listed spaces. It proposes ids, `app.spaces` decides what is shown
 - **`tracks` index:** searchable (title, artist, genre), filterable (pubkey, genre), sortable (created_at)
 - **`albums` index:** searchable (title, artist, genre), filterable (pubkey, genre), sortable (created_at)
 - **Boosting:** `title` > `artist_name` > `genre` > `content`
@@ -1096,7 +1098,7 @@ Meilisearch v1.6 provides full-text search for the API layer:
 - `nostr.ts` -- Nostr event types, unsigned events, filters, event kind constants
 - `space.ts` -- Space, channel, member types
 - `profile.ts` -- Profile types
-- `api.ts` -- API request/response DTOs (includes `TrendingMusicParams`)
+- `api.ts` -- API request/response DTOs
 - `permissions.ts` -- RBAC permission and role types
 - `music.ts` -- Music upload/search DTOs (`MusicUploadResponse`, `MusicSearchResult`)
 
@@ -1111,18 +1113,18 @@ The backend doubles as a Blossom server for content-addressed file storage:
 | `GET/HEAD /<sha256>` | BUD-01 | Blob retrieval (optionally `.<ext>` suffix) |
 | `PUT /upload` | BUD-02 | Upload blob with kind:24242 auth, returns SHA-256 descriptor |
 | `HEAD /upload` | BUD-06 | Upload preflight (size, MIME validation) |
-| `DELETE /<sha256>` | BUD-02 | Delete blob owned by signer |
-| `GET /list/<pubkey>` | BUD-02 | List blobs owned by pubkey |
+| `DELETE /<sha256>` | BUD-12 | Delete blob owned by signer |
+| `GET /list/<pubkey>` | BUD-12 | List the signer's own blobs |
 
-**Auth:** Clients sign a **kind 24242** event with `["t", "upload"|"delete"|"list"]`, `["x", <sha256>]`, `["expiration", <unix>]` tags, base64-encode, send as `Authorization: Nostr <base64>` header.
+**Auth:** Clients sign a **kind 24242** event with `["t", "upload"|"delete"|"get"|"list"]`, `["x", <sha256>]`, `["expiration", <unix>]` and `["server", <hostname>]` tags, base64-encode, send as `Authorization: Nostr <base64>` header. A `get` or `list` token only counts when a `server` tag names this server (`docs/MEDIA_STORAGE.md` §4); both routes take NIP-98 as well.
 
-**Storage:** `app.blossom_blobs` table keyed on SHA-256 with `owner_pubkey`, `visibility` (public/unlisted/protected), `mime_type`, `size`, and the filesystem `storage_path`. Music uploads route through this layer so tracks are content-addressed.
+**Storage:** the bytes are files under `BLOB_DIR`, named by their SHA-256. `app.blobs` has one row per hash (size, MIME type), `app.blob_owners` who uploaded it and how. Who may read a blob is decided per request (`services/blobReadAccess.ts`). Music uploads route through this layer so tracks are content-addressed.
 
 **Key files:**
 - `services/backend/src/routes/blossom.ts` -- Route handlers
 - `services/backend/src/db/schema/blobs.ts` -- Drizzle schema
 - `client/src/lib/api/blossom.ts` -- Upload/retrieve client
-- `client/src/lib/api/blossomAuth.ts` -- Kind 24242 event construction
+- `packages/core/src/media/blossomAuth.ts` -- Kind 24242 upload event construction
 
 ## 7.9 Voice & Video Architecture
 
@@ -1130,6 +1132,7 @@ Two independent real-time paths:
 
 **Space voice/video channels (LiveKit SFU):**
 - `SpaceChannelType` extended with `"voice" | "video"`
+- Rooms, tokens, identities and who enforces what: [docs/VOICE_CONTRACT.md](./docs/VOICE_CONTRACT.md)
 - `services/backend/src/services/livekitService.ts` issues JWT tokens scoped to a room (space/channel ID) and pubkey
 - `POST /voice/token` returns a token; client connects `livekit-client` to `ws://livekit:7880`
 - `VoiceChannel.tsx` hosts `VoiceStage` → `features/media/MediaStage` (pure `computeGridLayout` /
@@ -1138,7 +1141,8 @@ Two independent real-time paths:
 - Devices: `lib/webrtc/mediaPrefs.ts` (persisted mic/camera/speaker + AEC/NS/AGC) is applied on
   connect and live via `room.switchActiveDevice`; per-participant volume/local mute lives in
   `lib/webrtc/remoteAudio.ts`
-- `useVoiceRoomPresence` publishes kind:30311-style presence for UI badges
+- `useVoiceRoomPresence` asks the backend every 15 s who is in the channels of the open space (`GET /voice/rooms/:spaceId`);
+  no event about it is published. Relays do see the gift wraps that carry the frame keys (docs/VOICE_CONTRACT.md §7)
 - Keep-alive pattern in `ChannelPanel` keeps the session alive while browsing other channels
 - `config/livekit.yaml` configures the LiveKit SFU (dev key/secret; prod uses real credentials)
 
@@ -1159,28 +1163,26 @@ Two independent real-time paths:
 
 ## 7.10 Discover Subsystem
 
-A directory of public spaces, relays, and communities surfaced via `/discover`.
+A directory of public spaces, music, posts and people surfaced via `/discover`.
 
 **Backend:**
 - `app.listing_requests`: admins submit listing requests with category + tags
 - `app.space_categories`: 11 seeded categories with counts
-- `app.relay_directory`: NIP-66 monitor data + NIP-11 probes (worker TODO)
 - `spaces.listed`, `spaces.listed_at`, `spaces.discovery_score` columns added
 - Auto-approve path: 20+ members AND 7+ days old. Manual review queue otherwise. `ADMIN_PUBKEYS` bypasses.
 - `discoveryScoreComputer` worker (every 15 min) recomputes scores and auto-delists (0 messages, 0 active, <3 members, listed 30+ days ago)
 
 **Endpoints:**
 ```
-GET    /discovery/spaces                  # Browse listed spaces (?category &tag &search &sort)
+GET    /discovery/spaces                  # Browse listed spaces (?category &tag &search &sort &by=zaps|activity)
 GET    /discovery/spaces/featured         # Editorial featured list
 GET    /discovery/categories              # Category list with space counts
-GET    /discovery/relays                  # Relay directory (?nip filter)
 POST   /discovery/listing-requests        # Admin submits listing
 GET    /discovery/listing-requests        # Pending queue (admin only)
 PATCH  /discovery/listing-requests/:id    # Approve/reject
 ```
 
-**Client:** Four tabs (Spaces/Relays/Communities/People) in `features/discover/DiscoverPage.tsx`. Spaces tab has featured horizontal scroll + trending grid + category chips + search + paginate. Relays tab is a grid. Communities and People tabs are TODO (read directly from NIP-72 kind:34550 and NIP-51 kind:39089 on bootstrap relays).
+**Client:** Four segments (Spaces, Music, Posts, People) in `features/discover/DiscoverPage.tsx`, sharing one search field. Music and Posts head a list "Trending" only for what people engaged with; the newest entries below it are "Recent". Posts (notes, articles, pictures and videos) go through the event pipeline, signature check included, before they are shown. Communities (NIP-72 kind:34550) are TODO.
 
 ## 7.11 Feed (Virtual Space)
 
@@ -1190,10 +1192,10 @@ A pseudo-space rendered at the top of the sidebar (UI label "Feed") that aggrega
 - Subscribes on `read` relays only (reads follow pubkeys, not an NIP-29 group); the follow list is chunked into ≤500-author filters (`chunkAuthorsFilter`) so large lists aren't truncated
 - Event pipeline indexes into `__friends_feed__:notes|media|articles`; kind:6 reposts index into `:notes` (Feed-only — no space route contains kind 6)
 - Cross-indexes notes with media URLs into the media feed
-- Uses the same pagination + keep-alive panel infrastructure as real spaces
+- Uses the same pagination + keep-alive panel infrastructure as real spaces. How far a feed is loaded is kept per relay and per filter (`lib/nostr/feedPager.ts`), moved only by answers to the feed's own requests; while there is more, the list ends at `feed.meta[key].loadedTo`, so a selector for a new feed has to cut there. Profile tabs work the same way
 - `useSpace` has `FRIENDS_FEED_ID` branches in `selectSpace`, `selectChannel`, `resolveActiveChannel`
-- **Visibility filtering** happens at the selector layer (`features/friends/friendsFeedSelectors.ts` composing downstream of the space selectors, reactive to unmute): NIP-51 muted pubkeys + muted words (kind:10000) and a local-only "hidden accounts" list are filtered out of all three channels
-- **Per-account prefs** (`feedPrefsSlice`, persisted via `userStateStore` key `feed_prefs`): show replies, show reposts (adds kind:6 to the live sub via `getFriendsFeedKinds`), hidden accounts; managed from the gear dropdown in the feed toolbar (`FeedPrefsButton`/`FeedPrefsPanel`), which also edits muted words/accounts (read-modify-write kind:10000 with a not-yet-loaded wipe guard)
+- **Visibility filtering** happens at the selector layer, so an unmute shows events again at once: the space selectors leave out what the mute list (kind:10000) hides, through the one check the whole app uses (`lib/content/muted.ts`), and `features/friends/friendsFeedSelectors.ts` downstream of them leaves out the local-only "hidden accounts", in all three channels
+- **Per-account prefs** (`feedPrefsSlice`, persisted via `userStateStore` key `feed_prefs`): show replies, show reposts (adds kind:6 to the live sub via `getFriendsFeedKinds`), hidden accounts; managed from the gear dropdown in the feed toolbar (`FeedPrefsButton`/`FeedPrefsPanel`), which also edits muted words, hashtags, accounts and threads (`setMuted` in `features/mutes/`: the newest list on the relays is changed, never rebuilt)
 - The notes channel embeds the reusable `NoteComposer` (root-note publishing), and reply/repost/quote actions work in the Feed and read-only spaces (`useNoteActions` — interactions broadcast to write relays; only read-write space posts target the host relay)
 
 ## 7.12 Onboarding & Multi-Account
@@ -1234,30 +1236,32 @@ For **addressable events** (30000-39999): compare `created_at`, only store the l
 
 ### Trending Algorithm
 
-Computed by the `trendingComputer` background worker every 5 minutes. Scores events from the last 7 days. Writes to Redis sorted sets (`trending:reels`, `trending:tracks`, `trending:longform`).
+Computed by the `trendingComputer` background worker every 30 minutes, one list per kind of post, from what people did in the last 24 hours. The numbers are in `lib/ranking/params.ts` and nowhere else; the reasons are in [RANKING_ANALYSIS.md](./docs/RANKING_ANALYSIS.md) §1.
 
 **Trending Score:**
 ```
-score = (zap_count * 10 + reaction_count * 3 + view_count * 1 + comment_count * 5
-         + log2(zap_sats) * 2) * time_decay(created_at)
+points = 10*√zappers + 5*√commenters + 4*√reposters + 3*√reactors + 2*√listeners
+         + log2(1 + sats / 21)
 
-time_decay(t) = 1 / (1 + hours_since(t) / 24)^1.5
+score  = points / (1 + hours_since(created_at) / 24)^1.5
 ```
+
+Each number counts people, not events: accounts the relay has known for 72 hours, not suspended, and never the author. An author has at most five posts in a list, each worth less than the one before. When little happened, the newest posts fill the list up, marked `engaged: false`.
+
+Listed spaces are scored in the same way every 15 minutes (`lib/ranking/spaces.ts`): members, active members, messages, people who zapped, sats, and how new the space is, without anybody who is banned from it.
 
 ### Personalized Feed
 
 Computed on demand by `feedService`, cached 1 hour in Redis. Based on follow graph (1 hop), social boost multipliers (6x for follows, 3x for follow-of-follows), mute list exclusion. Falls back to trending if insufficient data.
 
 **Redis Keys:**
-- `trending:reels` / `trending:tracks` / `trending:longform` -- ZSET
-- `trending:music:tracks` / `trending:music:albums` -- ZSET (music-specific trending)
-- `personalized:{pubkey}:reels` -- ZSET, 1hr TTL
-- `featured:artists` -- ZSET
+- `trending:music:tracks` / `trending:music:albums` / `trending:music:tracks:genre:{genre}` -- ZSET
+- `personalized:{pubkey}:feed` -- ZSET, 1hr TTL
 
 ### Search
 
 Two complementary search paths:
-1. **API search:** Client -> Gateway -> Fastify -> Meilisearch (full-text, typo-tolerant, fast)
+1. **API search:** Client -> Gateway -> Fastify -> Meilisearch (full-text, typo-tolerant, fast). `GET /search?type=note|article|media` answers whole events, which the client verifies
 2. **Relay NIP-50 search:** Client -> Rust Relay -> PostgreSQL tsvector (protocol-native, for relay-level queries)
 
 Results can be merged and deduplicated by event ID on the client.
@@ -1296,9 +1300,9 @@ Use negentropy-wasm for efficient reconnect. Instead of `since`-based re-fetch (
 - Initial load of space with cached data
 - Periodic sync every 30 min for active subscriptions
 
-### 10.3 CDN Edge Caching
+### 10.3 CDN Edge Caching (Future)
 
-See Section 6.3 for full cache rule table. Key principle: media segments are immutable and content-addressed, cache aggressively (30 days). API responses are never edge-cached.
+There is no CDN: the proxy serves media itself, with the cache headers of Section 6.3. Public blobs and HLS segments are content-addressed and marked `immutable`, so an edge cache could keep them for good. Media that needs a grant is marked `private`, and API responses must never be edge-cached.
 
 ---
 
@@ -1361,7 +1365,7 @@ Multiple accounts can be added (`AddAccountModal`), each with its own signer (NI
 
 ## 12. Wallet Integration
 
-> **Status (v0.5+): shipped.** A hand-rolled NIP-47 NWC client (`client/src/lib/lightning/nwcClient.ts`), NIP-57 zap helpers (`zap.ts` + `lnurl.ts`), `walletSlice`, `walletManager`, `ZapModal`, and live zap totals (`useZapTotals`) are wired into every author surface (notes, chat, articles, video, profiles). Multi-wallet config is stored in the OS-keychain secret store. Remaining: zap splits and music-track zaps (Phase 14).
+> **Status (v0.5+): shipped.** A hand-rolled NIP-47 NWC client (`client/src/lib/lightning/nwcClient.ts`), NIP-57 zap helpers (`zap.ts` + `lnurl.ts`), `walletSlice`, `walletManager`, `ZapModal`, and live zap totals (`zapTotals.ts`) are wired into every author surface (notes, chat, articles, video, profiles). Multi-wallet config is stored in the OS-keychain secret store. Remaining: zap splits and music-track zaps (Phase 14).
 
 ### 12.1 NIP-57 Zap Flow
 
@@ -1370,16 +1374,21 @@ Multiple accounts can be added (`AddAccountModal`), each with its own signer (NI
 2. Construct kind:9734 zap request (NOT published)
 3. Send to lnurl callback: GET <callback>?amount=<msats>&nostr=<event>&lnurl=<bech32>
 4. Receive bolt11 invoice
-5. Pay via NIP-47 NWC or webln
+5. Check that the invoice is for the amount asked, then pay it via NIP-47 NWC
 6. Recipient's server publishes kind:9735 zap receipt
-7. Client validates: 9735 pubkey = recipient's nostrPubkey, amounts match
+7. Client checks it before it counts or announces the zap (verifiedZap.ts):
+   9735 pubkey = recipient's nostrPubkey, 9734 signature valid, amounts match
 ```
+
+A payment can end three ways: paid, failed, or not known. Not known is what remains when the wallet does not answer, when the connection breaks, and when the wallet's answer proves nothing: `PAYMENT_FAILED` can mean a timeout, and some wallets answer without a preimage while they are still sending. Such a payment is looked up with `lookup_invoice`, and the wallet's records decide. A payment request expires after 90 seconds, so a wallet that comes back later ignores it.
+
+A Lightning invoice is settled only once, so trying again pays the same invoice. A zap keeps the list of wallets that may still have it. A wallet gets on the list when it is told to pay, and off it when its answer proves that it did nothing: the request never left, or the wallet turned down the first one it got. With nobody on the list, the zap can be changed and sent at once with a new invoice. Otherwise a new one is fetched only when the old one has run out, every wallet on the list was asked, and each of them, or the person after looking there, says that it was not paid (`features/wallet/zapPayments.ts`).
 
 ### 12.2 Real-Time Aggregation
 
-Zap receipts flow through the Rust relay -> `relayConnectionManager`/`ingestHandlers` -> Redis counter updates (atomic pipeline). The client also subscribes to kind:9735 directly on the relay (`useZapTotals`) for real-time zap display.
+Zap receipts flow through the Rust relay -> `relayConnectionManager`/`ingestHandlers` -> Redis counter updates (atomic pipeline). The client requests kind:9735 together with the other engagement of the notes on screen (`engagementCollector`) and adds up the receipts that hold (`zapTotals.ts`). A receipt signed by another key than the provider's is held to be false only after the relays were asked for the recipient's profile in this session: the saved copy can name a provider they have left. A note can have at most 300 undecided receipts waiting. If more came, the note is asked for once more when the first were decided, then only for receipts signed by that provider. Made-up receipts never add to a number. A flood of them can hide true ones, because a relay answers with the newest 500 for all the notes that were asked for together.
 
-SAT balance: NIP-47 `get_balance` every 60 seconds.
+SAT balance: NIP-47 `get_balance` on connecting, after a payment and on the wallet's own notifications, and every 30 seconds while the wallet settings are open.
 
 ---
 
@@ -1420,8 +1429,8 @@ SAT balance: NIP-47 `get_balance` every 60 seconds.
 - Docker Compose for local development (postgres, redis, meilisearch, relay, backend, gateway)
 - `@ishtarservices/shared-types` package for shared TypeScript types
 - RBAC enforcement on write routes (CREATE_INVITES, PIN_MESSAGES, MANAGE_MESSAGES)
-- `relayIngester` worker: full indexing pipeline for kind:0/1/7/9/22/30023/34236/9735/9021/9022/39000/31683/33123/30119 into PostgreSQL + Redis counters + Meilisearch
-- `trendingComputer` worker: engagement scoring with time decay across 4 periods (1h/6h/24h/7d), Redis sorted sets
+- `relayIngester` worker: full indexing pipeline for kind:0/1/7/9/22/30023/34236/9735/9021/9022/39000/31683/33123/30119 into PostgreSQL + Meilisearch
+- `trendingComputer` worker: what people engaged with in the last 24 hours, one list per kind of post
 - `profileRefresher` worker: stale profile re-fetch (>24h) from relay, Meilisearch sync
 - `notificationDispatcher` worker: WebPush delivery with VAPID auth, expired subscription cleanup
 - `analyticsAggregator` worker: daily rollup of space activity and per-member engagement
@@ -1451,7 +1460,7 @@ SAT balance: NIP-47 `get_balance` every 60 seconds.
 - Search: `useMusicSearch.ts` (debounced, abort controller, parallel track+album queries) + `SearchInput.tsx` in TopBar
 - Upload: `UploadTrackModal.tsx`, `CreateAlbumModal.tsx` with file upload → event publish; folders (`FolderNameModal.tsx`, `AddToFolderModal.tsx`) replace the old playlist modals
 - Space channel: `SpaceMusicView.tsx` for `#music` channel in spaces, registered in `ChannelPanel` and `ChannelList`
-- Client API module (`lib/api/music.ts`): `uploadAudio()`, `uploadCoverArt()`, `getTrendingTracks()`, `getTrendingAlbums()`, `searchMusic()`
+- Client API module (`lib/api/music.ts`): `uploadAudio()`, `uploadCoverArt()`, `searchMusic()`
 
 **Backend:**
 - `POST /music/upload` (audio, auth-required, multipart, MIME validation, max 100MB) + `POST /music/upload/cover` (images, max 10MB)
@@ -1465,12 +1474,7 @@ SAT balance: NIP-47 `get_balance` every 60 seconds.
 **Relay:**
 - `music/kinds.rs`: validation changed from content-based JSON parsing to tag-based (`title` and `d` tag presence checks)
 
-**Deferred to future phases:**
-- FFmpeg transcoding workers (multi-bitrate HLS, audio normalization)
-- Blossom server integration for decentralized file storage
-- NIP-44 encrypted private playlists
-- NIP-57 zap integration + NIP-47 NWC
-- NIP-22 comments on tracks/videos/articles
+**Deferred from this phase:** all shipped since (audio transcoding to HLS, Blossom storage, private folders and releases with NIP-44, zaps and NWC), except NIP-22 comments (Phase 14). Notes on tracks use the app's own kind:31686.
 
 ### Music Discovery Roadmap
 
@@ -1492,7 +1496,7 @@ Per-user recommendations based on listening history, genre preferences, and soci
 - **Follow graph scoring:** Boost tracks from followed artists and artists followed by follows (2-hop)
 - **Collaborative filtering:** Users with similar listening histories surface each other's favorites
 - **Redis keys:** `personalized:music:{pubkey}` (ZSET, 1hr TTL), `listening_history:{pubkey}` (ZSET)
-- **Endpoint:** `GET /music/recommended?limit=20` returns personalized track list
+- **Endpoint:** none yet. Add it together with the list it returns.
 
 ---
 
@@ -1520,13 +1524,13 @@ Per-user recommendations based on listening history, genre preferences, and soci
 ### Phase 6: Blossom Blob Storage -- COMPLETE
 
 - BUD-01/02/06/11 endpoints on the Fastify backend
-- Kind 24242 auth, content-addressed storage, visibility flags (public/unlisted/protected)
+- Kind 24242 auth, content-addressed storage
 - Music uploads now route through Blossom for content addressing
-- `app.blossom_blobs` table (migration 0018)
+- `app.blobs` and `app.blob_owners` tables (migration 0018)
 
 ### Phase 7: Discovery & Onboarding -- COMPLETE
 
-- `/discover` page with Spaces/Relays/Communities/People tabs (Spaces + Relays fully wired)
+- `/discover` page with Spaces, Music, Posts and People segments
 - Listing request flow, category browse, auto-approve + admin bypass
 - `discoveryScoreComputer` worker with auto-delist
 - Profile wizard, app tour, welcome checklist
@@ -1582,49 +1586,11 @@ See [§15](#15-ai-engine) and [docs/AI_ENGINE.md](./docs/AI_ENGINE.md). Phases 0
 - Artifacts panel (charts/tables/documents) as a derived projection of message text; "Ask AI" context chips + publish-out
 - Keys in OS keychain + `llmManager` memory, never Redux; per-account IndexedDB conversation store
 
-### Phase 13: Discovery UX & Scale -- TODO
-
-See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md).
-
-**Client:**
-- Join-from-Discover button + membership state on `SpaceCard`
-- Right panel discover preview (space/relay detail view)
-- Listing request submission modal for space admins
-- Communities tab (kind:34550 browser)
-- People tab (starter packs kind:39089 + 2-hop suggested follows)
-- "Friends Are In" section (spaces where your follows are members)
-- Command Palette (Cmd+K) with spaces/channels/people/actions
-- Trending/personalized feed UI (backend endpoints already exist)
-- Search UI unified local + Meilisearch API + NIP-50 federated
-- NIP-77 Negentropy sync for efficient reconnection
-- NIP-53 live streaming + live chat UI
-- Pinned messages panel per channel
-- Audit log (moderation/admin action history)
-- Announcement channels (admin-only enforcement on relay)
-- Auto-mod (keyword filters, spam detection)
-- Anti-raid protection
-- Custom per-space emoji reactions
-- Forum-style threads
-- Responsive/narrow adaptations, animation polish
-
-**Backend:**
-- `relayDirectoryWorker` (NIP-66 ingestion + NIP-11 probing)
-- `ingestHandlers` extensions for kind:10002 (relay user counts) + kind:34550 (communities)
-- Meilisearch spaces index (replace SQL `ILIKE`)
-- `spamService` full reputation model + rate anomaly detection
-- Meilisearch search ranking / boosting tuning
-- Monitoring (Prometheus + Grafana)
+### Phase 13: Discovery UX & Polish -- IN PROGRESS
 
 ### Phase 14: Monetization & Ecosystem -- TODO
 
-- NIP-57 zap splits + music-track zaps (zaps on notes/chat/articles/videos/profiles + NIP-47 NWC shipped in Phase 10)
-- NIP-22 comments on tracks/videos/articles
-- NIP-44 encrypted private playlists
-- FFmpeg transcoding workers (multi-bitrate HLS, audio normalization to -14 LUFS)
-- NIP-89 app handler registration
-- Collaborative playlists
-- Plugin/extension API
-- Mobile companion app
+What has shipped, what is partly there and what has not been started is kept in one place, so that two lists cannot drift apart: the same two phases in the [README](./README.md#phase-13-discovery-ux--polish----in-progress).
 
 ---
 
@@ -1670,8 +1636,8 @@ A **toggleable** AI assistant (Settings → Features, default off). Full status 
 
 Behind ONE OpenAI-compatible HTTP adapter:
 
-1. **Reuse installed** — detect Ollama (`:11434`) / LM Studio (`:1234`) on localhost.
-2. **Managed** — `llama-server` download-on-enable (Phase 2, native `src-tauri/src/llm.rs` — planned). mistral.rs is the deferred in-process tier (Phase 4).
+1. **Reuse installed** — detect Ollama (`:11434`) / LM Studio (`:1234`) on localhost. In the desktop app they are asked over IPC (`src-tauri/src/llm/local.rs`): the HTTP plugin's permission in a built app covers https only.
+2. **Managed** — `llama-server` download-on-enable (native `src-tauri/src/llm.rs`), also asked over IPC. mistral.rs is the deferred in-process tier (Phase 4).
 3. **Cloud** — Claude / OpenAI / OpenRouter / DeepSeek / Kimi (BYO key).
 
 Every backend reduces to a single streaming contract — `ChatChunk` (`text | reasoning | tool_call | image | audio | usage | error | done`). `streamRunner` throttles deltas (~70ms), owns AbortControllers, and writes the final message through to IndexedDB.
@@ -1682,7 +1648,8 @@ AISettingsTab ──keys──▶ OS keychain (secretStore)
 llmManager.ts (singleton; Map<id,LLMProvider> + apiKeys in memory/keychain, NEVER Redux)
       │ dispatch status                 │ chat() → AsyncIterable<ChatChunk>
       ▼                                 ▼
-aiSlice (display+persisted state)   providers/* (openaiCompat · anthropic) via Tauri plugin-http
+aiSlice (display+persisted state)   providers/* (openaiCompat · anthropic): Tauri plugin-http for the
+                                    cloud, IPC for engines on this computer
       │ write-through
       ▼
 aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
@@ -1710,6 +1677,7 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 |------|---------|
 | `client/src/lib/nostr/relayManager.ts` | Core multi-relay WebSocket manager. Singleton. |
 | `client/src/lib/nostr/subscriptionManager.ts` | REQ/CLOSE/EOSE lifecycle, filter construction, dedup integration. |
+| `client/src/lib/nostr/feedPager.ts` + `feedPosition.ts` | "Load more" for feeds and profile tabs: how far each relay has answered each filter, and where the list ends. |
 | `client/src/lib/nostr/eventPipeline.ts` | Entry point + default pipeline instance. Import the pipeline from here. |
 | `client/src/lib/nostr/pipeline/` | The pipeline's stages: `ingest.ts` (dedup → validate → verify → dispatch), `batching.ts`, `indexEvent.ts` (the kind switch), `deletionIndex.ts`, `modDeleteIndex.ts`, `spaceFeeds.ts`, `giftWrapHandler.ts` / `friendWraps.ts` / `callWraps.ts` (DMs, friends, calls), `createEventPipeline.ts`. |
 | `client/src/lib/nostr/loginFlow.ts` | Entry point for the login path (`getSigner`, `performLogin`, `tryRestoreSession`, `switchAccount`, `performCleanup`, `performLogout`). |
@@ -1719,9 +1687,10 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 | `client/src/lib/webrtc/livekitClient.ts` | The only `livekit-client` value-import site: room lifecycle, device switching, track lookups, room listeners. |
 | `client/src/lib/nostr/nip46Signer.ts` | NIP-46 bunker signer over nostr-tools `BunkerSigner`. |
 | `client/src/lib/lightning/{nwcClient,zap,lnurl}.ts` | NIP-47 NWC client + NIP-57 zap/LNURL helpers. |
+| `client/src/lib/lightning/{verifiedZap,zapTotals}.ts` | The one check for zap receipts, and the zap numbers built on it. |
 | `client/src/lib/relay/embeddedRelay.ts` | Control surface for the in-process Tauri relay. |
 | `client/src/lib/api/` | 25 API modules including `blossom.ts`, `discover.ts`, `voice.ts`, `requestQueue.ts`. |
-| `client/src/store/index.ts` | Redux store with 20 slices (incl. `aiSlice`, `walletSlice`, `featuresSlice`). |
+| `client/src/store/index.ts` | Redux store, one slice per area (incl. `aiSlice`, `walletSlice`, `featuresSlice`). |
 
 **Client features:**
 | File | Purpose |
@@ -1731,12 +1700,12 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 | `client/src/features/music/MusicRouter.tsx` | Keep-alive router for all music views. |
 | `client/src/features/voice/VoiceChannel.tsx` | LiveKit voice/video channel UI. |
 | `client/src/features/calling/CallController.tsx` | 1:1 DM call state machine. |
-| `client/src/features/discover/DiscoverPage.tsx` | Spaces/Relays/Communities/People browser. |
+| `client/src/features/discover/DiscoverPage.tsx` | Spaces, Music, Posts and People, with one search. |
 | `client/src/features/listenTogether/listenTogetherMiddleware.ts` | Synced playback session coordination. |
 | `client/src/features/onboarding/ProfileWizard.tsx` + `AppTour.tsx` | First-run flow. |
 | `client/src/features/ai/engine/{llmManager,streamRunner}.ts` | AI engine: provider singleton + streaming/tool loop. |
 | `client/src/features/ai/gate/approveWrite.ts` | The only place a tool-originated event is signed (human-gated). |
-| `client/src/features/wallet/walletManager.ts` + `ZapModal.tsx` | NWC wallet lifecycle + zap UI. |
+| `client/src/features/wallet/{walletManager,zapPayments}.ts` + `ZapModal.tsx` | NWC wallet lifecycle, zaps under way + zap UI. |
 | `client/src/features/spaces/spaceType.ts` | Three-mode space discriminant + helpers. |
 
 **Backend:**
@@ -1746,9 +1715,9 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 | `services/backend/src/workers/relayConnectionManager.ts` + `ingestHandlers.ts` | Multi-relay WebSocket bridge + per-kind indexing (replaced `relayIngester`). |
 | `services/backend/src/services/{relayRegistration,cloudflareTunnel}Service.ts` | Decentralized-space relay registry + Cloudflare tunnel provisioning. |
 | `client/src-tauri/src/{relay,tunnel,cloudflared}.rs` | Embedded relay + Cloudflare tunnel native commands. |
-| `services/backend/src/workers/trendingComputer.ts` + `discoveryScoreComputer.ts` | Ranking pipelines. |
+| `services/backend/src/workers/trendingComputer.ts` + `discoveryScoreComputer.ts` | Ranking pipelines; the numbers are in `lib/ranking/params.ts`. |
 | `services/backend/src/services/musicService.ts` | Audio/cover upload with MIME validation, SHA-256, Blossom-backed. |
-| `services/backend/src/services/discoveryService.ts` | Listing lifecycle, category/tag browse, relay directory. |
+| `services/backend/src/services/discoveryService.ts` | Listing lifecycle, category/tag browse, space scores. |
 | `services/backend/src/services/livekitService.ts` | LiveKit JWT minting. |
 | `services/backend/src/routes/blossom.ts` | BUD-01/02/06/11 blob endpoints. |
 | `services/backend/src/db/schema/` | Drizzle ORM schema for the `app` PostgreSQL schema (20 tables). |

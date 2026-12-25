@@ -742,6 +742,18 @@ describe("suspension hides the account from API responses, reversibly", () => {
     const again = await server.inject({ method: "POST", url: `/admin/suspensions/${MARCUS.pubkey}/lift`, headers: asAdmin });
     expect(again.statusCode).toBe(404);
   });
+
+  it("lifting holds when the search engine does not take the account back", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await insertRelayEvent(note("here again"));
+    await suspendPubkey(MARCUS.pubkey, { actor: DECKARD.pubkey });
+    (getMeilisearchClient().index("events").addDocuments as Mock).mockRejectedValueOnce(new Error("away"));
+    const lift = await server.inject({ method: "POST", url: `/admin/suspensions/${MARCUS.pubkey}/lift`, headers: asAdmin });
+    expect(lift.statusCode).toBe(200);
+    expect(await suspensionService.isSuspended(MARCUS.pubkey)).toBe(false);
+    expect(error.mock.calls).toEqual([["[suspensions] reindex failed:", "away"]]);
+    expect((await db.select().from(moderationAuditLog)).map((a) => a.action)).toContain("suspension_lift");
+  });
 });
 
 describe("restoring a removed event", () => {

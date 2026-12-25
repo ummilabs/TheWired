@@ -1,15 +1,25 @@
-import { text, boolean, timestamp, jsonb, integer, bigint, index, primaryKey } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { text, boolean, timestamp, jsonb, integer, bigint, index, primaryKey, uniqueIndex } from "drizzle-orm/pg-core";
 import { appSchema } from "./spaces.js";
 
-/** Web Push (desktop) subscriptions — VAPID endpoint + keys. */
-export const pushSubscriptions = appSchema.table("push_subscriptions", {
-  id: text("id").primaryKey(),
-  pubkey: text("pubkey").notNull(),
-  endpoint: text("endpoint").notNull(),
-  p256dh: text("p256dh").notNull(),
-  auth: text("auth").notNull(),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+/** The endpoints the unique index covers: as long as POST /push/subscribe takes
+ *  them. An upsert has to name this condition (migration 0060). */
+export const INDEXED_ENDPOINT = sql`octet_length(endpoint) <= 2048`;
+
+/** Web Push (desktop) subscriptions — VAPID endpoint + keys. `endpoint` is
+ *  UNIQUE for the reason a device's token is (pushDevices below). */
+export const pushSubscriptions = appSchema.table(
+  "push_subscriptions",
+  {
+    id: text("id").primaryKey(),
+    pubkey: text("pubkey").notNull(),
+    endpoint: text("endpoint").notNull(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    createdAt: timestamp("created_at").defaultNow(),
+  },
+  (t) => [uniqueIndex("idx_push_subs_endpoint").on(t.endpoint).where(INDEXED_ENDPOINT)],
+);
 
 /** Only `expo` can be delivered to, and only it can be registered (POST
  *  /push/devices). The column's CHECK still names the other two. */

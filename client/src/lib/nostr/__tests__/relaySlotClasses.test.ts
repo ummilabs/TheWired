@@ -161,6 +161,38 @@ describe("a chat or feed on screen, on a relay full of lookups", () => {
   });
 });
 
+describe("a page the reader asked for", () => {
+  it("gives a borrowed slot back once this relay has answered, however long the others take", () => {
+    const conn = connected(4);
+    open(conn, "chat", "view");
+    const alerts = open(conn, "dm", "alert", 3);
+    for (const id of [...relay.unanswered]) relay.eose(id);
+    open(conn, "page", "page");
+    expect(liveOf("dm")).toHaveLength(2);
+
+    relay.eose("page");
+    relay.flush();
+    for (const id of alerts) expect(relay.live.has(id)).toBe(true);
+    // Still open for the relays that have not answered, and not asked twice here.
+    expect(conn.hasSubscription("page")).toBe(true);
+    expect(relay.log.filter((l) => l === "REQ page")).toHaveLength(1);
+    expect(relay.refused).toEqual([]);
+  });
+
+  it("does not give up its slot before the answer", () => {
+    const conn = connected(3);
+    open(conn, "bg", "background", 3);
+    for (const id of [...relay.unanswered]) relay.eose(id);
+    open(conn, "page", "page");
+    open(conn, "dm", "alert");
+    open(conn, "chat", "view");
+    expect(relay.live.has("page")).toBe(true);
+    relay.eose("page");
+    expect(relay.live.has("page")).toBe(false);
+    expect(relay.live.has("chat") && relay.live.has("dm")).toBe(true);
+  });
+});
+
 describe("lookups are never starved", () => {
   it("all of them are answered on a relay full of standing subs, which all come back", () => {
     const conn = connected(10);

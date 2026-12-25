@@ -10,12 +10,16 @@
  * platform relay, signed with the ingest identity (INGEST_SECRET_KEY):
  *
  *   kind 20900 (ephemeral range — never meant to be fetched as history)
- *   tags [["d", spaceId], ["what", "channels"], ["what", "roles"], ...]
+ *   tags [["d", spaceId], ["what", "channels"], ["what", "roles"], ...,
+ *         ["ms", "250"]]
  *   content ""
  *
  * It carries NO data — only "this space's <what> changed". Clients treat it
- * as a refetch hint and go back to REST, which stays the authority; a forged
- * nudge can at worst cause one extra fetch (clients debounce per space).
+ * as a refetch hint and go back to REST, which stays the authority: for
+ * "deleted" too, they ask before they take a space down. The relay accepts
+ * this kind from the keys in its RELAY_INGEST_PUBKEYS only, within a minute,
+ * and passes each on once, to the members of the space only. `ms` (the
+ * milliseconds of the date) makes two nudges of one second two events.
  *
  * The `d` tag (not `h`) is deliberate: the relay's membership gate rejects
  * any `h`-tagged publish from a non-member, and the ingest identity is a
@@ -61,21 +65,29 @@ export type SpaceSignalEvent = RelayEventRow;
 export function buildSpaceSignalTemplate(
   spaceId: string,
   changes: readonly SpaceChange[],
-  createdAt = Math.floor(Date.now() / 1000),
+  now = Date.now(),
 ): { kind: number; created_at: number; tags: string[][]; content: string } {
   const what = SPACE_CHANGE_KINDS.filter((c) => changes.includes(c));
   return {
     kind: SPACE_CONFIG_CHANGED_KIND,
-    created_at: createdAt,
-    tags: [["d", spaceId], ...what.map((c) => ["what", c]), ["alt", "The Wired: space settings changed"]],
+    created_at: Math.floor(now / 1000),
+    tags: [
+      ["d", spaceId],
+      ...what.map((c) => ["what", c]),
+      ["ms", String(now % 1000)],
+      ["alt", "The Wired: space settings changed"],
+    ],
     content: "",
   };
 }
 
-type Publisher = (event: SpaceSignalEvent) => Promise<unknown>;
+/** Sends one signed nudge. `ok: false` when the relay did not take it. */
+type Publisher = (event: SpaceSignalEvent) => Promise<{ ok: boolean; message: string } | void>;
 
 let publisher: Publisher = (event) => publishToRelay(event, config.relayUrl);
 let warnedNoKey = false;
+/** The last nudge did not get through, and the log says so. */
+let failing = false;
 
 /** Test seam: capture instead of dialing the relay. Returns a restore fn. */
 export function setSpaceSignalPublisherForTests(next: Publisher | null): () => void {
@@ -107,12 +119,19 @@ async function publish(spaceId: string, changes: SpaceChange[]): Promise<void> {
     }
     return;
   }
+  let refusal: string | null = null;
   try {
-    const event = finalizeEvent(buildSpaceSignalTemplate(spaceId, changes), sk) as SpaceSignalEvent;
-    await publisher(event);
+    const result = await publisher(finalizeEvent(buildSpaceSignalTemplate(spaceId, changes), sk) as SpaceSignalEvent);
+    if (result && !result.ok) refusal = result.message;
   } catch (err) {
-    console.warn("[spaceSignal] publish failed:", err instanceof Error ? err.message : err);
+    refusal = err instanceof Error ? err.message : String(err);
   }
+  // One line while it lasts, not one per change. "restricted:" means that the
+  // relay does not have this backend's key in RELAY_INGEST_PUBKEYS.
+  if (refusal !== null && !failing) {
+    console.warn("[spaceSignal] space-config-changed nudges do not get through to the relay:", refusal);
+  }
+  failing = refusal !== null;
 }
 
 /**
@@ -139,4 +158,5 @@ export function resetSpaceSignalForTests(): void {
   for (const entry of pending.values()) clearTimeout(entry.timer);
   pending.clear();
   warnedNoKey = false;
+  failing = false;
 }

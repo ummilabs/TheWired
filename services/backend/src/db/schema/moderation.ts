@@ -1,4 +1,4 @@
-import { text, integer, bigint, timestamp, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { text, bigint, timestamp, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { appSchema, spaces } from "./spaces.js";
 
 export const bans = appSchema.table("bans", {
@@ -26,12 +26,6 @@ export const timedMutes = appSchema.table("timed_mutes", {
 
 // app.spam_reports was retired by migration 0030 (rows moved to app.reports,
 // see schema/reports.ts).
-
-export const reputation = appSchema.table("reputation", {
-  pubkey: text("pubkey").primaryKey(),
-  score: integer("score").notNull().default(100),
-  lastUpdated: timestamp("last_updated").defaultNow(),
-});
 
 /** Audit log for moderation and role management actions (migration 0030).
  *  `spaceId` is null for platform-level actions (report resolutions:

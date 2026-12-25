@@ -5,7 +5,7 @@ import type { NostrEvent } from "@/types/nostr";
 import type { Space } from "@/types/space";
 
 vi.mock("@/lib/api/spaces", () => ({ getSpace: vi.fn(), fetchFeedSources: vi.fn() }));
-vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn(), refreshSpaceFeed: vi.fn() }));
+vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn() }));
 vi.mock("@/features/spaces/leaveRemovedSpace", () => ({ leaveRemovedSpace: vi.fn() }));
 vi.mock("@/lib/api/channels", () => ({ fetchChannels: vi.fn(), fetchLayout: vi.fn() }));
 vi.mock("@/lib/api/roles", () => ({
@@ -229,6 +229,7 @@ describe("syncSpaceConfig", () => {
   it.each([
     ["the server can't be reached", new TypeError("Failed to fetch")],
     ["the server has trouble", new ApiRequestError(503, "UNAVAILABLE", "try later")],
+    ["the server doesn't let us look", new ApiRequestError(403, "FORBIDDEN", "no")],
     ["the 404 isn't about the space", new ApiRequestError(404, undefined as never, "Route not found")],
   ])("'deleted' without a clear answer takes nothing away: %s", async (_, answer) => {
     getSpace.mockRejectedValue(answer);

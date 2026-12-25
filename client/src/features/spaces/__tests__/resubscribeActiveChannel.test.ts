@@ -7,9 +7,9 @@ import "fake-indexeddb/auto";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import type { Space, SpaceChannelType } from "@/types/space";
 
-vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn(), refreshSpaceFeed: vi.fn() }));
+vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn() }));
 
-import { refreshSpaceFeed, switchSpaceChannel } from "@/lib/nostr/groupSubscriptions";
+import { switchSpaceChannel } from "@/lib/nostr/groupSubscriptions";
 import { resubscribeActiveChannel, resubscribeMemberFeed } from "../resubscribeActiveChannel";
 
 const [A, B, C] = ["a", "b", "c"].map((c) => c.repeat(64));
@@ -49,24 +49,16 @@ function stateWith(type: SpaceChannelType, over: Partial<Space> = {}, activeSpac
 beforeEach(() => vi.clearAllMocks());
 
 describe("resubscribeMemberFeed", () => {
-  it.each(["notes", "articles", "music"] as const)("an open %s channel asks for the new list when someone left it", (type) => {
+  it.each(["notes", "articles", "music", "media"] as const)("an open %s channel asks for the new list when someone left it", (type) => {
     const { state, space } = stateWith(type);
     resubscribeMemberFeed(state, "sp", [A, B, C]);
     expect(vi.mocked(switchSpaceChannel).mock.calls).toEqual([[space, type, "ch"]]);
-    expect(refreshSpaceFeed).not.toHaveBeenCalled();
   });
 
   it("and when someone joined it", () => {
     const { state } = stateWith("notes");
     resubscribeMemberFeed(state, "sp", [A]);
     expect(switchSpaceChannel).toHaveBeenCalledTimes(1);
-  });
-
-  it("a media channel also asks for the notes it takes pictures from", () => {
-    const { state, space } = stateWith("media");
-    resubscribeMemberFeed(state, "sp", [A, B, C]);
-    expect(switchSpaceChannel).toHaveBeenCalledWith(space, "media", "ch");
-    expect(vi.mocked(refreshSpaceFeed).mock.calls).toEqual([[space, "notes", true]]);
   });
 
   it("the same people in another order are no reason to ask", () => {

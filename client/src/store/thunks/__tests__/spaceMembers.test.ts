@@ -9,7 +9,7 @@ import type { Space, SpaceMember, SpaceRole } from "@/types/space";
 vi.mock("@/lib/api/roles", () => ({
   fetchAllMemberRoles: vi.fn(),
 }));
-vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn(), refreshSpaceFeed: vi.fn() }));
+vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn() }));
 vi.mock("@/features/spaces/leaveRemovedSpace", () => ({ leaveRemovedSpace: vi.fn() }));
 
 import * as rolesApi from "@/lib/api/roles";

@@ -82,9 +82,9 @@ describe("runMigrations", () => {
   });
 });
 
-describe("the migration files", () => {
-  const migrations = resolve(__dirname, "../../src/db/migrations");
+const migrations = resolve(__dirname, "../../src/db/migrations");
 
+describe("the migration files", () => {
   it("mark every file that cannot run in a transaction, and only single statements", async () => {
     let marked = 0;
     for (const name of (await readdir(migrations)).filter((f) => f.endsWith(".sql"))) {
@@ -100,5 +100,47 @@ describe("the migration files", () => {
       expect([name, statements.filter((s) => /^(BEGIN|COMMIT|ROLLBACK)$/i.test(s))]).toEqual([name, []]);
     }
     expect(marked).toBeGreaterThan(0);
+  });
+});
+
+describe("the key from an upload to its stored file", () => {
+  const FILE = "0047_music_uploads_blob_fk.sql";
+  const stored = "a".repeat(64);
+  const gone = "b".repeat(64);
+
+  const upload = (id: string, sha256: string) => sql`
+    INSERT INTO app.music_uploads (id, pubkey, original_filename, storage_path, url, sha256, mime_type, file_size)
+    VALUES (${id}, 'pk', 'a.mp3', '/x', 'http://x', ${sha256}, 'audio/mpeg', 1)`;
+  const uploads = async () => (await sql`SELECT id FROM app.music_uploads ORDER BY id`).map((r) => r.id);
+
+  /** A database that has run every file but this one. */
+  async function beforeTheFile() {
+    await sql`ALTER TABLE app.music_uploads DROP CONSTRAINT music_uploads_sha256_fkey`;
+    for (const name of (await readdir(migrations)).filter((f) => f.endsWith(".sql") && f !== FILE)) {
+      await sql`INSERT INTO app.schema_migrations (filename) VALUES (${name})`;
+    }
+  }
+
+  it("is added to a database that still has upload rows without a file, which go", async () => {
+    await beforeTheFile();
+    await sql`INSERT INTO app.blobs (sha256, size, uploaded) VALUES (${stored}, 1, 1)`;
+    await upload("kept", stored);
+    await upload("kept-too", stored);
+    await upload("file-gone", gone);
+    await upload("no-hash", "");
+
+    await runMigrations();
+    expect(await uploads()).toEqual(["kept", "kept-too"]);
+    await expect(upload("late", gone)).rejects.toThrow(/music_uploads_sha256_fkey/);
+  });
+
+  it("takes everyone's upload rows along with the file, and no others", async () => {
+    const other = "c".repeat(64);
+    await sql`INSERT INTO app.blobs (sha256, size, uploaded) VALUES (${stored}, 1, 1), (${other}, 1, 1)`;
+    await upload("one", stored);
+    await upload("two", stored);
+    await upload("other", other);
+    await sql`DELETE FROM app.blobs WHERE sha256 = ${stored}`;
+    expect(await uploads()).toEqual(["other"]);
   });
 });

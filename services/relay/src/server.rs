@@ -183,6 +183,9 @@ pub struct Metrics {
     pub blocked_kind_refused: AtomicU64,
     /// Events refused because their key was over `RELAY_PUBKEY_RATE_MAX_EVENTS`.
     pub pubkey_rate_limited: AtomicU64,
+    /// REQs refused because their connection holds all it may
+    /// (`protocol::subscription::Allowance`).
+    pub subscription_refused: AtomicU64,
     /// Upgrades refused because the relay holds `RELAY_MAX_CONNECTIONS` sockets.
     pub connections_refused: AtomicU64,
     /// Sockets refused because their address holds `RELAY_MAX_CONNS_PER_IP`.
@@ -223,12 +226,14 @@ pub fn spawn_shadow_refresh(state: Arc<AppState>) -> tokio::task::JoinHandle<()>
     })
 }
 
-/// Background task: delete expired events every [`SWEEP_INTERVAL`] and apply
-/// the gift-wrap retention policy (`RELAY_WRAP_RETENTION_DAYS`). The first
-/// sweep runs at boot.
+/// Background task: bring what is stored up to the rules of this version once,
+/// then delete expired events every [`SWEEP_INTERVAL`] and apply the gift-wrap
+/// retention policy (`RELAY_WRAP_RETENTION_DAYS`). The first sweep runs at
+/// boot.
 pub fn spawn_sweeper(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         crate::nostr::vanish::honour_stored(&state).await;
+        crate::nostr::nip29::metadata::repair_stored_lists(&state).await;
         let mut interval = tokio::time::interval(SWEEP_INTERVAL);
         loop {
             interval.tick().await;
@@ -848,7 +853,8 @@ fn nip11_response(state: &AppState) -> impl IntoResponse {
             "max_event_tags": crate::nostr::event::MAX_EVENT_TAGS,
             "max_content_length": crate::nostr::event::MAX_CONTENT_LENGTH,
             "max_message_length": 131072,
-            // AUTH is required only to read kind 1059, not for the relay as a whole.
+            // AUTH is required for some reads (gift wraps, reports, spaces and
+            // private groups) and to manage a group, not for the relay as a whole.
             "auth_required": false,
             "restricted_writes": state.hosted_only
         },
@@ -874,7 +880,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
     // Community size: 0 while no set is loaded (policy `all`, or not yet primed).
     let community = state.community.read().map(|c| c.as_ref().map_or(0, |s| s.len())).unwrap_or(0);
     format!(
-        "relay_connections_active {}\nrelay_broadcast_lagged_connections_total {}\nrelay_broadcast_skipped_events_total {}\nrelay_rate_limited_frames_total {}\nrelay_wrap_intake_refused_total {}\nrelay_wrap_intake_would_refuse_total {}\nrelay_community_authors {}\nrelay_wrap_gate_would_deny_total {}\nrelay_wrap_gate_would_deny_reqs_total {}\nrelay_blocked_kind_refused_total {}\nrelay_pubkey_rate_limited_total {}\nrelay_connections_refused_total {}\nrelay_ip_connections_refused_total {}\nrelay_send_timeouts_total {}\n",
+        "relay_connections_active {}\nrelay_broadcast_lagged_connections_total {}\nrelay_broadcast_skipped_events_total {}\nrelay_rate_limited_frames_total {}\nrelay_wrap_intake_refused_total {}\nrelay_wrap_intake_would_refuse_total {}\nrelay_community_authors {}\nrelay_wrap_gate_would_deny_total {}\nrelay_wrap_gate_would_deny_reqs_total {}\nrelay_blocked_kind_refused_total {}\nrelay_pubkey_rate_limited_total {}\nrelay_connections_refused_total {}\nrelay_ip_connections_refused_total {}\nrelay_send_timeouts_total {}\nrelay_subscription_refused_total {}\n",
         state.active_connections.load(Ordering::Relaxed),
         m.broadcast_lagged_connections.load(Ordering::Relaxed),
         m.broadcast_skipped_events.load(Ordering::Relaxed),
@@ -889,5 +895,6 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
         m.connections_refused.load(Ordering::Relaxed),
         m.ip_connections_refused.load(Ordering::Relaxed),
         m.send_timeouts.load(Ordering::Relaxed),
+        m.subscription_refused.load(Ordering::Relaxed),
     )
 }

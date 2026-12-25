@@ -98,14 +98,19 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
   const rawEvent = useAppSelector((s) =>
     eventsSelectors.selectById(s.events, annotation.eventId),
   );
+  // A repost carries the note whole and a quote points at it, and the note
+  // names its release: both must be public.
+  const aboutPublicRelease = useAppSelector(
+    (s) => (s.music.tracks[annotation.targetRef] ?? s.music.albums[annotation.targetRef])?.visibility === "public",
+  );
+  const canSpread = !!myPubkey && !!rawEvent && aboutPublicRelease && !annotation.isPrivate && !annotation.spaceIds?.length;
 
   const labelText = annotation.label === "custom"
     ? annotation.customLabel
     : annotation.label;
 
   const handleRepost = useCallback(async () => {
-    // Reposts embed the event verbatim; private and space-scoped notes stay put.
-    if (!myPubkey || !rawEvent || annotation.isPrivate || annotation.spaceId) return;
+    if (!canSpread) return;
     const unsigned = buildRepost(
       myPubkey,
       { id: rawEvent.id, pubkey: rawEvent.pubkey },
@@ -118,10 +123,10 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
     } catch {
       // Best-effort
     }
-  }, [myPubkey, rawEvent, annotation.isPrivate, annotation.spaceId]);
+  }, [canSpread, myPubkey, rawEvent]);
 
   const handleQuoteSubmit = useCallback(async () => {
-    if (!myPubkey || !quoteText.trim() || !rawEvent) return;
+    if (!canSpread || !quoteText.trim()) return;
     const unsigned = buildQuoteNote(
       myPubkey,
       quoteText.trim(),
@@ -134,7 +139,7 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
     } catch {
       // Best-effort
     }
-  }, [myPubkey, quoteText, rawEvent]);
+  }, [canSpread, myPubkey, quoteText, rawEvent]);
 
   const handleCopyLink = async () => {
     // Like a note's "Copy link": the share pages don't show annotations, so
@@ -189,19 +194,19 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
       {annotation.isPrivate && (
         <div className="mt-2 flex items-center gap-1 text-[10px] text-amber-400/70 light:text-amber-400">
           <Lock size={10} />
-          Only you can see this
+          {annotation.viewers?.length ? "Only people with access can see this" : "Only you can see this"}
         </div>
       )}
 
       {/* Space indicator */}
-      {annotation.spaceId && (
+      {!!annotation.spaceIds?.length && (
         <div className="mt-1 text-[10px] text-blue-400/70 light:text-blue-400">
           Space-only
         </div>
       )}
 
       {/* Inline quote composer */}
-      {quoting && (
+      {quoting && canSpread && (
         <div className="mt-3 flex gap-2">
           <input
             type="text"
@@ -257,7 +262,7 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
         )}
 
         {/* Repost (public annotations only, when raw event is available) */}
-        {!annotation.isPrivate && !annotation.spaceId && myPubkey && rawEvent && (
+        {canSpread && (
           <button
             onClick={handleRepost}
             className={`rounded-lg p-1 transition-all ${
@@ -272,7 +277,7 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
         )}
 
         {/* Quote (public annotations only, when raw event is available) */}
-        {!annotation.isPrivate && !annotation.spaceId && myPubkey && rawEvent && (
+        {canSpread && (
           <button
             onClick={() => setQuoting((v) => !v)}
             className={`rounded-lg p-1 transition-all ${

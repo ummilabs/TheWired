@@ -22,6 +22,8 @@ use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
 use tokio::sync::Mutex;
 
+/// An event id the relay has never seen.
+const UNKNOWN_ID: &str = "00000000000000000000000000000000000000000000000000000000000000e1";
 const SPACE: &str = "lim-space";
 const GENERAL: &str = "lim-general";
 const NEWS: &str = "lim-news";
@@ -308,7 +310,7 @@ async fn reactions_and_files_have_rights_of_their_own() {
     s.refused(&post(&s.eve, 7, Some(GENERAL), &[&["e", &news.id]], "🔥"), NO_REACTIONS).await;
     s.take_from_members("ADD_REACTIONS").await;
     s.refused(&post(&s.eve, 7, None, &[&["e", &hello.id]], "🔥"), NO_REACTIONS).await;
-    s.refused(&post(&s.eve, 7, None, &[&["e", "nothing-we-have"]], "🔥"), NO_REACTIONS).await;
+    s.refused(&post(&s.eve, 7, None, &[&["e", UNKNOWN_ID]], "🔥"), NO_REACTIONS).await;
 
     s.take_from_members("ATTACH_FILES").await;
     s.refused(&post(&s.eve, 9, Some(GENERAL), &[FILE], "look"), NO_FILES).await;
@@ -436,7 +438,7 @@ async fn an_edit_of_ones_own_message_takes_no_turn() {
     s.ok(&post(&s.eve, 9, Some(GENERAL), &[&["e", &first.id, "", "edit"]], "typo")).await;
     // Only words that say so don't make it one.
     s.waits(&post(&s.eve, 9, Some(GENERAL), &[&["e", &bobs.id, "", "edit"]], "not mine")).await;
-    s.waits(&post(&s.eve, 9, Some(GENERAL), &[&["e", "nothing-we-have", "", "edit"]], "made up")).await;
+    s.waits(&post(&s.eve, 9, Some(GENERAL), &[&["e", UNKNOWN_ID, "", "edit"]], "made up")).await;
 }
 
 /// Two devices, or two tabs, at the same moment.

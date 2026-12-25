@@ -6,8 +6,9 @@
  * space (services/backend/src/services/spaceSignalService.ts). It carries no
  * data: this module turns it into the matching REST refetch, so a rename,
  * a deleted channel, a role edit or a kick made on another device or on
- * mobile lands here without a reload. REST stays the authority — a forged
- * nudge can only cost one extra fetch, and bursts coalesce per space.
+ * mobile lands here without a reload. REST stays the authority: anyone may
+ * have sent a nudge, so none is believed, not even "deleted", and one costs a
+ * fetch at most. Bursts coalesce per space.
  */
 import type { AppDispatch, RootState } from "../index";
 import type { NostrEvent } from "../../types/nostr";

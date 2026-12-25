@@ -9,7 +9,7 @@ const lk = vi.hoisted(() => ({
   generateToken: vi.fn(async () => "mock.jwt"),
   createRoom: vi.fn(async () => ({})),
   listRooms: vi.fn(async () => [] as Array<{ name: string }>),
-  listParticipants: vi.fn(async () => []),
+  listParticipants: vi.fn(async (_room: string) => [] as Array<{ identity: string }>),
   removeParticipant: vi.fn(async (_room: string, _who: string) => ({})),
 }));
 vi.mock("../../src/services/livekitService.js", () => ({
@@ -125,15 +125,23 @@ describe("a suspended account", () => {
 
   it("is taken out of every voice room it is in", async () => {
     lk.listRooms.mockResolvedValue([{ name: `${SPACE}:lounge` }, { name: "dm:abc" }]);
+    lk.listParticipants.mockImplementation(async (room) =>
+      [LUNA.pubkey, ...(room === "dm:abc" ? [MARCUS.pubkey] : [`${MARCUS.pubkey}:phone`, `${MARCUS.pubkey}:web`])].map((identity) => ({ identity })),
+    );
     await suspend();
     await voiceModeration.settled();
-    expect(lk.removeParticipant.mock.calls).toEqual([[`${SPACE}:lounge`, MARCUS.pubkey], ["dm:abc", MARCUS.pubkey]]);
+    expect(lk.removeParticipant.mock.calls.sort()).toEqual([
+      ["dm:abc", MARCUS.pubkey],
+      [`${SPACE}:lounge`, `${MARCUS.pubkey}:phone`],
+      [`${SPACE}:lounge`, `${MARCUS.pubkey}:web`],
+    ]);
   });
 });
 
 describe("everyone else", () => {
   it("a shadowed account is let through and stays in its calls: a refusal would tell it", async () => {
     lk.listRooms.mockResolvedValue([{ name: "dm:abc" }]);
+    lk.listParticipants.mockResolvedValue([{ identity: MARCUS.pubkey }]);
     await suspend("shadowed");
     await voiceModeration.settled();
     expect(lk.removeParticipant).not.toHaveBeenCalled();

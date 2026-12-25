@@ -7,7 +7,6 @@ import { spaceActivityDaily, memberEngagement } from "../db/schema/analytics.js"
 import { getRedis } from "../lib/redis.js";
 import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { verifyEvent } from "../lib/nostr/eventVerifier.js";
-import { parseZapSats } from "../lib/nostr/zapAmount.js";
 import { enqueueNotification } from "../services/notificationEnqueue.js";
 import { permissionService } from "../services/permissionService.js";
 import { pushService } from "../services/pushService.js";
@@ -20,11 +19,13 @@ import {
   isChatEdit,
   planNotifications,
   RELEASE_KINDS,
+  releaseUrl,
   threadParentId,
   type PlanDeps,
 } from "../lib/notifications/planNotifications.js";
 import { capLine, mentionedInContent, UNKNOWN_NAME } from "../lib/notifications/notePreview.js";
 import { watchedBy } from "../db/schema/notifications.js";
+import { musicService } from "../services/musicService.js";
 import { revisionService } from "../services/revisionService.js";
 import { proposalService } from "../services/proposalService.js";
 import { savedVersionService, addressableIdOf as savedVersionAddress } from "../services/savedVersionService.js";
@@ -32,11 +33,13 @@ import { eq, and, sql } from "drizzle-orm";
 import { buildMusicSearchDoc, chipGenre, chipHashtags } from "../lib/musicSearchDoc.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
+import { SEARCHABLE_ADDRESS_KINDS, SEARCHABLE_KINDS } from "../lib/eventSearchDoc.js";
 import { KIND_REPORT, parseReportEvent } from "../lib/reports/reportInput.js";
 import { reportService } from "../services/reportService.js";
 import { spaceReportService } from "../services/spaceReportService.js";
 import { classifyOrigin } from "../services/reportFootprint.js";
 import { contentService } from "../services/contentService.js";
+import { addressDocsOf, indexEvent, syncAddressDocs } from "../services/eventSearchIndex.js";
 import { feedService } from "../services/feedService.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
@@ -110,7 +113,6 @@ export type IngestAction =
   | "profile"
   | "reaction"
   | "chat"
-  | "zap"
   | "join"
   | "leave"
   | "groupMetadata"
@@ -132,8 +134,6 @@ export interface IngestPlan {
 
 /** NIP-29 "delete event": a moderator removing messages of a group. */
 const KIND_MODERATOR_DELETE = 9005;
-
-const SEARCHABLE_KINDS = [1, 9, 22, 30023, 34236, 30119];
 
 /**
  * PURE trust + routing decision — no side effects, so the security gates (own-relay
@@ -158,11 +158,9 @@ export function planIngest(event: NostrEvent, ctx: IngestContext): IngestPlan {
 function decideAction(event: NostrEvent, ctx: IngestContext): IngestAction {
   switch (event.kind) {
     // Global kinds — own relay ONLY (a foreign relay must not be able to poison
-    // the global profile / music / zap / deletion paths).
+    // the global profile / music / deletion paths).
     case 0:
       return ctx.isOwnRelay ? "profile" : null;
-    case 9735:
-      return ctx.isOwnRelay ? "zap" : null;
     case 31683:
       return ctx.isOwnRelay ? "musicTrack" : null;
     case 33123:
@@ -230,12 +228,24 @@ function isEventShaped(event: NostrEvent): boolean {
   );
 }
 
+/** Is this a version of something the search index holds by its address? Then
+ *  the index has to follow it even when it is not public: an article made
+ *  private takes its public version out of search. */
+function replacesSearchDoc(event: NostrEvent, ctx: IngestContext): boolean {
+  return ctx.isOwnRelay && SEARCHABLE_ADDRESS_KINDS.includes(event.kind);
+}
+
 /** Would anything be done with this event? Decided from its kind, tags and
  *  source alone, so a relay cannot make us check signatures on events we
  *  would then ignore. */
 function isWanted(event: NostrEvent, ctx: IngestContext): boolean {
   const { action, indexSearch } = planIngest(event, ctx);
-  return action !== null || indexSearch || (ctx.isOwnRelay && NOTIFYING_KINDS.has(event.kind));
+  return (
+    action !== null ||
+    indexSearch ||
+    replacesSearchDoc(event, ctx) ||
+    (ctx.isOwnRelay && NOTIFYING_KINDS.has(event.kind))
+  );
 }
 
 /**
@@ -275,9 +285,6 @@ async function dispatchEvent(event: NostrEvent, ctx: IngestContext): Promise<voi
   switch (action) {
     case "profile":
       await indexProfile(event);
-      break;
-    case "zap":
-      await indexZapReceipt(event);
       break;
     case "musicTrack":
       await indexMusicRelease(event, 31683);
@@ -325,7 +332,16 @@ async function dispatchEvent(event: NostrEvent, ctx: IngestContext): Promise<voi
       break;
   }
 
-  if (indexSearch) await indexToMeilisearch(event);
+  if (indexSearch || replacesSearchDoc(event, ctx)) {
+    try {
+      await indexEvent(event);
+    } catch (err) {
+      // The sweep adds what is missing. A search engine that is away is no
+      // reason to leave out the pushes below.
+      console.error("[ingester] Failed to index an event for search:", (err as Error).message);
+      recordIngestError(event.kind, "search_index");
+    }
+  }
 
   await emitNotifications(event, ctx);
 }
@@ -339,7 +355,8 @@ async function dispatchEvent(event: NostrEvent, ctx: IngestContext): Promise<voi
  *    kind 9005: what a shadowed moderator deletes is gone for everyone, so it
  *    belongs in the space's log;
  *  - a deleted account's events dated at or before its vanish, and gift wraps
- *    addressed to it (the re-ingest block of the account-deletion tombstone).
+ *    addressed to it unless the account is back (the re-ingest block of the
+ *    account-deletion tombstone).
  */
 export async function authorBlocked(event: NostrEvent): Promise<boolean> {
   const kept = event.kind === 5 || event.kind === KIND_MODERATOR_DELETE;
@@ -350,7 +367,7 @@ export async function authorBlocked(event: NostrEvent): Promise<boolean> {
   if (vanishAt !== undefined && event.created_at <= vanishAt) return true;
   if (event.kind === KIND_GIFT_WRAP) {
     const recipient = getTagValue(event, "p");
-    if (recipient && deleted.has(recipient)) return true;
+    if (recipient && (await accountDeletionService.takesNoMessages(recipient))) return true;
   }
   return false;
 }
@@ -836,50 +853,6 @@ async function indexReaction(event: NostrEvent) {
   }
 }
 
-/**
- * Record one zap receipt against its target, exactly once.
- *
- * `zap_total:` / `zap_count:` are all-time counters read by the trending
- * computer, and this handler runs on every kind:9735 the ingester sees — which
- * is not once per receipt. Relays replay on reconnect, a receipt can arrive
- * from more than one connection, and a backfill re-walks history, so a bare
- * INCR permanently inflates the trending score of whatever the receipt paid
- * for. (The space-level path avoids this by recomputing wholesale instead —
- * see `discoveryService.rollupSpaceZaps`.)
- *
- * The guard is a per-target set of receipt ids: SADD reports whether the id was
- * new, and only a genuinely new receipt moves the counters. The set carries no
- * TTL on purpose: it has to live at least as long as the counters it guards,
- * and those are permanent.
- *
- * Marking before counting means a crash between the two undercounts by one
- * receipt. That is the correct way to fail here: an undercount is bounded and
- * self-limiting, whereas the double-count it replaces compounds without limit.
- *
- * Exported for tests: replaying a receipt must leave both counters untouched.
- */
-export async function recordZapReceipt(
-  client: ReturnType<typeof getRedis>,
-  receiptId: string,
-  targetEventId: string,
-  sats: number,
-): Promise<boolean> {
-  const isNew = await client.sadd(`zap_receipts:${targetEventId}`, receiptId);
-  if (isNew === 0) return false;
-
-  await client.incrby(`zap_total:${targetEventId}`, sats);
-  await client.incr(`zap_count:${targetEventId}`);
-  return true;
-}
-
-async function indexZapReceipt(event: NostrEvent) {
-  const targetEventId = getTagValue(event, "e");
-  // It names permanent Redis keys: only a real event id.
-  if (!targetEventId || !HEX64_RE.test(targetEventId)) return;
-
-  await recordZapReceipt(redis, event.id, targetEventId, parseZapSats(event.tags));
-}
-
 /** The backend's mode for a space, or null when the backend doesn't know it. */
 async function spaceModeOf(spaceId: string): Promise<string | null> {
   const [space] = await db
@@ -889,6 +862,28 @@ async function spaceModeOf(spaceId: string): Promise<string | null> {
     .limit(1);
   return space?.spaceMode ?? null;
 }
+
+/** Is this person in the relay's own group right now? */
+async function inRelayGroup(groupId: string, pubkey: string): Promise<boolean> {
+  const rows = (await db.execute(
+    sql`SELECT 1 FROM relay.group_members WHERE group_id = ${groupId} AND pubkey = ${pubkey}`,
+  )) as unknown as unknown[];
+  return rows.length > 0;
+}
+
+/** Did this person join the space after the relay took their leave request?
+ *  Both times are the server's own, so nobody's clock matters. */
+async function joinedSince(request: NostrEvent, spaceId: string): Promise<boolean> {
+  const rows = (await db.execute(
+    sql`SELECT 1 FROM app.space_members m JOIN relay.events e ON e.id = ${request.id}
+         WHERE m.space_id = ${spaceId} AND m.pubkey = ${request.pubkey} AND m.joined_at > e.first_seen`,
+  )) as unknown as unknown[];
+  return rows.length > 0;
+}
+
+// The ingester reads events again after a restart, from its last cursor or,
+// without one, from the beginning. A join or a leave that comes back must not
+// undo what the person did since, so both handlers ask how things stand now.
 
 async function indexJoin(event: NostrEvent) {
   const spaceId = getTagValue(event, "h");
@@ -903,6 +898,8 @@ async function indexJoin(event: NostrEvent) {
   // still be replayed.
   if (await activeBanOf(spaceId, event.pubkey)) return;
 
+  // The relay decides: in a closed group a request waits for an admin.
+  if (!(await inRelayGroup(spaceId, event.pubkey))) return;
   await db.insert(spaceMembers).values({ spaceId, pubkey: event.pubkey }).onConflictDoNothing();
 }
 
@@ -913,6 +910,7 @@ async function indexLeave(event: NostrEvent) {
   const mode = await spaceModeOf(spaceId);
   if (mode === null) return;
   if (mode !== "nip29") {
+    if (await joinedSince(event, spaceId)) return;
     // Same rules as DELETE /spaces/:id/members/me: the last admin stays,
     // a departing creator hands over ownership, the counter is recounted.
     const result = await leaveSpace(spaceId, event.pubkey);
@@ -924,6 +922,7 @@ async function indexLeave(event: NostrEvent) {
     return;
   }
 
+  if (await inRelayGroup(spaceId, event.pubkey)) return;
   await db
     .delete(spaceMembers)
     .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, event.pubkey)));
@@ -1147,7 +1146,7 @@ async function pushSavedVersionUpdates(event: NostrEvent, fans: string[]) {
       type: "music_update",
       title: actorName ?? (artist ? capLine(artist, 80) : title || "soot"),
       body: title ? `updated ${noun}: ${title}` : `updated ${noun}`,
-      url: `soot://music/${noun === "track" ? "track" : "album"}/${address}`,
+      url: releaseUrl(noun, address),
       collapseKey: `music_update:${recipient}`,
       data: { address, actor: event.pubkey, kind: event.kind, eventId: event.id },
     });
@@ -1219,32 +1218,12 @@ async function relayRecordedDeletion(targetId: string, sender: string): Promise<
   }
 }
 
-/**
- * Ids of the search-indexed versions of one author's addressable events of
- * `kind` (articles, short videos, playlists) whose d-tag is in `dTags`, dated
- * at or before `upto`. The relay has dropped those rows by the time the kind 5
- * arrives, so the public search docs are what still maps an address to event
- * ids. One search answers for every d-tag of the kind: a kind 5 may name a
- * hundred addresses, and each search can return a thousand docs.
- */
-async function indexedAddressEventIds(
-  kind: number,
-  pubkey: string,
-  dTags: ReadonlySet<string>,
-  upto: number,
-): Promise<string[]> {
-  const results = await getMeilisearchClient()
-    .index("events")
-    .search("", {
-      filter: `kind = ${kind} AND pubkey = "${escapeMsFilter(pubkey)}"`,
-      attributesToRetrieve: ["id", "created_at", "tags"],
-      limit: 1000,
-    });
-  const dTagOf = (h: Record<string, unknown>) =>
-    ((h.tags as string[][] | undefined) ?? []).find((t) => t[0] === "d")?.[1] ?? "";
-  return results.hits
-    .filter((h: Record<string, unknown>) => (h.created_at as number) <= upto && dTags.has(dTagOf(h)))
-    .map((h: Record<string, unknown>) => h.id as string);
+/** Could this kind 5 name an article, a playlist or a video that is searchable
+ *  by its address? One that lists the kinds it deletes says so; most take back
+ *  a like, and are not worth a search. */
+function mayNameSearchAddress(deletion: NostrEvent): boolean {
+  const kinds = deletion.tags.filter((t) => t[0] === "k").map((t) => Number(t[1]));
+  return kinds.length === 0 || kinds.some((k) => SEARCHABLE_ADDRESS_KINDS.includes(k));
 }
 
 /**
@@ -1272,6 +1251,53 @@ async function clearDeletedEventReferences(deletion: NostrEvent, proven: string[
   }
 }
 
+/**
+ * What is stored under a deleted release's address goes with it. When the
+ * release was published again after this deletion, its address is in use: then
+ * only what dates from before the deletion goes. An old kind 5 can arrive again
+ * at any time, and must not take the new release's history with it.
+ */
+async function forgetDeletedRelease(kind: number, pubkey: string, dTag: string, deletedAt: number) {
+  const addr = `${kind}:${pubkey}:${dTag}`;
+  const live = (await db.execute(
+    sql`SELECT 1 FROM relay.events
+        WHERE kind = ${kind} AND pubkey = ${pubkey}
+          AND tags @> ${JSON.stringify([["d", dTag]])}::jsonb
+        LIMIT 1`,
+  )) as unknown[];
+  if (live.length === 0) return musicService.forgetRelease(addr);
+  await revisionService.deleteRevisions(addr, deletedAt);
+  await savedVersionService.releaseDeleted(addr, deletedAt);
+}
+
+/**
+ * A release that its author now keeps on another relay gets no newer version
+ * here that would replace its search doc: the kind 5 names the old version by
+ * its event id. Returns the ids that were the sender's.
+ */
+async function dropMusicVersions(deletion: NostrEvent, ids: string[]): Promise<string[]> {
+  // Most kind 5s take back a like, and say which kinds they delete.
+  const kinds = deletion.tags.filter((t) => t[0] === "k").map((t) => t[1]);
+  const dropped: string[] = [];
+  for (const [kind, index] of [["31683", "tracks"], ["33123", "albums"]] as const) {
+    if (kinds.length > 0 && !kinds.includes(kind)) continue;
+    for (const id of ids) {
+      try {
+        const doc = await getMeilisearchClient().index(index).getDocument<MusicDoc>(id);
+        if (doc.pubkey !== deletion.pubkey) continue;
+        await inAddressOrder(doc.addressable_id as string, () => dropMusicDocs(index, [doc]));
+        dropped.push(id);
+      } catch (err) {
+        // No such document, or no release of this kind yet.
+        if (/_not_found$/.test((err as { cause?: { code?: string } }).cause?.code ?? "")) continue;
+        console.error(`[ingester] Failed to delete a version from ${index}:`, (err as Error).message);
+        recordIngestError(deletion.kind, "search_index");
+      }
+    }
+  }
+  return dropped;
+}
+
 async function processDeletion(event: NostrEvent) {
   const ms = getMeilisearchClient();
 
@@ -1285,8 +1311,12 @@ async function processDeletion(event: NostrEvent) {
   // cleared once, after every tag is read.
   const deletedIds = new Set<string>();
   const recordedIds = new Set<string>();
-  // d-tags of the deleted addresses whose events live in the `events` index.
-  const searchableAddresses = new Map<number, Set<string>>();
+  // The deleted addresses that are keys of the `events` index, and the `e`
+  // targets nobody knows any more: one of those can be a version of such an
+  // address, whose document is not keyed by the version's id.
+  const searchableAddresses = new Set<string>();
+  const unknownIds = new Set<string>();
+  const proposalAddresses: string[] = [];
 
   // A kind 5 may name many targets; each costs database and search calls,
   // so only the first MAX_DELETION_TARGETS of each sort are acted on. Only
@@ -1327,41 +1357,64 @@ async function processDeletion(event: NostrEvent) {
         console.error(`[ingester] Failed to delete ${index} from Meilisearch:`, err);
         recordIngestError(event.kind, "search_index");
       }
-    } else if (kind >= 30000 && kind < 40000 && SEARCHABLE_KINDS.includes(kind)) {
-      searchableAddresses.set(kind, (searchableAddresses.get(kind) ?? new Set()).add(dTag));
-    }
-
-    try {
-      await revisionService.deleteRevisions(addr);
-    } catch {
-      /* non-fatal */
-    }
-    try {
-      await db.execute(sql`DELETE FROM app.saved_album_versions WHERE addressable_id = ${addr}`);
-    } catch {
-      /* non-fatal */
+      try {
+        await forgetDeletedRelease(kind, addrPubkey, dTag, event.created_at);
+      } catch (err) {
+        console.error("[ingester] Failed to clear a deleted release's data:", (err as Error).message);
+        recordIngestError(event.kind, "deletion");
+      }
+    } else if (kind === 31685) {
+      proposalAddresses.push(addr);
+    } else if (SEARCHABLE_ADDRESS_KINDS.includes(kind)) {
+      searchableAddresses.add(`${kind}:${addrPubkey}:${dTag}`);
     }
   }
 
-  for (const [kind, dTags] of searchableAddresses) {
-    try {
-      const ids = await indexedAddressEventIds(kind, event.pubkey, dTags, event.created_at);
-      for (const id of ids) deletedIds.add(id);
-    } catch (err) {
-      console.error("[ingester] Failed to look up deleted addresses in Meilisearch:", (err as Error).message);
-      recordIngestError(event.kind, "search_index");
-    }
+  const eventTargets = event.tags
+    .filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? ""))
+    .slice(0, MAX_DELETION_TARGETS);
+
+  try {
+    await proposalService.withdraw(
+      event.pubkey,
+      { addresses: proposalAddresses, eventIds: eventTargets.map((t) => t[1]) },
+      event.created_at,
+    );
+  } catch (err) {
+    console.error("[ingester] Failed to withdraw deleted proposals:", (err as Error).message);
+    recordIngestError(event.kind, "proposal");
   }
 
-  for (const tag of event.tags.filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? "")).slice(0, MAX_DELETION_TARGETS)) {
+  for (const tag of eventTargets) {
     const author = await deletionTargetAuthor(tag[1]);
-    if (author === undefined && (await relayRecordedDeletion(tag[1], event.pubkey))) recordedIds.add(tag[1]);
+    if (author === undefined) {
+      unknownIds.add(tag[1]);
+      if (await relayRecordedDeletion(tag[1], event.pubkey)) recordedIds.add(tag[1]);
+    }
     if (author !== event.pubkey) continue;
     deletedIds.add(tag[1]);
     try {
       await ms.index("events").deleteDocument(tag[1]);
     } catch {
       // doc may not exist
+    }
+  }
+  for (const id of await dropMusicVersions(event, eventTargets.map((t) => t[1]))) deletedIds.add(id);
+
+  if (searchableAddresses.size > 0 || (unknownIds.size > 0 && mayNameSearchAddress(event))) {
+    try {
+      // One search answers for every target: only the sender's own documents.
+      for (const doc of await addressDocsOf(event.pubkey)) {
+        if (!doc.address) continue;
+        const byAddress = searchableAddresses.has(doc.address) && doc.created_at <= event.created_at;
+        if (!byAddress && !unknownIds.has(doc.event_id)) continue;
+        deletedIds.add(doc.event_id);
+        searchableAddresses.add(doc.address);
+      }
+      await syncAddressDocs([...searchableAddresses]);
+    } catch (err) {
+      console.error("[ingester] Failed to take deleted addresses out of search:", (err as Error).message);
+      recordIngestError(event.kind, "search_index");
     }
   }
 
@@ -1371,17 +1424,3 @@ async function processDeletion(event: NostrEvent) {
 const HEX64_RE = /^[0-9a-f]{64}$/;
 /** Most `a` and most `e` targets acted on per kind 5. */
 const MAX_DELETION_TARGETS = 100;
-
-async function indexToMeilisearch(event: NostrEvent) {
-  const ms = getMeilisearchClient();
-  await ms.index("events").addDocuments([
-    {
-      id: event.id,
-      kind: event.kind,
-      pubkey: event.pubkey,
-      content: event.content,
-      created_at: event.created_at,
-      tags: event.tags,
-    },
-  ]);
-}

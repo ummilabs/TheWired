@@ -1,5 +1,6 @@
 import type { NostrEvent } from "@/types/nostr";
 import type { MusicAnnotation, AnnotationLabel } from "@/types/music";
+import { visibilityOf } from "./visibilityOf";
 
 const KNOWN_LABELS: AnnotationLabel[] = ["story", "credits", "thanks", "process", "lyrics"];
 
@@ -10,9 +11,9 @@ export function parseAnnotationEvent(event: NostrEvent): MusicAnnotation | null 
   if (!targetRef || !event.content) return null;
 
   const labelTag = event.tags.find((t) => t[0] === "label")?.[1];
-  const isPrivate = event.tags.some((t) => t[0] === "visibility" && t[1] === "private");
+  const scope = visibilityOf(event.tags);
   const isPinned = event.tags.some((t) => t[0] === "pinned" && t[1] === "true");
-  const spaceId = event.tags.find((t) => t[0] === "h")?.[1];
+  const valuesOf = (name: string) => event.tags.filter((t) => t[0] === name && t[1]).map((t) => t[1]);
 
   const label: AnnotationLabel | undefined = labelTag
     ? (KNOWN_LABELS.includes(labelTag as AnnotationLabel) ? labelTag as AnnotationLabel : "custom")
@@ -26,9 +27,10 @@ export function parseAnnotationEvent(event: NostrEvent): MusicAnnotation | null 
     content: event.content,
     label,
     customLabel: label === "custom" ? labelTag : undefined,
-    isPrivate,
+    isPrivate: scope === "private",
     isPinned,
-    spaceId,
+    ...(scope === "private" ? { viewers: valuesOf("p") } : {}),
+    ...(scope === "space" ? { spaceIds: valuesOf("h"), channelId: valuesOf("channel")[0] } : {}),
     createdAt: event.created_at,
   };
 }

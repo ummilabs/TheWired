@@ -1,10 +1,12 @@
 import { describe, it, expect } from "vitest";
-import type { AIProviderConfig, AIProviderStatus } from "@/types/ai";
+import type { AIModelInfo, AIProviderConfig, AIProviderStatus } from "@/types/ai";
 import {
   MANAGED_PROVIDER_ID,
   isLoopbackUrl,
+  modelToUse,
   pickDefaultProvider,
   providerTier,
+  runsHere,
 } from "../engine/tiers";
 
 const ollama: AIProviderConfig = {
@@ -84,6 +86,59 @@ describe("providerTier", () => {
     expect(isLoopbackUrl("")).toBe(false);
     expect(isLoopbackUrl("not a url")).toBe(false);
     expect(providerTier({ ...openai, baseUrl: "" })).toBe(3);
+  });
+});
+
+describe("runsHere", () => {
+  it("is decided by the provider and the model", () => {
+    for (const config of [ollama, lmstudio, managed]) expect(runsHere(config, { id: "qwen3" })).toBe(true);
+    for (const config of [openai, claude]) expect(runsHere(config, { id: "qwen3" })).toBe(false);
+    // The address is this computer's, the model is not.
+    expect(runsHere(ollama, { id: "qwen3", elsewhere: true })).toBe(false);
+  });
+
+  it("knows Ollama's cloud models by their names", () => {
+    for (const id of ["glm-4.6:cloud", "gpt-oss:120b-cloud", "me/mine:Cloud"]) {
+      expect(runsHere(ollama, { id })).toBe(false);
+    }
+    for (const id of ["cloudy:7b", "cloud-writer:latest", "llama3.2:latest", "soundcloud"]) {
+      expect(runsHere(ollama, { id })).toBe(true);
+    }
+  });
+});
+
+describe("models that a local engine passes on to another computer", () => {
+  const CLOUD = { id: "gpt-oss:120b-cloud" };
+  const DERIVED = { id: "mine:latest", elsewhere: true };
+  const bare = { ...ollama, defaultModel: undefined };
+  const listing = (...models: AIModelInfo[]): Record<string, AIProviderStatus> => ({
+    ollama: { ...connected, models },
+    [MANAGED_PROVIDER_ID]: connected,
+    openai: connected,
+  });
+
+  it("are not picked while one that runs here is listed", () => {
+    const status = listing(CLOUD, DERIVED, { id: "qwen3" });
+    expect(pickDefaultProvider([bare], status, {})).toEqual({ providerId: "ollama", model: "qwen3" });
+    expect(pickDefaultProvider([bare], status, { defaultProviderId: "ollama" })?.model).toBe("qwen3");
+    expect(modelToUse(bare, status.ollama.models)?.id).toBe("qwen3");
+  });
+
+  it("rank with the cloud, after the built-in engine", () => {
+    const status = listing(CLOUD, DERIVED);
+    expect(pickDefaultProvider([bare, managed], status, {})?.providerId).toBe(MANAGED_PROVIDER_ID);
+    expect(pickDefaultProvider([openai, bare], status, {})?.providerId).toBe("openai");
+    expect(pickDefaultProvider([bare], status, {})).toEqual({ providerId: "ollama", model: CLOUD.id });
+  });
+
+  it("are used when the person chose one", () => {
+    const status = listing({ id: "qwen3" }, CLOUD);
+    const chosen = { ...ollama, defaultModel: CLOUD.id };
+    expect(modelToUse(chosen, status.ollama.models)?.id).toBe(CLOUD.id);
+    expect(pickDefaultProvider([chosen, managed], status, {})?.providerId).toBe(MANAGED_PROVIDER_ID);
+    expect(
+      pickDefaultProvider([chosen, managed], status, { defaultProviderId: "ollama", defaultModel: CLOUD.id }),
+    ).toEqual({ providerId: "ollama", model: CLOUD.id });
   });
 });
 

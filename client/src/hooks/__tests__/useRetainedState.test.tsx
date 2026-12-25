@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import type { ReactNode } from "react";
 import { act, fireEvent, renderHook, screen } from "@testing-library/react";
 import { Provider } from "react-redux";
-import { resetRetainedStateForTests, useRetainedState } from "../useRetainedState";
+import { moveRetained, resetRetainedStateForTests, useRetainedState } from "../useRetainedState";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { identitySlice } from "@/store/slices/identitySlice";
@@ -31,6 +31,57 @@ describe("useRetainedState", () => {
 
     const second = renderHook(() => useRetainedState("note:1:reply-draft", ""));
     expect(second.result.current[0]).toBe("half a reply");
+  });
+
+  // A send that fails after its view was left: React drops the updates of a
+  // component that is gone, all but the first.
+  it("keeps what is set after the component is gone, several values too", () => {
+    const useBoth = () => [useRetainedState("reply", ""), useRetainedState("error", "")] as const;
+    const first = renderHook(useBoth);
+    const [[, setReply], [, setError]] = first.result.current;
+    first.unmount();
+    setReply((now) => now || "to Ana");
+    setError("not sent");
+    setError((now) => `${now}, sorry`);
+    const again = renderHook(useBoth).result.current;
+    expect(again.map(([value]) => value)).toEqual(["to Ana", "not sent, sorry"]);
+  });
+
+  it("shows what comes that late in a component that has taken its place", () => {
+    const first = renderHook(() => useRetainedState<string[]>("files", []));
+    act(() => first.result.current[1](["a"]));
+    const lateSet = first.result.current[1];
+    first.unmount();
+    const second = renderHook(() => useRetainedState<string[]>("files", []));
+    const elsewhere = renderHook(() => useRetainedState<string[]>("other files", []));
+    act(() => second.result.current[1]((now) => [...now, "b"]));
+    act(() => lateSet((now) => [...now, "c"]));
+    expect(second.result.current[0]).toEqual(["a", "b", "c"]);
+    expect(elsewhere.result.current[0]).toEqual([]);
+    second.unmount();
+    act(() => lateSet((now) => [...now, "d"]));
+    expect(renderHook(() => useRetainedState<string[]>("files", [])).result.current[0]).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("sets what has moved to another key where it is now", () => {
+    const show = (key: string) => renderHook((props) => useRetainedState<string[]>(props.key, []), { initialProps: { key } });
+    const first = show("files:room");
+    const lateSet = first.result.current[1];
+    act(() => lateSet(["a"]));
+    moveRetained(null, "room", "group");
+    first.rerender({ key: "files:group" });
+    act(() => lateSet((now) => [...now, "b"]));
+    expect(first.result.current[0]).toEqual(["a", "b"]);
+    // The key itself is free for something else.
+    first.rerender({ key: "files:room" });
+    expect(first.result.current[0]).toEqual([]);
+    act(() => first.result.current[1](["z"]));
+    act(() => lateSet((now) => [...now, "c"]));
+    expect(first.result.current[0]).toEqual(["z"]);
+    first.unmount();
+    lateSet((now) => [...now, "d"]);
+    expect(show("files:group").result.current[0]).toEqual(["a", "b", "c", "d"]);
+    expect(show("files:room").result.current[0]).toEqual(["z"]);
   });
 
   it("keeps values apart by key", () => {

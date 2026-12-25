@@ -11,6 +11,7 @@ pub mod slow_mode;
 pub mod space_permissions;
 
 pub use backend::Db;
+pub use group_store::{GroupChange, GroupRole, GroupUpdate, MemberOp};
 
 /// SQLite-backed store for the embedded in-process relay (M6).
 #[cfg(feature = "embedded")]

@@ -1,11 +1,10 @@
 /**
- * Mobile push device registration + client-declared suppression.
+ * Mobile push device registration.
  *
  * - POST /push/devices upserts on TOKEN and rebinds the pubkey (a shared
  *   phone that switched accounts without a clean logout must not keep
  *   pushing the previous user).
  * - DELETE /push/devices only removes a token the caller owns.
- * - POST /push/suppress is a deprecated, auth-required no-op.
  *
  * Harness TRUNCATEs app.* between tests → build state inline.
  * Needs Postgres `thewired_test` (pnpm dev:infra). Redis is ioredis-mock.
@@ -21,6 +20,7 @@ import { pushService, MAX_DEVICES_PER_PUBKEY } from "../../src/services/pushServ
 import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { TEST_PUSH } from "../../src/routes/push.js";
 import { getRedis } from "../../src/lib/redis.js";
+import { config } from "../../src/config.js";
 
 let server: FastifyInstance;
 const TOKEN = "ExponentPushToken[abc123_-XYZ]";
@@ -138,26 +138,6 @@ describe("DELETE /push/devices", () => {
   });
 });
 
-describe("POST /push/suppress (deprecated no-op)", () => {
-  const EVENT = "e".repeat(64);
-
-  it("still requires auth, answers 200 + deprecated, and records nothing", async () => {
-    const anon = await server.inject({ method: "POST", url: "/push/suppress", payload: { eventIds: [EVENT] } });
-    expect(anon.statusCode).toBe(401);
-
-    const ok = await server.inject({
-      method: "POST",
-      url: "/push/suppress",
-      headers: { "x-auth-pubkey": LUNA.pubkey },
-      payload: { eventIds: [EVENT] },
-    });
-    expect(ok.statusCode).toBe(200);
-    expect(ok.json().data).toEqual({ success: true, deprecated: true });
-    // No Redis state: the relay flags self-wraps itself now.
-    expect(await getRedis().keys("notif:suppress:*")).toEqual([]);
-  });
-});
-
 describe("pushService housekeeping", () => {
   it("prunes devices not seen for N days and deletes dead tokens", async () => {
     await register(LUNA.pubkey);
@@ -269,13 +249,31 @@ describe("GET /push/devices (diagnostics)", () => {
     expect(data.lastDm).toEqual({ at: expect.any(Number), outcome: "queued" });
     expect(data.lastDm.at).toBeGreaterThanOrEqual(before);
     expect(typeof data.ingestLastWrapAt).toBe("number");
-    expect(data.ingestLastWrapAt).toBeGreaterThanOrEqual(before);
 
     // lastDm is per account; ingestLastWrapAt is the ingester's, global.
     const other = await server.inject({ method: "GET", url: "/push/devices", headers: { "x-auth-pubkey": MARCUS.pubkey } });
     expect(other.json().data.lastDm).toBeNull();
     expect(other.json().data.ingestLastWrapAt).toBe(data.ingestLastWrapAt);
     await getRedis().del(`notif:lastdm:${LUNA.pubkey}`, "ingest:lastwrap");
+  });
+
+  it("gives the exact time of the last wrap to platform admins, and its half day to everyone else", async () => {
+    const at = Date.UTC(2026, 11, 24, 17, 42, 31, 250);
+    await getRedis().set("ingest:lastwrap", String(at));
+    const seenBy = async (pubkey: string) =>
+      (await server.inject({ method: "GET", url: "/push/devices", headers: { "x-auth-pubkey": pubkey } })).json()
+        .data.ingestLastWrapAt;
+
+    const mutableConfig = config as unknown as { adminPubkeys: string[] };
+    const savedAdmins = mutableConfig.adminPubkeys;
+    mutableConfig.adminPubkeys = [MARCUS.pubkey];
+    try {
+      expect(await seenBy(MARCUS.pubkey)).toBe(at);
+      expect(await seenBy(LUNA.pubkey)).toBe(Date.UTC(2026, 11, 24, 12));
+    } finally {
+      mutableConfig.adminPubkeys = savedAdmins;
+      await getRedis().del("ingest:lastwrap");
+    }
   });
 });
 
@@ -307,6 +305,6 @@ describe("web push subscriptions without an identity", () => {
   it.each(["POST", "DELETE"] as const)("%s /push/subscribe answers 401, not a 200 with an error in it", async (method) => {
     const res = await server.inject({ method, url: "/push/subscribe", payload: { endpoint: "https://push.example/x" } });
     expect(res.statusCode).toBe(401);
-    expect(res.json()).toEqual({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    expect(res.json()).toEqual({ error: "Authentication required", code: "UNAUTHORIZED" });
   });
 });

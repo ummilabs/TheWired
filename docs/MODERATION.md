@@ -101,11 +101,13 @@ them, so that the person removed can tell.
 
 **Voice.** LiveKit checks a token only when someone joins, and a token stays good
 for its hour even after its holder was removed. So each action is applied to the
-live rooms at once, and `workers/voiceModerationSweep.ts` compares everyone in
-every room with their standing every 5 seconds. Someone who returns on an old
-token is out again within about that long, and a voice comes back the same way
-when its mute runs out. Deleting a channel or a space ends its live rooms:
-afterwards nobody could be taken out of them.
+live rooms at once, to every device the person is there with
+([VOICE_CONTRACT.md](./VOICE_CONTRACT.md) §3), and
+`workers/voiceModerationSweep.ts` compares everyone in every room with their
+standing every 5 seconds. Someone who returns on an old token is out again within
+about that long, and a voice comes back the same way when its mute runs out.
+Deleting a channel or a space ends its live rooms: afterwards nobody could be
+taken out of them.
 
 ### Limits on channels and roles
 

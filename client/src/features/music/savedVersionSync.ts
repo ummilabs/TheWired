@@ -16,6 +16,7 @@ import { getApiBaseUrl } from "@/lib/api/client";
 import { buildAuthHeaders } from "@/lib/api/nip98";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
+import { groupByRelays } from "@/lib/nostr/releaseRelays";
 import { buildVersionFilters, hasPendingUpdate, needsFetch, newestKnownVersion } from "./savedVersions";
 import { planMusicUpdateNotification } from "./musicUpdateNotifier";
 
@@ -75,13 +76,19 @@ export function notifyMusicUpdate(addressableId: string): void {
   store.dispatch(addNotification(notif));
 }
 
+function askForVersions(wanted: { addressableId: string; since: number }[]): void {
+  for (const { relays, items } of groupByRelays(wanted)) {
+    void subscriptionManager.subscribeOnce({ filters: buildVersionFilters(items), relayUrls: relays ?? PROFILE_RELAYS });
+  }
+}
+
 /** Ask relays for the versions the ingester saw but the client doesn't hold. */
 function fetchMissingVersions(rows: SavedAlbumVersion[]): void {
-  const wanted = rows
-    .filter((r) => needsFetch(r, currentItem(r.addressableId)))
-    .map((r) => ({ addressableId: r.addressableId, since: r.savedCreatedAt + 1 }));
-  if (wanted.length === 0) return;
-  void subscriptionManager.subscribeOnce({ filters: buildVersionFilters(wanted), relayUrls: PROFILE_RELAYS });
+  askForVersions(
+    rows
+      .filter((r) => needsFetch(r, currentItem(r.addressableId)))
+      .map((r) => ({ addressableId: r.addressableId, since: r.savedCreatedAt + 1 })),
+  );
 }
 
 /**
@@ -131,12 +138,12 @@ export function syncSavedVersions(opts: { force?: boolean } = {}): Promise<void>
  */
 export function watchSavedItemsForUpdates(addressableIds: string[]): void {
   const music = store.getState().music;
-  const items = addressableIds
-    .map((id) => ({ id, current: music.albums[id] ?? music.tracks[id] }))
-    .filter((x) => x.current && !isMinePubkey(store.getState(), x.current.pubkey))
-    .map((x) => ({ addressableId: x.id, since: x.current!.createdAt + 1 }));
-  if (items.length === 0) return;
-  void subscriptionManager.subscribeOnce({ filters: buildVersionFilters(items), relayUrls: PROFILE_RELAYS });
+  askForVersions(
+    addressableIds
+      .map((id) => ({ id, current: music.albums[id] ?? music.tracks[id] }))
+      .filter((x) => x.current && !isMinePubkey(store.getState(), x.current.pubkey))
+      .map((x) => ({ addressableId: x.id, since: x.current!.createdAt + 1 })),
+  );
 }
 
 /**

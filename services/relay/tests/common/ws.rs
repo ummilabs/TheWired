@@ -89,6 +89,8 @@ pub struct Client {
     pub tx: SplitSink<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>, Message>,
     pub rx: SplitStream<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>>,
     url: String,
+    /// The challenge the relay greeted with, once a frame was read.
+    challenge: Option<String>,
 }
 
 impl Client {
@@ -104,7 +106,7 @@ impl Client {
         }
         let (ws, _) = connect_async(request).await?;
         let (tx, rx) = ws.split();
-        Ok(Self { tx, rx, url: url.to_string() })
+        Ok(Self { tx, rx, url: url.to_string(), challenge: None })
     }
 
     pub async fn send(&mut self, frame: String) {
@@ -120,7 +122,13 @@ impl Client {
         loop {
             let got = timeout(Duration::from_secs(20), self.rx.next()).await.expect("no frame for 20 s");
             match got {
-                Some(Ok(Message::Text(t))) => return Ok(serde_json::from_str(&t).expect("JSON frame")),
+                Some(Ok(Message::Text(t))) => {
+                    let frame: Value = serde_json::from_str(&t).expect("JSON frame");
+                    if frame[0] == "AUTH" {
+                        self.challenge = frame[1].as_str().map(str::to_string);
+                    }
+                    return Ok(frame);
+                }
                 Some(Ok(Message::Close(frame))) => return Err(End::Close(frame)),
                 Some(Ok(_)) => {}
                 Some(Err(_)) | None => return Err(End::Dropped),
@@ -174,10 +182,12 @@ impl Client {
         (ok[2].as_bool().unwrap(), ok[3].as_str().unwrap().to_string())
     }
 
-    /// Answer the challenge the relay greets with, as `who`. Call it first.
+    /// Answer the challenge the relay greets with, as `who`.
     pub async fn auth(&mut self, who: &TestIdentity) {
-        let greeting = self.until("AUTH").await.pop().unwrap();
-        let challenge = greeting[1].as_str().unwrap().to_string();
+        if self.challenge.is_none() {
+            self.until("AUTH").await;
+        }
+        let challenge = self.challenge.clone().unwrap();
         let tags = vec![vec!["relay".to_string(), self.url.clone()], vec!["challenge".to_string(), challenge]];
         let event = sign_event(who, 22242, tags, "", now());
         self.send(format!(r#"["AUTH",{}]"#, serde_json::to_string(&event).unwrap())).await;

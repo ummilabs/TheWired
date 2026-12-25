@@ -159,12 +159,18 @@ export interface DMMediaKey {
 /**
  * Kind-20016 rumor content (JSON): the sender's CURRENT (and, mid-rotation,
  * next) frame-encryption keys for one LiveKit room. Sent NIP-44 gift-wrapped
- * to each co-participant's pubkey — the LiveKit identity — on join, and to
- * everyone on rotation. Receivers bind it to the room they are in and drop
- * anything stale by `ts`.
+ * to each co-participant's pubkey on join, and to everyone on rotation.
+ * Receivers bind it to the room they are in and drop anything stale by `ts`.
  */
 export interface DMMediaKeyEnvelope {
-  v: 1;
+  /** 1 = the keys of the LiveKit identity `<sender>`; 2 = those of
+   *  `<sender>:<device>` (docs/VOICE_CONTRACT.md). An app that doesn't know
+   *  version 2 drops the envelope, instead of installing the key of one device
+   *  under the name of another. Core gives one out only with `deviceKeys`. */
+  v: 1 | 2;
+  /** Version 2 only: the device part of the sender's identity. It can name no
+   *  one else's: the person is always the pubkey that signed the seal. */
+  device?: string;
   /** LiveKit room name (`<spaceId>:<channelId>`; never used for 1:1 calls,
    *  whose keys are derived from the invite secret). */
   room: string;
@@ -173,7 +179,7 @@ export interface DMMediaKeyEnvelope {
   ts: number;
 }
 
-/** Largest |now − ts| a media-key envelope is accepted with (clock skew +
+/** Largest |arrival − ts| a media-key envelope is accepted with (clock skew +
  *  relay latency). Wider than the wrap's 45 s lifetime on purpose: receivers
  *  judge the wrap's expiry at arrival with a 60 s clock-skew allowance
  *  (DM_WIRE_CONTRACT §5), and this check must not be the tighter of the two. */

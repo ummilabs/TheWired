@@ -13,8 +13,8 @@ describe("a note on someone else's track", () => {
   });
 
   it("names nobody when it is private: whoever it names can read it", () => {
-    for (const spaceId of [undefined, "space-1"]) {
-      const event = build({ isPrivate: true, spaceId });
+    for (const spaceIds of [undefined, ["space-1"]]) {
+      const event = build({ isPrivate: true, spaceIds });
       expect(named(event)).toEqual([]);
       expect(event.tags).toContainEqual(["visibility", "private"]);
     }

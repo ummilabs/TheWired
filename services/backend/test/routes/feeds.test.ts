@@ -16,7 +16,7 @@ describe("GET /feeds/personalized", () => {
   it("answers 401 without an identity", async () => {
     const res = await server.inject({ method: "GET", url: "/feeds/personalized" });
     expect(res.statusCode).toBe(401);
-    expect(res.json()).toEqual({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    expect(res.json()).toEqual({ error: "Authentication required", code: "UNAUTHORIZED" });
   });
 
   it("answers 200 with one", async () => {

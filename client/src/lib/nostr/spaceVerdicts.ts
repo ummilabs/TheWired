@@ -15,13 +15,16 @@ import { store } from "@/store";
 import { removeChatMessage, removeEvent, unindexEditedMessage } from "@/store/slices/eventsSlice";
 import { removeReactionByEventId } from "@/store/slices/reactionsSlice";
 import { removePoll, removeVoteByEventId } from "@/store/slices/pollsSlice";
+import { removeNotification } from "@/store/slices/notificationSlice";
 import { addRefusedPost, dropRefusedPost, setLastPostAt } from "@/store/slices/spacePostsSlice";
 import { postRefusal, slowModeEnd } from "@/features/spaces/postingLimits";
 import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
 import type { SpaceChannel } from "@/types/space";
 import { deleteEvent } from "../db/eventStore";
 import { forgetSeenEvents } from "./forgetSeen";
+import { RELEASE_KINDS } from "./gatedTargets";
 import { publishOutbox, type HostVerdict } from "./publishOutbox";
+import { unpublishedId } from "./publishRefusals";
 
 /** Answers, kept for whoever asks a moment later: a relay close by answers
  *  before the send is finished here. */
@@ -63,6 +66,13 @@ function editBefore(edit: NostrEvent, originalId: string): string | undefined {
   return latest?.id;
 }
 
+/** A refused release stays, on this device only. The bell says so, unless the
+ *  form it came from does (confirmSpacePost). */
+function tellOfRelease(event: NostrEvent, message: string): void {
+  if (!RELEASE_KINDS.has(event.kind)) return;
+  import("@/features/music/unpublishedRelease").then((m) => m.tellUnpublished(event, "refused", message)).catch(() => {});
+}
+
 /** Undo what sending put into the store and IndexedDB. Safe to repeat. */
 function takeBack(event: NostrEvent, message: string): void {
   const { dispatch } = store;
@@ -75,7 +85,7 @@ function takeBack(event: NostrEvent, message: string): void {
     const shown = shownAs(event);
     // Anything else has a life outside the channel (a release, an article): the
     // screen that posted it asks for the answer (confirmSpacePost).
-    if (!isChat(shown)) return;
+    if (!isChat(shown)) return tellOfRelease(event, message);
     const place = channelOf(shown);
     if (!place) return;
     const originalId = editedBy(shown);
@@ -183,7 +193,8 @@ function hostVerdict(eventId: string, timeoutMs: number): Promise<HostVerdict | 
 export async function confirmSpacePost(eventId: string, timeoutMs = 5_000): Promise<void> {
   const verdict = await hostVerdict(eventId, timeoutMs);
   if (!verdict || verdict.accepted) return;
-  // The caller tells them, so the channel needn't.
+  // The caller tells them, so neither the channel nor the bell has to.
   store.dispatch(dropRefusedPost(eventId));
+  store.dispatch(removeNotification(unpublishedId("refused", eventId)));
   throw new Error(postRefusal(verdict.message));
 }

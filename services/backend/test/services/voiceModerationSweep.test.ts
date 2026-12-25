@@ -32,12 +32,20 @@ import { LUNA, MARCUS, SAGE, ZARA } from "../helpers/testUsers.js";
 const SPACE = "sweep:space";
 const ROOM = `${SPACE}:lounge`;
 const now = () => Math.floor(Date.now() / 1000);
-/** `silent`: silenced by a mute. `listener`: may not speak, by their role. */
-const inRoom = (people: Record<string, Array<{ pubkey: string; silent?: boolean; listener?: boolean }>>) => {
+interface Someone {
+  pubkey: string;
+  /** The device they are there with, for an app that names it. */
+  device?: string;
+  /** Silenced by a mute. */
+  silent?: boolean;
+  /** May not speak, by their role. */
+  listener?: boolean;
+}
+const inRoom = (people: Record<string, Someone[]>) => {
   lk.listRooms.mockResolvedValue(Object.keys(people).map((name) => ({ name })));
   lk.listParticipants.mockImplementation(async (name: string) =>
     (people[name] ?? []).map((p) => ({
-      identity: p.pubkey,
+      identity: p.device ? `${p.pubkey}:${p.device}` : p.pubkey,
       permission: { canPublish: !p.silent && !p.listener, canPublishData: !p.silent },
     })),
   );
@@ -131,6 +139,44 @@ describe("sweep", () => {
     await db.insert(timedMutes).values({ id: "m1", spaceId: SPACE, pubkey: MARCUS.pubkey, mutedBy: LUNA.pubkey, expiresAt: now() + 600 });
     await voiceModeration.sweep();
     expect(lk.setPermission).toHaveBeenCalledWith(ROOM, MARCUS.pubkey, expect.objectContaining({ canPublish: false, canPublishData: false }));
+  });
+
+  it("knows a person by any of their devices: members stay, and whoever is out goes with all of them", async () => {
+    const at = (u: { pubkey: string }, device: string) => ({ pubkey: u.pubkey, device });
+    inRoom({ [ROOM]: [at(LUNA, "desktop"), at(MARCUS, "phone"), MARCUS, at(MARCUS, "web"), at(SAGE, "tablet")] });
+    expect(await voiceModeration.sweep()).toEqual({ rooms: 1, removed: 0, updated: 0 });
+    expect(removed()).toEqual([]);
+    expect(changed()).toEqual([]);
+
+    await db.insert(bans).values({ id: "b1", spaceId: SPACE, pubkey: MARCUS.pubkey, bannedBy: LUNA.pubkey });
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by, mode) VALUES (${SAGE.pubkey}, 'admin', 'suspended')`);
+    suspensionService.invalidate();
+    expect(await voiceModeration.sweep()).toEqual({ rooms: 1, removed: 2, updated: 0 });
+    expect(removed()).toEqual([
+      [ROOM, `${MARCUS.pubkey}:phone`],
+      [ROOM, MARCUS.pubkey],
+      [ROOM, `${MARCUS.pubkey}:web`],
+      [ROOM, `${SAGE.pubkey}:tablet`],
+    ]);
+  });
+
+  it("silences the device someone adds while they are muted, and gives every one its voice back", async () => {
+    const phone = { ...MARCUS, device: "phone" };
+    const web = { ...MARCUS, device: "web" };
+    await db.insert(timedMutes).values({ id: "m1", spaceId: SPACE, pubkey: MARCUS.pubkey, mutedBy: LUNA.pubkey, expiresAt: now() + 600 });
+    inRoom({ [ROOM]: [{ ...phone, silent: true }, web] });
+    expect(await voiceModeration.sweep()).toMatchObject({ updated: 1 });
+    expect(changed()).toEqual([[`${MARCUS.pubkey}:phone`, false], [`${MARCUS.pubkey}:web`, false]]);
+
+    lk.setPermission.mockClear();
+    inRoom({ [ROOM]: [{ ...phone, silent: true }, { ...web, silent: true }] });
+    await voiceModeration.sweep();
+    expect(changed()).toEqual([]);
+
+    await db.update(timedMutes).set({ expiresAt: now() - 1 });
+    inRoom({ [ROOM]: [phone, { ...web, silent: true }] }); // one of them has a voice already
+    await voiceModeration.sweep();
+    expect(changed()).toEqual([[`${MARCUS.pubkey}:phone`, true], [`${MARCUS.pubkey}:web`, true]]);
   });
 
   it("goes on when LiveKit fails for one person", async () => {

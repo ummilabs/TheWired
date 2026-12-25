@@ -6,6 +6,8 @@ import { spaces } from "../db/schema/spaces.js";
 import { eq, and, asc, gte, inArray, sql } from "drizzle-orm";
 import { loadOneSpaceAccess, resolvedChannelLists } from "./channelAccess.js";
 import type { Executor } from "./membershipService.js";
+import { notBanned } from "./spaceStanding.js";
+import { MAX_ORDERED_ITEMS } from "../lib/validation.js";
 
 /** The full permission set an admin role grants (admins bypass per-permission checks). */
 const ADMIN_PERMISSIONS = [
@@ -38,6 +40,16 @@ const DEFAULT_MEMBER_PERMISSIONS = [
   "ADD_REACTIONS", "CONNECT", "SPEAK", "VIDEO", "SCREEN_SHARE",
   "VIEW_CHANNEL", "READ_MESSAGE_HISTORY",
 ];
+
+/** The space has as many roles as one order takes. Answered as it is by the
+ *  app's error handler. */
+export class RoleLimitError extends Error {
+  readonly statusCode = 400;
+  readonly code = "ROLE_LIMIT";
+  constructor() {
+    super(`A space can have at most ${MAX_ORDERED_ITEMS} roles`);
+  }
+}
 
 /** One change to a space's role order at a time, until the transaction ends. */
 async function lockRoleOrder(tx: Executor, spaceId: string): Promise<void> {
@@ -107,6 +119,7 @@ export const roleService = {
         .select({ position: spaceRoles.position, isDefault: spaceRoles.isDefault })
         .from(spaceRoles)
         .where(eq(spaceRoles.spaceId, spaceId));
+      if (existing.length >= MAX_ORDERED_ITEMS) throw new RoleLimitError();
       const position =
         existing.find((r) => r.isDefault)?.position ?? Math.max(-1, ...existing.map((r) => r.position)) + 1;
       await tx
@@ -458,7 +471,7 @@ export const roleService = {
     const members = await db
       .select()
       .from(spaceMembers)
-      .where(eq(spaceMembers.spaceId, spaceId));
+      .where(and(eq(spaceMembers.spaceId, spaceId), notBanned(spaceId, spaceMembers.pubkey)));
 
     const allAssignments = await db
       .select()

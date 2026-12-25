@@ -11,6 +11,7 @@ import { catchUpAfterReconnect, scheduleSpaceConfigSync } from "../../../store/t
 import { wireSelfWrapOutboxAcks } from "../../../features/dm/dmPersistence";
 import { publishOutbox } from "../publishOutbox";
 import { wireSpaceVerdicts } from "../spaceVerdicts";
+import { startListener } from "./state";
 
 // Relay manager → store: relay status rows, publish OKs, reconnect replays.
 
@@ -24,11 +25,11 @@ export function wireRelayStatusBridge(): void {
         // we're no longer a member, sync membership and clean up locally.
         // No-op for any other rejection. Before the outbox hears of it, which
         // takes a refused message out of the store this looks it up in.
-        void handlePotentialKick(eventId, success, message);
+        void handlePotentialKick(eventId, success, message, relayUrl);
       }
-      // First success clears the publish-outbox row (audit #34); a refusal by
-      // the space it was posted in ends it too (spaceVerdicts.ts).
-      publishOutbox.handleOK(eventId, success, relayUrl, message);
+      // First success clears the publish-outbox row (audit #34). It hears of a
+      // refusal by itself, right after this (publishRefusals.ts).
+      publishOutbox.handleOK(eventId, success, relayUrl);
     },
     onStatusChange: (url, status, error) => {
       const state = store.getState().relays.connections[url];
@@ -67,10 +68,12 @@ export function wireRelayStatusBridge(): void {
   // On any relay reconnect, re-publish un-acked outbox events (a relay that
   // dropped mid-publish never sent its OK). Idempotent + in-flight-guarded (#34).
   // And read the open space again: its nudges of that time are lost.
-  relayManager.onReconnect((url) => {
-    void publishOutbox.replay();
-    catchUpAfterReconnect(url, store);
-  });
+  startListener("outbox", () =>
+    relayManager.onReconnect((relayUrl) => {
+      void publishOutbox.replay();
+      catchUpAfterReconnect(relayUrl, store);
+    }),
+  );
   // The relay refused a message for a limit we didn't know of.
   wireSpaceVerdicts((spaceId) => scheduleSpaceConfigSync(spaceId, ["channels", "roles"], store.dispatch));
   // A replayed DM self-wrap's OK also clears its message's sync warning.

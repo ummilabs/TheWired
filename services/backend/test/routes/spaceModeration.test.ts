@@ -204,8 +204,13 @@ describe("a ban", () => {
     await ban(LUNA);
     await db.insert(spaceMembers).values({ spaceId: SPACE, pubkey: ZARA.pubkey });
     expect((await call("GET", "/spaces/my-spaces", ZARA)).json().data).toEqual([]);
-    const roster = (await call("GET", `/spaces/${SPACE}/members`, LUNA)).json().data as Array<{ pubkey: string }>;
-    expect(roster.map((m) => m.pubkey)).not.toContain(ZARA.pubkey);
+    // Every list of members: the plain one, and the one with roles, whole and in pages.
+    for (const list of ["members", "member-roles", "member-roles?limit=50"]) {
+      const roster = (await call("GET", `/spaces/${SPACE}/${list}`, LUNA)).json().data as Array<{ pubkey: string }>;
+      expect(roster.map((m) => m.pubkey), list).toContain(MARCUS.pubkey);
+      expect(roster.map((m) => m.pubkey), list).not.toContain(ZARA.pubkey);
+    }
+    expect((await call("POST", `/spaces/${SPACE}/onboarding/submit`, ZARA, { answers: [] })).statusCode).toBe(403);
     expect((await call("POST", "/voice/token", ZARA, { spaceId: SPACE, channelId: voiceId, supportsE2EE: true })).statusCode).toBe(403);
     expect((await call("GET", `/voice/rooms/${SPACE}`, ZARA)).statusCode).toBe(403);
     expect((await standing(ZARA)).member).toBe(false);
@@ -371,15 +376,18 @@ describe("a mute", () => {
   });
 });
 
-describe("someone in a voice room", () => {
+describe("someone in a voice room, with every device they are there with", () => {
+  const phone = `${ZARA.pubkey}:phone`;
+  const desktop = `${ZARA.pubkey}:desktop`;
   beforeEach(() => {
     lk.listRooms.mockResolvedValue([{ name: `${SPACE}:${voiceId}` }, { name: "dm:abc" }, { name: `${OTHER}:zzz` }]);
+    lk.listParticipants.mockResolvedValue([phone, MARCUS.pubkey, desktop].map((identity) => ({ identity })));
   });
 
   it("is taken out by a ban and by a kick, of this space's rooms only", async () => {
     await ban(DECKARD);
     await voiceModeration.settled();
-    expect(lk.removeParticipant.mock.calls).toEqual([[`${SPACE}:${voiceId}`, ZARA.pubkey]]);
+    expect(lk.removeParticipant.mock.calls).toEqual([[`${SPACE}:${voiceId}`, phone], [`${SPACE}:${voiceId}`, desktop]]);
     lk.removeParticipant.mockClear();
     await mod("POST", `kick/${MARCUS.pubkey}`, DECKARD);
     await voiceModeration.settled();
@@ -387,12 +395,32 @@ describe("someone in a voice room", () => {
   });
 
   it("is silenced by a mute and given back their voice by an unmute", async () => {
+    const allowed = () => lk.setPermission.mock.calls.map(([room, who, grants]) => [room, who, (grants as { canPublish: boolean }).canPublish]);
     const { id } = (await mute(DECKARD)).json().data;
     await voiceModeration.settled();
-    expect(lk.setPermission).toHaveBeenLastCalledWith(`${SPACE}:${voiceId}`, ZARA.pubkey, expect.objectContaining({ canPublish: false, canSubscribe: true }));
+    expect(allowed()).toEqual([[`${SPACE}:${voiceId}`, phone, false], [`${SPACE}:${voiceId}`, desktop, false]]);
+    expect(lk.setPermission.mock.calls[0]![2]).toMatchObject({ canSubscribe: true, canPublishData: false });
+    lk.setPermission.mockClear();
     await mod("DELETE", `mutes/${id}`, DECKARD);
     await voiceModeration.settled();
-    expect(lk.setPermission).toHaveBeenLastCalledWith(`${SPACE}:${voiceId}`, ZARA.pubkey, expect.objectContaining({ canPublish: true }));
+    expect(allowed()).toEqual([[`${SPACE}:${voiceId}`, phone, true], [`${SPACE}:${voiceId}`, desktop, true]]);
+  });
+
+  it("one device that has just left, or that LiveKit fails on, doesn't keep the other in", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    lk.removeParticipant.mockRejectedValueOnce(Object.assign(new Error("participant does not exist"), { code: "not_found", status: 404 }));
+    await ban(DECKARD);
+    await voiceModeration.settled();
+    expect(lk.removeParticipant.mock.calls.map(([, who]) => who)).toEqual([phone, desktop]);
+    expect(warn).not.toHaveBeenCalled();
+
+    lk.setPermission.mockRejectedValueOnce(new Error("deadline exceeded"));
+    lk.listParticipants.mockResolvedValue([`${MARCUS.pubkey}:phone`, `${MARCUS.pubkey}:web`].map((identity) => ({ identity })));
+    await mute(DECKARD, {}, MARCUS);
+    await voiceModeration.settled();
+    expect(lk.setPermission.mock.calls.map(([, who]) => who)).toEqual([`${MARCUS.pubkey}:phone`, `${MARCUS.pubkey}:web`]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 
   it("a ban still stands when LiveKit is down", async () => {

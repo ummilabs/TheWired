@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   dispatched: [] as { type: string; payload: { id: string; changes: Partial<PendingWrite> } }[],
   published: [] as { unsigned: UnsignedEvent; relays?: string[] }[],
   dms: [] as { pk: string; content: string }[],
+  people: [] as string[],
 }));
 
 vi.mock("@/store", () => ({
@@ -20,9 +21,12 @@ vi.mock("@/lib/nostr/publish", () => ({
 }));
 vi.mock("@/features/dm/dmService", () => ({
   sendDM: async (pk: string, content: string) => {
+    // The recipient is one person: a room that goes by the same id is moved first.
+    expect(h.people).toContain(pk);
     h.dms.push({ pk, content });
   },
 }));
+vi.mock("@/lib/nostr/dmPlacement", () => ({ notePerson: (key: string) => h.people.push(key) }));
 vi.mock("@/lib/nostr/relayManager", () => ({
   relayManager: {
     getWriteRelays: () => [{}, {}, {}],
@@ -72,6 +76,7 @@ beforeEach(() => {
   h.dispatched = [];
   h.published = [];
   h.dms = [];
+  h.people = [];
 });
 
 describe("approvePendingWrite — kind → builder → sign", () => {
