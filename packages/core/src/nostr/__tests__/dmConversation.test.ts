@@ -113,7 +113,7 @@ describe("placeDM: a message among several people", () => {
   });
 });
 
-describe("placeDM: an old message of mine to a key that no room goes by", () => {
+describe("placeDM: one of mine from before 2027-06-01, to a key that no room goes by", () => {
   it.each<Case>([
     { title: "can be an answer in a room that comes later", from: ME, to: [ROOM], place: person(ROOM, ROOM) },
     { title: "but not when the key is somebody's", from: ME, to: [ANN], isPerson: (id) => id === ANN, place: person(ANN) },
@@ -133,20 +133,56 @@ describe("placeDM: a room I know", () => {
     { title: "from anybody else it is a chat with them", from: CAT, to: [ME, ANN, BEN], g: ROOM, place: person(CAT, ROOM) },
     { title: "but not what I write to one person alone, whatever goes by their key", from: ME, to: [ROOM], place: person(ROOM) },
     { title: "nor with its g tag", from: ME, to: [ROOM], g: ROOM, place: person(ROOM) },
-    { title: "nor an old message, where nobody says that it can be an answer", from: ME, to: [ROOM], at: OLD, place: person(ROOM) },
+    { title: "nor one from before 2027-06-01, where no answers can be in it", from: ME, to: [ROOM], at: OLD, place: person(ROOM) },
     {
-      title: "takes an old answer of mine that carries its id",
+      title: "takes one from before 2027-06-01 that is addressed to its id, where answers can be in it",
       from: ME,
       to: [ROOM],
       at: OLD,
       holdsAnswers: (id) => id === ROOM,
       place: room(ROOM),
     },
-    { title: "but no new one", from: ME, to: [ROOM], holdsAnswers: () => true, place: person(ROOM) },
+    { title: "but none from after that", from: ME, to: [ROOM], holdsAnswers: () => true, place: person(ROOM) },
     { title: "nor anybody else's", from: ANN, to: [ROOM], at: OLD, holdsAnswers: () => true, place: person(ANN) },
     { title: "nor my notes", from: ME, to: [ME], at: OLD, holdsAnswers: () => true, place: person(ME) },
   ])("$title", (c) => {
     expect(place({ rooms, ...c })).toEqual(c.place);
+  });
+
+  it("in any order of any messages, one of mine is with the one it names, or in the room it means", () => {
+    // The same numbers in every run (mulberry32).
+    let seed = 1;
+    const random = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % n;
+    };
+    const people = [ME, ANN, BEN, CAT, DAN];
+    const ids = [ROOM, key("8")];
+    const tags = [undefined, ...ids, ANN, ME, peopleOf(ANN, BEN)];
+    let inRooms = 0;
+    for (let run = 0; run < 2000; run++) {
+      const known: Record<string, DMRoom> = {};
+      for (let i = 0; i < 8; i++) {
+        const c = { from: people[random(5)], to: people.filter(() => random(2)), g: tags[random(tags.length)], at: OLD + random(3) };
+        const where = place({ title: "", ...c, rooms: known, isPerson: (id) => people.includes(id), place: person(ME) });
+        if (where.kind === "room") known[where.id] = roomAfter(known[where.id], { me: ME, by: c.from, names: where.names, at: c.at });
+        if (c.from !== ME) continue;
+        const named = c.to.filter((p) => p !== ME);
+        if (where.kind === "person") {
+          expect([where.id]).toEqual(named.length ? named : [ME]);
+          continue;
+        }
+        inRooms++;
+        expect(named.length).toBeGreaterThan(1);
+        expect([peopleOf(...named), ...ids.filter((id) => id === c.g)]).toContain(where.id);
+        expect(known[where.id].participants).toEqual(expect.arrayContaining(named));
+        // Only a room with an id of its own can have more people than it names.
+        if (where.id.includes(",")) expect(known[where.id].participants).toHaveLength(named.length);
+      }
+    }
+    expect(inRooms).toBeGreaterThan(1000);
   });
 
   it("goes by its own id only, never by one that every object answers to", () => {
