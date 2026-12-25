@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Modal, ModalTitle } from "@/components/ui/Modal";
+import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import type { MusicTrack } from "@/types/music";
 import { deleteReleases } from "./useDeleteMusic";
 
@@ -16,7 +17,7 @@ interface PostedTracksDialogProps {
  * names them, so nobody would come across them and their author would not
  * know they are still published.
  */
-export function PostedTracksDialog({ tracks, onKeep, onDeleted, onClose }: PostedTracksDialogProps) {
+function PostedTracksDialogInner({ tracks, onKeep, onDeleted, onClose }: PostedTracksDialogProps) {
   // As they were when asked: each leaves the composer's list once it is deleted.
   const [asked] = useState(tracks);
   const [busy, setBusy] = useState(false);
@@ -74,3 +75,5 @@ export function PostedTracksDialog({ tracks, onKeep, onDeleted, onClose }: Poste
     </Modal>
   );
 }
+
+export const PostedTracksDialog = withModalBoundary(PostedTracksDialogInner, "posted-tracks");
