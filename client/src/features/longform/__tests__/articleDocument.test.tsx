@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { Editor, type JSONContent } from "@tiptap/react";
-import { ArticleMarkdown } from "../ArticleMarkdown";
+import { ArticleMarkdown, parseArticle, type MdNode } from "../ArticleMarkdown";
 import { articleExtensions, openArticle } from "../articleDocument";
 import { writeArticle } from "../articleWriter";
 
@@ -38,6 +38,7 @@ const KEPT: [what: string, markdown: string][] = [
   ["escaped characters", "\\*a\\* \\[b\\] \\`c\\` \\_d\\_ \\~e\\~ \\<f> 1 < 2 &lt;g&gt; &amp;copy; h_i"],
   ["marks inside marks", "**a *b* ~~c~~** and ***d** e* and [**f**](https://example.com) and *see [g](https://example.com) h*"],
   ["bold code", "**`a` b** and **c `d`**"],
+  ["lines that start inside a mark", "*a\n\\- b* and **c\n1\\. d**"],
   ["a quote whose later lines start bold", "> **a:** b\n> *c* d\n>\n> **e:** f"],
   ["lists and code in a quote", "> - a\n> - b\n>\n> ```\n> c\n> ```"],
   ["rules", "a\n\n---\n\nb\n\n***"],
@@ -61,6 +62,7 @@ const LOST: [what: string, markdown: string, notKept: string][] = [
   ["a definition that no link uses", "a\n\n[//]: # (note)", "all of the formatting"],
   ["a link without text", "a [](https://example.com) b", "all of the formatting"],
   ["a list item that starts with a heading", "- # a", "all of the formatting"],
+  ["a list that starts at 0", "0. a", "all of the formatting"],
 ];
 
 /** The article as readers see it: the HTML of the article page. */
@@ -84,11 +86,16 @@ function written(...content: JSONContent[]): string {
   });
   return writeArticle(editor).slice("a\n\n".length);
 }
+const writtenBlocks = (...content: JSONContent[]) => {
+  const editor = open("");
+  return writeArticle(editor, editor.schema.nodeFromJSON({ type: "doc", content }));
+};
 const text = (value: string, ...marks: string[]): JSONContent => ({
   type: "text",
   text: value,
-  marks: marks.map((type) => ({ type })),
+  marks: marks.map((type) => (type === "link" ? { type, attrs: { href: "https://example.com" } } : { type })),
 });
+const paragraph = (...content: JSONContent[]): JSONContent => ({ type: "paragraph", content });
 const image = (...marks: string[]): JSONContent => ({
   type: "image",
   attrs: { src: "https://example.com/a.png", alt: "b" },
@@ -156,7 +163,7 @@ describe("marks next to a letter", () => {
     ["bold code after it", [text("x"), text("b", "bold", "code"), text(" c", "bold")]],
     ["bold code before it", [text("c ", "bold"), text("b", "bold", "code"), text("x")]],
     ["bold and struck text after it", [text("x"), text("b", "bold", "strike"), text(" c", "bold")]],
-    ["a link at the end of bold text", [text("b ", "bold"), { ...text("c"), marks: [{ type: "link", attrs: { href: "https://example.com" } }, { type: "bold" }] }, text("x")]],
+    ["a link at the end of bold text", [text("b ", "bold"), text("c", "link", "bold"), text("x")]],
     ["bold that ends before italics do", [text("bc", "bold", "italic"), text("de", "italic")]],
   ])("leaves %s as it was", (_what, content) => {
     const editor = open("");
@@ -171,22 +178,101 @@ describe("marks next to a letter", () => {
     expect(written(text("x"), { type: "softBreak", marks: [{ type: "bold" }] }, text("b", "bold"))).toBe("x\n**b**");
   });
 
+  it("takes them out as well where only one of two marks ends", () => {
+    expect(written(text("with ", "link"), text("bold ", "link", "bold"), text("text", "bold"))).toBe(
+      "[with **bold** ](https://example.com)**text**",
+    );
+    expect(written(text("some italics ", "italic"), text("here", "italic", "bold"), text(".", "bold"))).toBe(
+      "*some italics **here***.",
+    );
+    expect(written(text("b", "bold"), { type: "hardBreak", marks: [{ type: "bold" }] }, text("\u00a0c", "bold"))).toBe(
+      "**b**\\\n\u00a0**c**",
+    );
+  });
+
+  // Every letter with its marks. On a sign or a space they hardly show.
+  const letters = (value: string, marks: string[]) =>
+    value.replace(/\p{L}/gu, (letter) => `${letter}<${[...marks].sort()}>`);
+  const MARKS: Record<string, string> = { strong: "bold", emphasis: "italic", delete: "strike", link: "link" };
+  const read = (node: MdNode, marks: string[] = []): string => {
+    if (!node.children) return letters(node.value ?? "", node.type === "inlineCode" ? [...marks, "code"] : marks);
+    const inside = MARKS[node.type] ? [...marks, MARKS[node.type]] : marks;
+    return node.children.map((child) => read(child, inside)).join("");
+  };
+
+  it.each([["bold", "link"], ["italic", "link"], ["strike", "link"], ["bold", "italic"], ["bold", "code"]])(
+    "reads %s and %s as they were, wherever they overlap",
+    (...names) => {
+      const words = "ab (c)d";
+      const editor = open(words);
+      const [one, two] = names.map((name) =>
+        editor.schema.mark(name, name === "link" ? { href: "https://example.com" } : null),
+      );
+      const ranges = [...words].flatMap((_, i) => [...words.slice(i)].map((_, length) => [i + 1, i + length + 2]));
+      const wrong: string[] = [];
+      for (const [from, to] of ranges) {
+        for (const [start, end] of ranges) {
+          const { doc } = editor.state.tr.addMark(from, to, one).addMark(start, end, two);
+          let expected = "";
+          doc.descendants((node) => {
+            expected += letters(node.text ?? "", node.marks.map((mark) => mark.type.name));
+          });
+          const markdown = writeArticle(editor, doc);
+          if (read(parseArticle(markdown)) !== expected) wrong.push(markdown);
+        }
+      }
+      expect(wrong).toEqual([]);
+    },
+  );
+
   it("never cuts an emoji", () => {
     expect(written(text("x"), text("👩‍💻 b ❤️", "bold"), text("y"))).toBe("x👩‍💻 **b** ❤️y");
   });
 });
 
+describe("typed text that means something in Markdown", () => {
+  const typed = (type: string, ...lines: string[]): JSONContent => ({
+    type,
+    content: lines.flatMap((line, i) => [...(i > 0 ? [{ type: "hardBreak" }] : []), text(line)]),
+  });
+
+  it.each<[what: string, ...blocks: JSONContent[]]>([
+    ["an address with signs in it", typed("paragraph", "See https://en.wikipedia.org/wiki/Foo_(bar). It is good.")],
+    ["addresses before a comma and in brackets", typed("paragraph", "https://example.com/~bob, (http://example.com/a_b/_c_)")],
+    ["an address between Chinese letters", typed("paragraph", "请看https://example.com/~a_b 。")],
+    ["signs in a row", typed("paragraph", "(__init__) and __x and ~~~ and ***")],
+    ["a # at the end of a heading", typed("heading", "Track #")],
+    ["a line of =", typed("paragraph", "Title", "===")],
+    ["a line of -", typed("paragraph", "Title", "---")],
+    ["lines that would start a list", typed("paragraph", "a", "1) b", "2. c", "- d", "+ e")],
+    ["a + and a number alone", typed("paragraph", "+"), typed("paragraph", "1."), typed("paragraph", "2)")],
+    ["lines like those of a table", typed("paragraph", "a | b", ":- | -")],
+  ])("%s", (_what, ...blocks) => {
+    const { container } = render(<ArticleMarkdown content={writtenBlocks(...blocks)} />);
+    const lines = blocks.map(({ content }) => content?.map((node) => node.text ?? "\n").join("")).join("\n");
+    expect(container.textContent?.trim()).toBe(lines);
+    expect(container.querySelector("em, strong, del, h2, ul, ol, table")).toBeNull();
+    for (const link of container.querySelectorAll("a")) expect(link.getAttribute("href")).toBe(link.textContent);
+  });
+
+  it("leaves an address as it was typed without http, or with a mark in it", () => {
+    expect(written(text("www.example.com/~b!"))).toBe("[www.example.com/\\~b](http://www.example.com/~b)!");
+    expect(written(text("https://example.com/~"), text("b", "bold"), text(", c"))).toBe(
+      "[https://example.com/\\~**b**](https://example.com/~b), c",
+    );
+  });
+
+  it("spaces before a line end make no line break of it", () => {
+    expect(written(text("b  "), { type: "softBreak" }, text("c"))).toBe("b\nc");
+  });
+});
+
 describe("something empty", () => {
-  const paragraph = (...content: JSONContent[]): JSONContent => ({ type: "paragraph", content });
   const list = (...items: JSONContent[][]): JSONContent => ({
     type: "bulletList",
     attrs: { tight: true },
     content: items.map((content) => ({ type: "listItem", content })),
   });
-  const writtenBlocks = (...content: JSONContent[]) => {
-    const editor = open("");
-    return writeArticle(editor, editor.schema.nodeFromJSON({ type: "doc", content }));
-  };
 
   it("a line break at the end of a paragraph leaves nothing behind", () => {
     expect(written(text("b"), { type: "hardBreak" }, text(" "))).toBe("b");

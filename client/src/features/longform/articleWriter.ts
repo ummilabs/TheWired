@@ -1,6 +1,7 @@
 import { Extension, type Editor } from "@tiptap/react";
 import type { MarkdownSerializerState } from "@tiptap/pm/markdown";
 import { Fragment, type Mark, type Node } from "@tiptap/pm/model";
+import { Transform } from "@tiptap/pm/transform";
 
 /**
  * How the rich text editor writes an article as Markdown.
@@ -28,12 +29,44 @@ const PIECES = /\s+|\p{RI}{2}|[\p{P}\p{S}](?:\p{M}|\p{EMod}|\u200d\S)*|[^\s\p{P}
 const LAST_LETTER = /(?:[^\s\p{P}\p{S}]|[^\0-\uffff])$/u;
 const FIRST_LETTER = /^(?:[^\s\p{P}\p{S}]|[^\0-\uffff])/u;
 
+const isNoSign = (mark: Mark) => !SIGNS[mark.type.name];
 const markOf = (node: Node | undefined, name: string) => node?.marks.find((mark) => mark.type.name === name);
 const isBreak = (node: Node) => node.type.name.endsWith("Break");
 /** The text of a node, but not of code: its signs and spaces mean nothing. */
 const plain = (node?: Node) => (node?.isText && !markOf(node, "code") ? (node.text ?? "") : "");
 /** A line end or nothing but spaces. */
 const isBlank = (node: Node) => isBreak(node) || /^\s+$/.test(plain(node));
+
+/** An address in plain text and what follows it up to the next space. */
+const ADDRESS = /(https?:\/\/|(?<![^\s\p{P}\p{S}])www\.)[\p{L}\p{N}][^\s<>\\]*/giu;
+
+/**
+ * Makes links of addresses in plain text, as the page would. Written as text they
+ * would be escaped, and "a\_b" is another address than "a_b".
+ */
+function linkAddresses(block: Node): Node {
+  const change = new Transform(block);
+  // Marks may begin and end inside of an address. Code, links and images are no part of one.
+  const text = block.content.content
+    .map((child) => (markOf(child, "link") ? "" : plain(child)).padEnd(child.nodeSize))
+    .join("");
+  for (const { 0: match, 1: start, index } of text.matchAll(ADDRESS)) {
+    let address = match;
+    // Punctuation behind an address is not part of it, nor is the bracket it stands in.
+    const count = (sign: string) => address.split(sign).length;
+    while (/[?!.,:;*_~'"\]]$/.test(address) || (address.endsWith(")") && count(")") > count("("))) address = address.slice(0, -1);
+    const href = /^w/i.test(start) ? `http://${address}` : address;
+    change.addMark(index, index + address.length, block.type.schema.marks.link.create({ href }));
+  }
+  return change.doc;
+}
+
+/** How many marks go on from one node to the next. A mark goes on only if all marks before it do. */
+function goingOn(node?: Node | null, next?: Node | null): number {
+  let count = 0;
+  while (node?.marks[count] && next?.marks[count]?.eq(node.marks[count])) count++;
+  return count;
+}
 
 /**
  * Prepares the marks of a document for Markdown, where "**" makes text bold only
@@ -42,41 +75,56 @@ const isBlank = (node: Node) => isBreak(node) || /^\s+$/.test(plain(node));
  * ends and signs, on which it hardly shows.
  */
 function settleMarks(node: Node): Node {
-  const children = node.content.content;
-  if (!node.inlineContent) return node.copy(Fragment.from(children.map(settleMarks)));
-  if (!children.some((child) => child.marks.some((mark) => SIGNS[mark.type.name]))) return node;
+  if (node.type.spec.code) return node;
+  if (!node.inlineContent) return node.copy(Fragment.from(node.content.content.map(settleMarks)));
+  const linked = linkAddresses(node);
+  const children = linked.content.content;
+  if (children.every((child) => child.marks.every(isNoSign))) return linked;
 
-  const pieces = children.flatMap((child) =>
-    plain(child) ? (plain(child).match(PIECES) ?? []).map((text) => child.type.schema.text(text, child.marks)) : [child],
-  );
-  const inTheWay = (piece: Node, outside: Node | undefined, letter: RegExp) => {
-    if (isBlank(piece)) return true;
-    if (!/^[\p{P}\p{S}]/u.test(plain(piece)) || !letter.test(plain(outside))) return false;
-    // Not at the end of a link: its bracket stands between the two.
-    const link = markOf(piece, "link");
-    return link ? link.isInSet(outside?.marks ?? []) : !markOf(outside, "link");
-  };
-  for (const name of Object.keys(SIGNS)) {
-    const takeOut = (i: number) => (pieces[i] = pieces[i].mark(pieces[i].marks.filter((mark) => mark.type.name !== name)));
-    for (let from = 0; from < pieces.length; from++) {
-      if (!markOf(pieces[from], name)) continue;
-      let to = from;
-      while (markOf(pieces[to + 1], name)) to++;
-      const last = to;
-      while (from <= to && inTheWay(pieces[from], pieces[from - 1], LAST_LETTER)) takeOut(from++);
-      while (from <= to && inTheWay(pieces[to], pieces[to + 1], FIRST_LETTER)) takeOut(to--);
-      from = last;
-    }
+  let pieces = children
+    .flatMap((child) => {
+      const words = child.marks.length > 0 && plain(child).match(PIECES);
+      return words ? words.map((word) => child.type.schema.text(word, child.marks)) : [child];
+    })
+    // A mark is closed at a line end that has only spaces behind it, and cannot open before them.
+    .map((piece, i, all) => (i > 0 && isBreak(all[i - 1]) && isBlank(piece) ? piece.mark(piece.marks.filter(isNoSign)) : piece));
+  // What is taken out moves the end of a mark, and that can change the order of the others.
+  for (let done = false; !done; ) {
+    pieces = orderMarks(pieces);
+    done = true;
+    const takeOut = (i: number, neighbour: number, letter: RegExp) => {
+      const from = goingOn(pieces[i], pieces[neighbour]);
+      const kept = pieces[i].marks.filter((mark, at) => at < from || isNoSign(mark));
+      if (kept.length === pieces[i].marks.length || !isInTheWay(pieces[i], pieces[neighbour], letter)) return;
+      pieces[i] = pieces[i].mark(kept);
+      done = false;
+    };
+    for (let i = 0; i < pieces.length; i++) takeOut(i, i - 1, LAST_LETTER);
+    for (let i = pieces.length - 1; i >= 0; i--) takeOut(i, i + 1, FIRST_LETTER);
   }
+  return node.copy(Fragment.from(pieces));
+}
 
-  // Marks are written inside of the ones that opened before them, so of two that
-  // open together the longer one comes first: "***a** b*".
+/** Whether a mark can neither open before nor close after this piece, next to what is outside of it. */
+function isInTheWay(piece: Node, outside: Node | undefined, letter: RegExp): boolean {
+  if (isBlank(piece)) return true;
+  if (!/^[\p{P}\p{S}]/u.test(plain(piece)) || !letter.test(plain(outside))) return false;
+  // Not at the end of a link: its bracket stands between the two.
+  const link = markOf(piece, "link");
+  return link ? link.isInSet(outside?.marks ?? []) : !markOf(outside, "link");
+}
+
+/**
+ * Marks are written inside of the ones that opened before them, so of two that
+ * open together the longer one comes first: "***a** b*".
+ */
+function orderMarks(pieces: Node[]): Node[] {
   const reach = (mark: Mark, i: number) => {
     while (pieces[i + 1] && mark.isInSet(pieces[i + 1].marks)) i++;
     return i;
   };
   let open: Mark[] = [];
-  const settled = pieces.map((piece, i) => {
+  return pieces.map((piece, i) => {
     const ended = open.findIndex((mark) => !mark.isInSet(piece.marks));
     if (ended >= 0) open = open.slice(0, ended);
     if (!isBlank(piece)) {
@@ -85,14 +133,25 @@ function settleMarks(node: Node): Node {
     }
     return piece.mark([...open, ...piece.marks.filter((mark) => mark.type.name === "code")]);
   });
-  return node.copy(Fragment.from(settled));
 }
 
-/** Whether a mark opens or closes between a text and a sign that cannot be taken out: of code, an image, a link or a second mark. */
-function meetsSign(text: Node, neighbour: Node | null): boolean {
-  const between = neighbour?.marks.filter((mark) => !mark.isInSet(text.marks)) ?? [];
-  const [first, ...inner] = between.map((mark) => SIGNS[mark.type.name]?.[0]);
-  return !!first && (!neighbour?.isText || inner.some((sign) => sign !== first));
+/**
+ * Whether a mark of the next text or image (or, with -1, the one before) opens or
+ * closes between a letter of this text and a sign that cannot be taken out: of
+ * code, an image, a link or another mark.
+ */
+function meetsSign(parent: Node, index: number, step: 1 | -1): boolean {
+  const text = parent.child(index);
+  const next = parent.maybeChild(index + step);
+  if (!next) return false;
+  const from = goingOn(text, next);
+  const own = text.marks.slice(from).reverse();
+  // From the letter on. Equal signs in a row are one to the parser: "*a***`b`**".
+  const signs = [...own, ...next.marks.slice(from)].map((mark) => SIGNS[mark.type.name]?.[0]);
+  const other = signs.findIndex((sign) => !sign || sign !== signs[0]);
+  if (other >= 0) return other > own.length;
+  const isSign = !next.isText || (/^.$/su.test(next.text ?? "") && meetsSign(parent, index + step, step));
+  return signs.length > own.length && isSign;
 }
 
 const reference = (letter: string) => `&#x${letter.codePointAt(0)?.toString(16)};`;
@@ -112,19 +171,8 @@ function startsLine(parent: Node, index: number): boolean {
   return true;
 }
 
-/**
- * How nodes are written where tiptap-markdown gets it wrong.
- *
- * `write("")` begins a line: it writes the ">" of a quote and what is still owed
- * from the block before. A mark that opens before that puts its "**" in front of
- * the ">".
- */
+/** How nodes are written where tiptap-markdown gets it wrong. */
 const WRITERS: Partial<Record<string, (out: Writer, node: Node, parent: Node, index: number) => void>> = {
-  paragraph(out, node) {
-    if (node.childCount > 0) out.write("");
-    out.renderInline(node);
-    out.closeBlock(node);
-  },
   listItem(out, node, _parent, index) {
     // Nothing after the "-" would mean something else: below a line of text it
     // makes that text a heading, and before a nested list it ends the item.
@@ -137,32 +185,39 @@ const WRITERS: Partial<Record<string, (out: Writer, node: Node, parent: Node, in
   text(out, node, parent, index) {
     let text = node.text ?? "";
     if (out.inAutolink) return out.text(text, false);
+    const inHeading = parent.type.name === "heading";
+    const atLineStart = !inHeading && startsLine(parent, index);
+    if (atLineStart) text = text.replace(/^[ \t]+/, "");
+    // Two spaces before a line end would make it a hard break.
+    if (parent.maybeChild(index + 1)?.type.name === "softBreak") text = text.replace(/[ \t]+$/, "");
     text = text.replace(/&(?=#?\w+;)/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    if (parent.type.name !== "heading" && startsLine(parent, index)) {
-      text = text.replace(/^[ \t]+/, "");
-      // "# " and "1) " mean something at the start of any line, not only the first.
-      out.atBlockStart = node.marks.length === 0;
-      if (out.atBlockStart) text = text.replace(/^(\d+)(\)(?=\s|$)|\.$)/, (_, number, sign) => number + reference(sign));
-    }
     // "x**`code`**" is not bold. "&#x78;", the same letter, ends in a sign.
-    if (meetsSign(node, parent.maybeChild(index + 1))) text = text.replace(LAST_LETTER, reference);
-    if (index > 0 && meetsSign(node, parent.child(index - 1))) text = text.replace(FIRST_LETTER, reference);
-    out.text(text);
+    if (meetsSign(parent, index, 1)) text = text.replace(LAST_LETTER, reference);
+    if (meetsSign(parent, index, -1)) text = text.replace(FIRST_LETTER, reference);
+
+    // "# " and "1. " mean something at the start of any line, not only the first,
+    // unless a mark opens there: its sign comes before them.
+    const isFirst = atLineStart && goingOn(node, parent.maybeChild(index - 1)) === node.marks.length;
+    text = out.esc(text, isFirst);
+    // What `esc` leaves out: the second "_" of "__init__", "1)" and a lone "+", lines
+    // like "===" and ":-|-" that would make a heading or a table of the one above
+    // them, and the end of a heading like "Track #".
+    text = text.replace(/(?:\\?_){2,}/g, (run) => run.replace(/\\?_/g, "\\_"));
+    if (isFirst) text = text.replace(/^(\d+)(?=[.)](?:\s|$))|^(?=\+(?:\s|$)|=+\s*$|[|:][-:|\s]*$)/, "$1\\");
+    if (inHeading && nothingFrom(parent, index + 1)) text = text.replace(/(^|\s)(?=#+\s*$)/, "$1\\");
+    out.text(text, false);
   },
   hardBreak(out, _node, parent, index) {
     // A heading is a single line.
     if (parent.type.name === "heading") return out.write(" ");
     if (nothingFrom(parent, index + 1)) return;
     out.write("\\\n");
-    out.write("");
   },
   softBreak(out, _node, parent, index) {
     if (parent.type.name === "heading") return out.write(" ");
-    // An empty line would end the paragraph, and two spaces before this one make it a hard break.
+    // An empty line would end the paragraph.
     if (startsLine(parent, index) || nothingFrom(parent, index + 1)) return;
-    out.out = out.out.replace(/[ \t]+$/, "");
     out.write("\n");
-    out.write("");
   },
   codeBlock(out, node) {
     if (out.inTightList) out.flushClose(1);
@@ -184,7 +239,7 @@ export const ArticleWriter = Extension.create({
     for (const extension of this.editor.extensionManager.extensions) {
       const sign = SIGNS[extension.name];
       // Not `expelEnclosingWhitespace`: with it, tiptap-markdown moves "**" about in the finished text.
-      const serialize = sign ? { open: sign, close: sign, mixable: true } : WRITERS[extension.name];
+      const serialize = sign ? { open: sign, close: sign } : WRITERS[extension.name];
       if (serialize) extension.storage = { ...extension.storage, markdown: { serialize } };
     }
   },
