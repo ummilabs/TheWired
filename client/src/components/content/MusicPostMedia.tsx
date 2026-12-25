@@ -221,7 +221,7 @@ function HeroCard({
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-32 bg-gradient-to-t from-black/85 via-black/45 to-transparent" />
         <div className="absolute inset-x-0 bottom-0 z-30 flex items-end gap-2 px-4 pb-3.5">
           <button type="button" onClick={openTrack} className="min-w-0 flex-1 text-left">
-            <p className={`truncate text-base font-semibold ${isCurrent ? "text-primary-soft" : "text-white"} hover:underline`}>
+            <p className={`truncate text-base font-semibold ${isCurrent ? "text-primary-soft light:text-white" : "text-white"} hover:underline`}>
               {track.title}
             </p>
             <p className="truncate text-xs tabular-nums text-white/75">{meta}</p>

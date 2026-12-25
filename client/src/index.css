@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* `light:` styles apply on light themes only (themeEngine.ts sets the class) */
+@custom-variant light (&:where(.light *));
+
 /* ═══════════════════════════════════════════════════
    Bundled Fonts
    Geist (UI) and Geist Mono (timecodes, counts, labels) are imported from
@@ -95,7 +98,9 @@
   font-feature-settings: "kern", "calt";
   color: var(--color-body);
   background-color: var(--color-background);
-  font-synthesis: none;
+  /* The UI fonts have no italic face: let the browser slant them. Bold and
+     small caps are never faked. */
+  font-synthesis: style;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -574,17 +579,6 @@ h1, h2, h3, h4 {
   .hover-scale:hover {
     transform: none;
   }
-}
-
-/* ═══════════════════════════════════════════════════
-   Syntax highlighting (highlight.js github-dark) — token colors only;
-   the code block's own panel background + padding are kept.
-   ═══════════════════════════════════════════════════ */
-
-.hljs {
-  background: transparent !important;
-  padding: 0 !important;
-  color: inherit;
 }
 
 /* ── AI streaming caret ──

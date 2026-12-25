@@ -62,6 +62,48 @@ function adjustToTheme(hsl: string, isDark: boolean): string {
   return toHSLString({ ...parsed, l: Math.max(35, parsed.l - 5) });
 }
 
+// ─── Contrast ────────────────────────────────────────────────────────
+
+type RGB = [number, number, number];
+
+export function hslToRGB({ h, s, l }: HSL): RGB {
+  const sat = s / 100;
+  const light = l / 100;
+  const channel = (n: number) => {
+    const k = (n + h / 30) % 12;
+    return light - sat * Math.min(light, 1 - light) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+  };
+  return [channel(0), channel(8), channel(4)];
+}
+
+/** `top` at `alpha` over an opaque `under`. */
+export function blendRGB(top: RGB, under: RGB, alpha: number): RGB {
+  return under.map((u, i) => top[i] * alpha + u * (1 - alpha)) as RGB;
+}
+
+/** WCAG 2 contrast ratio, 1 to 21. */
+export function contrastRatio(a: RGB, b: RGB): number {
+  const luminance = (rgb: RGB) => {
+    const [r, g, bl] = rgb.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** What WCAG AA asks of normal text. */
+export const MIN_TEXT_CONTRAST = 4.5;
+
+/** The accent as text on a light theme: a step darker than the accent, then as
+ *  much darker as it takes to read on the hardest surface it is put on, a 15%
+ *  accent tint (chips, selected options, own messages) over a card. */
+function accentOnLight(primary: HSL, card: HSL): string {
+  const behind = blendRGB(hslToRGB(primary), hslToRGB(card), 0.15);
+  const soft = { ...primary, l: primary.l - 10 };
+  while (soft.l > 0 && contrastRatio(hslToRGB(soft), behind) < MIN_TEXT_CONTRAST) soft.l -= 1;
+  return shiftL(soft, 0);
+}
+
 // ─── Token Derivation ────────────────────────────────────────────────
 
 export function deriveTokens(bg: string, fg: string, primary: string): DerivedTokens {
@@ -72,13 +114,14 @@ export function deriveTokens(bg: string, fg: string, primary: string): DerivedTo
 
   // Direction: lighter or darker from background
   const dir = isDark ? 1 : -1;
+  const card = shiftL(bgHSL, dir * (isDark ? 5 : 5.5));
 
   return {
     background: toCSS(bg),
     // Surface steps. Dark themes step up in small, even increments so panels
     // read as layers rather than boxes; light themes need a touch more.
     panel: toCSS(shiftL(bgHSL, dir * 2.5)),
-    card: toCSS(shiftL(bgHSL, dir * (isDark ? 5 : 5.5))),
+    card: toCSS(card),
     cardHover: toCSS(shiftL(bgHSL, dir * (isDark ? 8 : 8.5))),
     field: toCSS(shiftL(bgHSL, dir * 3.5)),
     popover: toCSS(shiftL(bgHSL, isDark ? 4 : 2)),
@@ -92,7 +135,7 @@ export function deriveTokens(bg: string, fg: string, primary: string): DerivedTo
     faint: toCSS(lerpL(fgHSL, bgHSL, 0.65)),
 
     primary: toCSS(primary),
-    primarySoft: toCSS(shiftL(priHSL, 10)),
+    primarySoft: toCSS(isDark ? shiftL(priHSL, 10) : accentOnLight(priHSL, parseHSL(card))),
     primaryDim: withAlpha(primary, 0.15),
     primaryForeground: toCSS(priHSL.l > 60 ? "0 0% 5%" : "0 0% 100%"),
 
@@ -158,6 +201,8 @@ export function applyDerivedVars(bg: string, primary: string, isDark: boolean, m
 
   // Native controls (scrollbars, form widgets, date pickers) follow the theme
   root.setProperty("color-scheme", isDark ? "dark" : "light");
+  // For the `light:` variant (index.css) and the AI code colours
+  document.documentElement.classList.toggle("light", !isDark);
 
   // Glows (scaled by motion intensity)
   const glowAlpha = (base: number) => (base * motionIntensity).toFixed(2);

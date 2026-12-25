@@ -125,9 +125,6 @@ importers:
       date-fns:
         specifier: ^4.4.0
         version: 4.4.0
-      highlight.js:
-        specifier: ^11.12.0
-        version: 11.12.0
       hls.js:
         specifier: ^1.7.5
         version: 1.7.5
@@ -3363,10 +3360,6 @@ packages:
 
   highlight.js@11.11.2:
     resolution: {integrity: sha512-oaXMACAU0kzOMXBjWpNcX+vlwSBCIAiZ9BHa7gA15NOTtT2L/l8OSZDuqS2XppOhZBPJ7hm4o8ep2kyuip2uEQ==}
-    engines: {node: '>=12.0.0'}
-
-  highlight.js@11.12.0:
-    resolution: {integrity: sha512-nbfWpyRMcMrPMmDwJB+dhX/eiaPKtc2RB+0QZskqJ3WjRA/FDS0e9hZrx8EC/lbEv8gXy98FcDbNa/dspAaJMg==}
     engines: {node: '>=12.0.0'}
 
   hls.js@1.7.5:
@@ -7462,8 +7455,6 @@ snapshots:
   hex-rgb@4.3.0: {}
 
   highlight.js@11.11.2: {}
-
-  highlight.js@11.12.0: {}
 
   hls.js@1.7.5: {}
 
