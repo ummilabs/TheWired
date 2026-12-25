@@ -32,7 +32,7 @@ export interface HoldersQuery {
 export type HoldersSource = (query: HoldersQuery) => Promise<string[] | null>;
 
 const relayTransport: PagedReqTransport = {
-  subscribe: (opts) => relayManager.subscribe(opts),
+  subscribe: (opts) => relayManager.subscribe({ ...opts, priority: "alert" }),
   close: (subId) => relayManager.closeSubscription(subId),
 };
 
