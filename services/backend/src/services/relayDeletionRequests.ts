@@ -55,6 +55,8 @@ const HOLDS: ReadonlyArray<readonly [table: string, account: string]> = [
   ["app.member_engagement", "pubkey"],
   ["app.space_feed_sources", "pubkey"],
   ["app.invites", "created_by"],
+  ["app.listing_requests", "requester_pubkey"],
+  ["app.space_relays", "registered_by"],
   ["app.pinned_messages", "pinned_by"],
   ["app.scheduled_messages", "scheduled_by"],
   ["relay.group_members", "pubkey"],
