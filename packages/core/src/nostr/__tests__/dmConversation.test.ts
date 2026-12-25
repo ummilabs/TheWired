@@ -8,6 +8,7 @@ import {
   sortDate,
   CLOCK_SLACK_SEC,
   MAX_ROOM_OTHERS,
+  ROOM_ANSWERS_NAME_PEOPLE_SINCE,
   type DMPlace,
   type DMRoom,
   type DMRoomMessage,
@@ -38,11 +39,16 @@ interface Case {
   g?: string;
   rooms?: Record<string, DMRoom>;
   isPerson?: (id: string) => boolean;
+  at?: number;
   place: DMPlace;
 }
 
 const place = (c: Case) =>
-  placeDM({ me: ME, sender: c.from, named: c.to, roomTag: c.g }, c.rooms ?? {}, c.isPerson ?? nobody);
+  placeDM(
+    { me: ME, sender: c.from, named: c.to, roomTag: c.g, at: c.at ?? ROOM_ANSWERS_NAME_PEOPLE_SINCE },
+    c.rooms ?? {},
+    c.isPerson ?? nobody,
+  );
 
 describe("placeDM: a message between two people", () => {
   it.each<Case>([
@@ -109,8 +115,16 @@ describe("placeDM: a room I know", () => {
     { title: "also when a member names somebody new", from: ANN, to: [ME, BEN, CAT], g: ROOM, place: room(ROOM, ANN, BEN, CAT) },
     { title: "also when a member names fewer people", from: ANN, to: [ME, CAT], g: ROOM, place: room(ROOM, ANN, CAT) },
     { title: "from anybody else it is a chat with them", from: CAT, to: [ME, ANN, BEN], g: ROOM, place: person(CAT, ROOM) },
-    { title: "takes an answer of mine that was addressed to its id", from: ME, to: [ROOM], place: room(ROOM) },
-    { title: "but nobody else's", from: ANN, to: [ROOM], place: person(ANN) },
+    { title: "but not what I write to one person alone, whatever goes by their key", from: ME, to: [ROOM], place: person(ROOM) },
+    { title: "nor with its g tag", from: ME, to: [ROOM], g: ROOM, place: person(ROOM) },
+    {
+      title: "takes an old answer of mine that carries its id",
+      from: ME,
+      to: [ROOM],
+      at: ROOM_ANSWERS_NAME_PEOPLE_SINCE - 1,
+      place: room(ROOM),
+    },
+    { title: "but nobody else's", from: ANN, to: [ROOM], at: 1, place: person(ANN) },
   ])("$title", (c) => {
     expect(place({ rooms, ...c })).toEqual(c.place);
   });

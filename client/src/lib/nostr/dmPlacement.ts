@@ -1,4 +1,13 @@
-import { addressOf, groupMembers, placeDM, roomKeyFromParticipants, type DMPlace, type DMRoom, type UnwrappedDM } from "@ishtarservices/core";
+import {
+  addressOf,
+  groupMembers,
+  placeDM,
+  roomKeyFromParticipants,
+  ROOM_ANSWERS_NAME_PEOPLE_SINCE,
+  type DMPlace,
+  type DMRoom,
+  type UnwrappedDM,
+} from "@ishtarservices/core";
 import { store } from "@/store";
 import { moveDMs, type DMMessage } from "@/store/slices/dmSlice";
 import { getProfile } from "@/lib/db/profileStore";
@@ -39,7 +48,10 @@ function isPersonKey(id: string, hearsay = true): boolean {
  *  conversation id asks here. */
 export function placeOf(dm: OpenedDM, me: string): DMPlace {
   const rooms = store.getState().dm.contacts.filter((c) => c.isRoom);
-  return placeDM(addressOf(dm, me), Object.fromEntries(rooms.map((c) => [c.pubkey, c as DMRoom])), isPersonKey);
+  const place = placeDM(addressOf(dm, me), Object.fromEntries(rooms.map((c) => [c.pubkey, c as DMRoom])), isPersonKey);
+  // Whom I write to alone is a person. A room by that id moves first.
+  if (place.kind === "person" && dm.sender === me && dm.createdAt >= ROOM_ANSWERS_NAME_PEOPLE_SINCE) notePerson(place.id);
+  return place;
 }
 
 /** The conversation of me and these people, when it has no id of its own. */
@@ -55,17 +67,17 @@ function goOnAs(from: string, to: string, messages: DMMessage[], people: string[
 }
 
 /** This id is a person's. The room that went by it goes on as the room of its
- *  people. */
+ *  people. The person is one of them if somebody in the room has named them. */
 function giveBack(id: string): void {
   const { contacts, messages } = store.getState().dm;
   const room = contacts.find((c) => c.isRoom && c.pubkey === id);
   if (!room) return;
-  const others = (room.participants ?? []).filter((p) => p !== id);
-  goOnAs(id, idOf(others), messages[id].filter((m) => m.senderPubkey !== id), others);
+  const others = room.participants ?? [];
+  goOnAs(id, idOf(others), messages[id].filter((m) => m.senderPubkey !== id || others.includes(id)), others);
 }
 
-/** Somebody signed a message to me, or I picked this person: the key is theirs.
- *  To be called before their chat is opened. */
+/** Somebody signed a message to me, or I wrote to this person or picked them:
+ *  the key is theirs. To be called before their chat is opened. */
 export function notePerson(key: string): void {
   if (people.has(key)) return;
   people.add(key);
@@ -123,7 +135,7 @@ export function whenPlaced(dm: OpenedDM, me: string, file: (place: DMPlace) => v
     id === dm.sender || !KEY_RE.test(id) || store.getState().dm.contacts.some((c) => c.pubkey === id) || isPersonKey(id);
   if (known && !("claims" in place && place.claims)) return file(place);
   // A profile kept on this computer tells that the id is somebody's key.
-  if (!known) getProfile(id).then((profile) => profile && people.add(id), () => {});
+  if (!known) getProfile(id).then((profile) => profile && notePerson(id), () => {});
   if (!waiting.length) void decryptQueue.drained(BACKLOG_MAX_MS).then(fileWaiting);
   waiting.push({ dm, me, file });
 }

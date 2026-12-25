@@ -15,6 +15,10 @@ const KEY_RE = /^[0-9a-f]{64}$/;
  *  once for every one of them; NIP-17 advises against larger groups. */
 export const MAX_ROOM_OTHERS = 10;
 
+/** An answer in a room is addressed to its people. One of mine from before this
+ *  date (the day after release 0.7.0) can carry the room's id instead. */
+export const ROOM_ANSWERS_NAME_PEOPLE_SINCE = Date.UTC(2026, 8, 30) / 1000;
+
 /** What an app keeps about a conversation of several people. */
 export interface DMRoom {
   /** Everybody but me. This list says who may write here and who gets an
@@ -54,12 +58,14 @@ export interface DMAddress {
   named: readonly string[];
   /** Its `g` tag. */
   roomTag?: string;
+  /** Its date. */
+  at: number;
 }
 
 /** The address an opened message carries. */
-export function addressOf(dm: Pick<UnwrappedDM, "sender" | "tags">, me: string): DMAddress {
+export function addressOf(dm: Pick<UnwrappedDM, "sender" | "tags" | "createdAt">, me: string): DMAddress {
   const values = (name: string) => dm.tags.filter((t) => t[0] === name && t[1]).map((t) => t[1]);
-  return { me, sender: dm.sender, named: values("p"), roomTag: values("g")[0] };
+  return { me, sender: dm.sender, named: values("p"), roomTag: values("g")[0], at: dm.createdAt };
 }
 
 export type DMPlace =
@@ -73,7 +79,9 @@ export type DMPlace =
  * Where a message belongs.
  *
  *  - It names nobody but me, or not even me: the chat with its sender. One of
- *    mine that names one person: the chat with that person.
+ *    mine that names one person: the chat with that person, whatever goes by
+ *    their key here. It shows that the key is theirs, so the caller gives a
+ *    room of that id its other id first (rule 8).
  *  - It names several people: the room of exactly these people. The id is made
  *    of their keys, so a `g` tag can only repeat it.
  *  - It names several people and a random id. A room I know by that id takes
@@ -97,9 +105,9 @@ export function placeDM(
   const names = [...new Set([sender, ...named])].filter((p) => p !== me);
   if (names.length < 2) {
     const id = names[0] ?? me;
-    // An answer in a room used to be addressed to the room's id. It says
-    // nothing about who is in there.
-    return mine && roomOf(rooms, id) ? { kind: "room", id, names: [] } : { kind: "person", id };
+    // An old answer in a room says nothing about who is in there.
+    const answer = mine && msg.at < ROOM_ANSWERS_NAME_PEOPLE_SINCE && roomOf(rooms, id);
+    return answer ? { kind: "room", id, names: [] } : { kind: "person", id };
   }
 
   const tag = msg.roomTag && KEY_RE.test(msg.roomTag) ? msg.roomTag : undefined;

@@ -58,7 +58,7 @@ vi.mock("@/lib/db/userStateStore", async (original) => ({
   getUserState: async (key: string) => (h.saved.has(key) ? JSON.parse(h.saved.get(key)!) : undefined),
 }));
 
-import { unwrapGiftWrap as openWrap } from "@ishtarservices/core";
+import { ROOM_ANSWERS_NAME_PEOPLE_SINCE, unwrapGiftWrap as openWrap } from "@ishtarservices/core";
 import { store, resetAll } from "@/store";
 import { login, setFollowList, setKnownFollowers, setMuteList } from "@/store/slices/identitySlice";
 import { addFriendRequest, applyRemoveWrap } from "@/store/slices/friendRequestSlice";
@@ -301,6 +301,7 @@ describe("a room whose id turns out to be somebody's key", () => {
   const learns: [string, () => unknown][] = [
     ["they write to me", () => arrive({ from: LUNA, to: [ME], text: "hey", ago: 800 })],
     ["I open a chat with them", () => notePerson(LUNA)],
+    ["I write to them alone from another device", () => arrive({ from: ME, to: [LUNA], text: "hi luna", ago: 700 })],
   ];
 
   describe.each(BETWEEN)("%s", (_when, between) => {
@@ -322,6 +323,39 @@ describe("a room whose id turns out to be somebody's key", () => {
       await backlog({ from: MARCUS, to: [ME, ZARA], g: LUNA, text: "three" });
       expect(texts(GROUP)).toEqual(["one", "two", "answer", "three"]);
     });
+  });
+
+  const [one, two, mine]: Message[] = [
+    { from: MARCUS, to: [ME, ZARA], g: LUNA, text: "one", ago: 900 },
+    { from: ZARA, to: [ME, MARCUS], g: LUNA, text: "two", ago: 600 },
+    { from: ME, to: [LUNA], text: "hi luna", ago: 700 },
+  ];
+  it.each([[one, two, mine], [one, mine, two], [two, one, mine], [two, mine, one], [mine, one, two], [mine, two, one]])(
+    "never has in it what I write to them alone, in whatever order it comes (%#)",
+    async (...order) => {
+      for (const batches of [order.map((m) => [m]), [order]]) {
+        signIn();
+        for (const batch of batches) await backlog(...batch);
+        expect(texts(LUNA)).toEqual(["hi luna"]);
+        expect(row(LUNA)?.isRoom).toBeFalsy();
+        expect(texts(GROUP)).toEqual(["one", "two"]);
+        expect(await answer(LUNA)).toEqual({ to: [LUNA], g: undefined });
+      }
+    },
+  );
+
+  it.each(learns)("keeps them when a member has named them before %s", async (_what, learn) => {
+    const ALL = roomOf(LUNA, MARCUS, ZARA);
+    await openRoom();
+    await backlog({ from: ZARA, to: [ME, MARCUS, LUNA], g: LUNA, text: "luna too", ago: 300 });
+    await learn();
+    await backlog(
+      { from: LUNA, to: [ME, MARCUS, ZARA], g: LUNA, text: "here I am", ago: 200 },
+      { from: MARCUS, to: [ME, ZARA, LUNA], g: LUNA, text: "welcome", ago: 100 },
+    );
+    expect(texts(ALL)).toEqual(["one", "two", "luna too", "here I am", "welcome"]);
+    expect(dm().contacts.filter((c) => c.isRoom).map((c) => c.pubkey)).toEqual([ALL]);
+    expect((await answer(ALL)).to).toEqual([LUNA, MARCUS, ZARA].sort());
   });
 
   it("gives them a chat of their own", async () => {
@@ -485,6 +519,13 @@ describe("who is in a room", () => {
     await backlog(bringsKai, fromKai, opens);
     expect(texts(ROOM)).toEqual(["hi all", "kai here", "this is kai"]);
     expect(row(KAI)).toBeUndefined();
+  });
+
+  it("an old answer of mine that carries its id is in it", async () => {
+    const then = now() - ROOM_ANSWERS_NAME_PEOPLE_SINCE;
+    await backlog({ from: ME, to: [ROOM], text: "an old answer", ago: then + 60 }, { ...opens, ago: then + 900 });
+    expect(texts(ROOM)).toEqual(["hi all", "an old answer"]);
+    expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA].sort());
   });
 
   it("what I wrote there goes before what others say", async () => {

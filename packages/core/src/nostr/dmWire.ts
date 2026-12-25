@@ -119,7 +119,8 @@ export function conversationIdOf(
   dm: Pick<UnwrappedDM, "sender" | "tags">,
   myPubkey: string,
 ): { conversationId: string; participants: string[]; isRoom: boolean } {
-  const place = placeDM(addressOf(dm, myPubkey), {}, () => false);
+  // The date counts only where a room is known.
+  const place = placeDM(addressOf({ ...dm, createdAt: 0 }, myPubkey), {}, () => false);
   return { conversationId: place.id, participants: participantsOf(dm), isRoom: place.kind === "room" };
 }
 
