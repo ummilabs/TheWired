@@ -123,6 +123,11 @@ its connection is back. A feed of people's public posts asks for them by name
 (`authors`), one page at a time: that request is renewed whenever the list of people
 moves. Without that, a page someone had filled stays empty after their ban.
 
+A nudge is a reason to ask, never the answer. A space it calls deleted leaves the list
+only when `GET /spaces/:id` answers 404 `NOT_FOUND`. A client that was closed has missed
+the nudge: when it starts, it compares the list it stored with `GET /spaces/my-spaces`,
+and tells what became of a space that is gone from it.
+
 ### API
 
 All under `/spaces/:id/moderation`:
