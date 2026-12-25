@@ -1,3 +1,4 @@
+import { failureReason } from "../lib/failureReason.js";
 import { recordJobFailure } from "../lib/metrics/index.js";
 import { startLockedInterval } from "../lib/workerLock.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
@@ -14,7 +15,7 @@ async function part<T>(what: string, run: () => Promise<T>): Promise<T | null> {
     return await run();
   } catch (err) {
     recordJobFailure(JOB);
-    console.error(`[account-deletion] ${what} failed:`, (err as Error).message);
+    console.error(`[account-deletion] ${what} failed:`, failureReason(err));
     return null;
   }
 }
@@ -25,7 +26,7 @@ export async function runAccountDeletions(): Promise<void> {
   await part("reading the relay's requests", () => relayDeletionRequests.take());
   const n = await part("the pending deletions", () => accountDeletionService.resumePending());
   if (n) console.warn(`[account-deletion] ran ${n} pending deletion(s)`);
-  await part("clearing search", () => relayDeletionRequests.clearTheRest());
+  await part("clearing the others", () => relayDeletionRequests.clearTheRest());
 }
 
 /** Say once how many accounts asked our relay before the backend looked. */

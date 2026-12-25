@@ -9,10 +9,10 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { eq, sql } from "drizzle-orm";
+import { DrizzleQueryError, eq, sql } from "drizzle-orm";
 import { finalizeEvent } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
-import { JAYDEE, LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
+import { DECKARD, JAYDEE, LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
 import { deleteRelayEventsByPubkey, insertRelayEvent } from "../helpers/relayEvents.js";
 import { db } from "../../src/db/connection.js";
 import { getRedis } from "../../src/lib/redis.js";
@@ -20,7 +20,8 @@ import { getMeilisearchClient } from "../../src/lib/meilisearch.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { nip05Identities } from "../../src/db/schema/nip05.js";
 import { notificationPreferences } from "../../src/db/schema/notifications.js";
-import { accountDeletions } from "../../src/db/schema/reports.js";
+import { cachedProfiles } from "../../src/db/schema/profiles.js";
+import { accountDeletions, reports } from "../../src/db/schema/reports.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { accountDeletionService } from "../../src/services/accountDeletionService.js";
 import { relayDeletionRequests } from "../../src/services/relayDeletionRequests.js";
@@ -68,7 +69,9 @@ const request = (createdAt: number, sk = MARCUS.secretKey) =>
 /** The relay took a request: dated `dated` seconds ago (or `at`), received `taken` ago. */
 async function relayTook(
   pubkey = pk,
-  { dated = HOUR, at = now() - dated, taken = dated, id = `rdr-${pubkey}-${dated}` } = {},
+  { dated = HOUR, at = now() - dated, taken = dated, id = `rdr-${pubkey}-${dated}` }: {
+    dated?: number; at?: number; taken?: number; id?: string;
+  } = {},
 ): Promise<number> {
   await db.execute(sql`
     INSERT INTO relay.vanished (pubkey, vanished_upto, event_id, recorded_at)
@@ -184,6 +187,8 @@ describe("which requests count", () => {
   it("finds none while the relay keeps no record of them", async () => {
     await nameOf(pk);
     await db.insert(accountDeletions).values({ pubkey: pk, vanishEventId: "e", vanishCreatedAt: now(), vanishEvent: {} });
+    // A run that was stopped here has left it.
+    await db.execute(sql`DROP TABLE IF EXISTS relay.vanished_away`);
     await db.execute(sql`ALTER TABLE relay.vanished RENAME TO vanished_away`);
     try {
       expect(await relayDeletionRequests.take()).toBe(0);
@@ -283,13 +288,42 @@ describe("the order of a pass", () => {
     run.mockRestore();
   });
 
-  it("runs the pending deletions when the relay's record cannot be read", async () => {
-    const take = vi.spyOn(relayDeletionRequests, "take").mockRejectedValue(new Error("away"));
+  it("stops with the relay's requests after three minutes, and starts from the top the next time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // A purge takes two minutes here.
+    const run = vi.spyOn(accountDeletionService, "run").mockImplementation(async (row) => {
+      vi.setSystemTime(Date.now() + 2 * 60_000);
+      const done = db.update(accountDeletions).set({ status: "complete" }).where(eq(accountDeletions.pubkey, row.pubkey));
+      return (await done.returning())[0];
+    });
+    const purged = () => run.mock.calls.map(([row]) => row.pubkey);
+    try {
+      for (const [i, { pubkey }] of [MARCUS, SAGE, LUNA].entries()) {
+        await nameOf(pubkey);
+        await relayTook(pubkey, { dated: DAY - i * HOUR });
+      }
+      await runAccountDeletions();
+      expect(purged()).toEqual([MARCUS.pubkey, SAGE.pubkey]);
+
+      await db.insert(accountDeletions).values([JAYDEE, DECKARD].map(({ pubkey }, i) => ({
+        pubkey, vanishEventId: "e", vanishCreatedAt: now(), vanishEvent: { id: "e" }, requestedAt: new Date(Date.now() + i),
+      })));
+      run.mockClear();
+      await runAccountDeletions();
+      expect(purged()).toEqual([JAYDEE.pubkey, DECKARD.pubkey, LUNA.pubkey]);
+    } finally {
+      run.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs the pending deletions when the relay's record cannot be read, and logs why without the query", async () => {
+    const take = vi.spyOn(relayDeletionRequests, "take").mockRejectedValue(new DrizzleQueryError("SELECT $1", [pk], new Error("away")));
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     await db.insert(accountDeletions).values({ pubkey: pk, vanishEventId: "e", vanishCreatedAt: now(), vanishEvent: {} });
     await runAccountDeletions();
     expect(await deletion()).toMatchObject({ status: "complete" });
-    expect(error).toHaveBeenCalledWith("[account-deletion] reading the relay's requests failed:", "away");
+    expect(error.mock.calls).toEqual([["[account-deletion] reading the relay's requests failed:", "away"]]);
     take.mockRestore();
     error.mockRestore();
   });
@@ -415,6 +449,33 @@ describe("accounts that have nothing here", () => {
     expect(searchDeletes()).toHaveLength(4);
   });
 
+  it("lose their profile and their name on reports, as far as that is from before the request", async () => {
+    const at = await relayTook();
+    for (const { pubkey } of [SAGE, LUNA]) await relayTook(pubkey, { at });
+    const profile = (pubkey: string, createdAt: number | null) => ({ pubkey, name: pubkey.slice(0, 8), createdAt, fetchedAt: 1 });
+    await db.insert(cachedProfiles).values([
+      profile(pk, at), profile(SAGE.pubkey, at + 1), profile(LUNA.pubkey, null), profile(JAYDEE.pubkey, at),
+    ]);
+    const report = (id: string, reporterPubkey: string, sec: number) => ({
+      id, source: "nostr" as const, reporterPubkey, targetType: "event" as const, targetEventId: id, category: "spam" as const,
+      createdAt: new Date(sec * 1000),
+    });
+    await db.insert(reports).values([report("before", pk, at), report("since", pk, at + 1), report("else", JAYDEE.pubkey, at)]);
+    const purge = vi.spyOn(accountDeletionService, "run");
+
+    await runAccountDeletions();
+
+    expect(purge).not.toHaveBeenCalled();
+    purge.mockRestore();
+    for (const { pubkey } of [MARCUS, SAGE, LUNA]) expect(await deletion(pubkey)).toMatchObject({ status: "complete" });
+    expect((await db.select().from(cachedProfiles)).map((p) => p.pubkey).sort()).toEqual([SAGE.pubkey, JAYDEE.pubkey].sort());
+    const filed = await db.select({ id: reports.id, by: reports.reporterPubkey }).from(reports);
+    expect(Object.fromEntries(filed.map((r) => [r.id, r.by]))).toEqual({ before: null, since: pk, else: JAYDEE.pubkey });
+    // The profile that stays is in search again. Our relay does not have it.
+    const back = vi.mocked(getMeilisearchClient().index("profiles").updateDocuments).mock.calls.flatMap(([docs]) => docs);
+    expect(back).toMatchObject([{ pubkey: SAGE.pubkey }]);
+  });
+
   it("get back what they have published since, unless they are suspended", async () => {
     const noteOf = (sk: Uint8Array) => finalizeEvent({ kind: 1, created_at: now() - 60, tags: [], content: "since" }, sk);
     const note = noteOf(SAGE.secretKey);
@@ -438,11 +499,32 @@ describe("accounts that have nothing here", () => {
     error.mockRestore();
   });
 
+  /** That many others asked the relay to vanish; all it left here is a profile. */
+  const others = (n: number) =>
+    db.execute(sql`
+      WITH asked AS (
+        INSERT INTO relay.vanished (pubkey, vanished_upto, event_id, recorded_at)
+        SELECT repeat(md5(i::text), 2), ${now() - 2 * HOUR}, 'rdr-' || i, to_timestamp(${now() - 2 * HOUR})
+        FROM generate_series(1, ${n}::int) AS i RETURNING pubkey)
+      INSERT INTO app.cached_profiles (pubkey, created_at, fetched_at) SELECT pubkey, 1, 1 FROM asked`);
+
+  it("take a minute of a pass, and the rest of them the next one", async () => {
+    await others(700);
+    const { deleteDocuments } = vi.mocked(getMeilisearchClient().index("events"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // The search engine takes twenty seconds for each request here.
+    deleteDocuments.mockImplementation((async () => void vi.setSystemTime(Date.now() + 20_000)) as never);
+    try {
+      expect(await relayDeletionRequests.clearTheRest()).toBe(500);
+      expect(await relayDeletionRequests.clearTheRest()).toBe(200);
+    } finally {
+      deleteDocuments.mockResolvedValue({ taskUid: 0 } as never);
+      vi.useRealTimers();
+    }
+  });
+
   it("come in any number, after the deletions, and are not kept in memory", async () => {
-    await db.execute(sql`
-      INSERT INTO relay.vanished (pubkey, vanished_upto, event_id, recorded_at)
-      SELECT repeat(md5(i::text), 2), ${now() - 2 * HOUR}, 'rdr-' || i, to_timestamp(${now() - 2 * HOUR})
-      FROM generate_series(1, 1200) AS i`);
+    await others(1200);
     await nameOf(pk);
     await relayTook();
     let whenTheyCame: string | undefined;
@@ -450,9 +532,13 @@ describe("accounts that have nothing here", () => {
       if (q.filter.startsWith("pubkey IN")) whenTheyCame ??= (await deletion())?.status;
       return { taskUid: 0 };
     }) as never);
+    const purge = vi.spyOn(accountDeletionService, "run");
 
     await runAccountDeletions();
 
+    expect(purge.mock.calls.map(([row]) => row.pubkey)).toEqual([pk]);
+    purge.mockRestore();
+    expect(await db.select().from(cachedProfiles)).toEqual([]);
     expect(whenTheyCame).toBe("complete");
     expect(searchDeletes().filter((f) => f.startsWith("pubkey IN"))).toHaveLength(3 * 4);
     const [{ n }] = (await db.execute(

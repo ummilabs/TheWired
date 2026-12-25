@@ -811,9 +811,23 @@ describe("a request that came through our relay", () => {
                          VALUES (${pk}, ${sec("before")}, 'bounds', ${ts("before")})`);
   });
 
-  it.each(ROWS.map(([name]) => name))("finds an account that has nothing here but %s", async (name) => {
-    await db.execute(ROWS.find(([n]) => n === name)![1]);
-    expect(await relayDeletionRequests.take()).toBe(1);
+  const add = (name: string) => db.execute(ROWS.find(([n]) => n === name)![1]);
+  /** The ingester keeps these of anybody. */
+  const NO_PURGE = ["cached_profiles", "reports"];
+
+  it.each(ROWS.map(([name]) => name).filter((name) => !NO_PURGE.includes(name)))(
+    "finds an account that has nothing here but %s",
+    async (name) => {
+      await add(name);
+      expect(await relayDeletionRequests.take()).toBe(1);
+    },
+  );
+
+  it.each(NO_PURGE)("starts no purge for %s alone, but counts them among the older requests", async (name) => {
+    await add(name);
+    expect(await relayDeletionRequests.take()).toBe(0);
+    await db.execute(sql`UPDATE app.relay_requests_since SET since = now()`);
+    expect(await relayDeletionRequests.older()).toMatchObject({ count: 1 });
   });
 
   it("finds nothing of an account that has no row in any of them", async () => {

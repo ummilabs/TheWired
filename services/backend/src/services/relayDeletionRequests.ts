@@ -20,17 +20,19 @@ import { suspensionService } from "./suspensionService.js";
  *    also records requests it stored before it acted on them, at its start.
  *  - Accounts that have something here get the purge of DELETE /account, up to
  *    the date of the request, and WAIT after the relay took it.
- *  - Most accounts that ask every relay have nothing here but, maybe, documents
- *    in the search index. Those go for many accounts at once, after the purges.
+ *  - Most accounts that ask every relay have nothing here but, maybe, what the
+ *    ingester keeps of anybody: a profile, their name on a report, documents in
+ *    the search index. That goes for many accounts at once, after the purges.
  */
 
 /** DELETE /account may follow, and only there can the account say what happens
  *  to the spaces it created. */
 const WAIT = sql.raw("interval '10 minutes'");
 
-/** Accounts without anything here: how many at once, and how often per pass. */
+/** Accounts without anything here: how many at once, and how long a pass goes on
+ *  with them. */
 const BATCH = 500;
-const MAX_BATCHES = 20;
+const BATCHES_MS = 60_000;
 
 /** Where the purge finds something of an account. A table that is added to the
  *  purge belongs here too: test/services/accountDeletionBounds.test.ts tries
@@ -43,10 +45,8 @@ const HOLDS: ReadonlyArray<readonly [table: string, account: string]> = [
   ["app.watched_by", "author_pubkey"],
   ["app.watched_by", "watcher_pubkey"],
   ["app.nip05_identities", "pubkey"],
-  ["app.cached_profiles", "pubkey"],
   ["app.reputation", "pubkey"],
   ["app.account_clients", "pubkey"],
-  ["app.reports", "reporter_pubkey"],
   ["app.relay_tunnels", "owner_pubkey"],
   ["app.spaces", "creator_pubkey"],
   ["app.space_members", "pubkey"],
@@ -73,6 +73,13 @@ const HOLDS: ReadonlyArray<readonly [table: string, account: string]> = [
   ["app.blob_owners", "pubkey"],
 ];
 
+/** What the ingester keeps of anybody whose events our relay takes. It alone is
+ *  no reason for a purge: `clearRows` takes it. */
+const OF_ANYBODY: typeof HOLDS = [
+  ["app.cached_profiles", "pubkey"],
+  ["app.reports", "reporter_pubkey"],
+];
+
 /** A newer request takes the place of the deletion on record. One of DELETE
  *  /account keeps its own, and the choice for the spaces that came with it,
  *  until it is through. */
@@ -93,10 +100,10 @@ const DUE = uncovered(sql`${SINCE_THE_FIRST_LOOK} AND v.recorded_at <= now() - $
  *  something here, or a purge that is not through. One semi-join per table: a
  *  few accounts are looked up by index, and for thousands each table is read
  *  once and not once per account. */
-const lookUp = (requests: SQL) => sql`
+const lookUp = (requests: SQL, tables = HOLDS) => sql`
   WITH asked AS MATERIALIZED (${requests}), held AS (${sql.join(
     [
-      ...HOLDS.map(([table, account]) => `${table} WHERE ${account} = asked.pubkey`),
+      ...tables.map(([table, account]) => `${table} WHERE ${account} = asked.pubkey`),
       "app.account_deletions d WHERE d.pubkey = asked.pubkey AND d.status = 'pending'",
     ].map((rows) => sql.raw(`SELECT asked.pubkey FROM asked WHERE EXISTS (SELECT 1 FROM ${rows})`)),
     sql` UNION `,
@@ -139,20 +146,21 @@ export const relayDeletionRequests = {
     return taken.length;
   },
 
-  /** Clear the search documents of the accounts that have nothing else here,
-   *  and put them on record as done. */
+  /** Clear what is kept of the accounts that have nothing else here, and put
+   *  them on record as done. */
   async clearTheRest(): Promise<number> {
     if (!(await ready())) return 0;
+    const start = Date.now();
     let n = 0;
-    for (let i = 0; i < MAX_BATCHES; i++) {
+    while (Date.now() - start < BATCHES_MS) {
       const rows = await rowsOf<{ pubkey: string }>(
         sql`${lookUp(sql`${DUE} LIMIT ${BATCH}`)} SELECT pubkey FROM asked WHERE pubkey NOT IN (SELECT pubkey FROM held)`,
       );
       if (rows.length === 0) break;
       const keys = rows.map((r) => r.pubkey);
+      await clearRows(keys);
       await clearSearch(keys);
       n += (await rowsOf(sql`WITH asked AS (${DUE}) ${record("complete", sql`pubkey IN (${list(keys)})`)}`)).length;
-      if (rows.length < BATCH) break;
     }
     return n;
   },
@@ -162,20 +170,35 @@ export const relayDeletionRequests = {
   async older(): Promise<{ count: number; since: Date } | null> {
     if (!(await ready())) return null;
     const [row] = await rowsOf<{ count: number; since: string }>(
-      sql`${lookUp(uncovered(sql`NOT ${SINCE_THE_FIRST_LOOK}`))}
+      sql`${lookUp(uncovered(sql`NOT ${SINCE_THE_FIRST_LOOK}`), [...HOLDS, ...OF_ANYBODY])}
           SELECT (SELECT COUNT(*)::int FROM held) AS count, since FROM app.relay_requests_since`,
     );
     return row ? { count: row.count, since: new Date(row.since) } : null;
   },
 };
 
+/** `OF_ANYBODY`, as far as it is from before the request. The report stays. */
+async function clearRows(keys: string[]): Promise<void> {
+  await db.execute(
+    sql`DELETE FROM app.cached_profiles p USING relay.vanished v
+        WHERE p.pubkey IN (${list(keys)}) AND v.pubkey = p.pubkey AND COALESCE(p.created_at, 0) <= v.vanished_upto`,
+  );
+  await db.execute(
+    sql`UPDATE app.reports r SET reporter_pubkey = NULL FROM relay.vanished v
+        WHERE r.reporter_pubkey IN (${list(keys)}) AND v.pubkey = r.reporter_pubkey
+          AND r.created_at <= to_timestamp(v.vanished_upto)`,
+  );
+}
+
 async function clearSearch(keys: string[]): Promise<void> {
   const ms = getMeilisearchClient();
   const filter = `pubkey IN [${keys.map((k) => `"${escapeMsFilter(k)}"`).join(", ")}]`;
   for (const index of ["events", "tracks", "albums", "profiles"]) await ms.index(index).deleteDocuments({ filter });
-  // That took all of theirs. What they have published since goes back.
+  // That took all of theirs. What they have published since goes back; the
+  // profile among it can be from another relay.
   const active = await rowsOf<{ pubkey: string }>(
-    sql`SELECT DISTINCT pubkey FROM relay.events WHERE pubkey IN (${list(keys)}) AND kind <> ${KIND_VANISH}`,
+    sql`SELECT pubkey FROM relay.events WHERE pubkey IN (${list(keys)}) AND kind <> ${KIND_VANISH}
+        UNION SELECT pubkey FROM app.cached_profiles WHERE pubkey IN (${list(keys)})`,
   );
   for (const { pubkey } of active) {
     if (!(await suspensionService.isSuspended(pubkey))) await suspensionService.reindexSearchDocs(pubkey);

@@ -50,6 +50,9 @@ export const KIND_VANISH = 62;
 export const ALL_RELAYS = "ALL_RELAYS";
 /** How far the signed kind 62 may be from now. */
 export const VANISH_MAX_SKEW_SEC = 600;
+/** How long one `resumePending` goes on with requests that came through the
+ *  relay. */
+const RELAY_PURGES_MS = 3 * 60_000;
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 
@@ -590,7 +593,9 @@ export const accountDeletionService = {
   },
 
   /** Run what is pending: a deletion a crash or a failed step left behind, then
-   *  the requests that came through the relay. */
+   *  the requests that came through the relay. There can be any number of
+   *  those, so they stop after a while: the next pass starts with the first
+   *  kind again. */
   async resumePending(): Promise<number> {
     const pending = await db
       .select({ pubkey: accountDeletions.pubkey })
@@ -598,10 +603,15 @@ export const accountDeletionService = {
       .where(eq(accountDeletions.status, "pending"))
       .orderBy(asc(accountDeletions.fromRelay), asc(accountDeletions.requestedAt));
     let n = 0;
+    let relayStart: number | undefined;
     for (const { pubkey } of pending) {
       // A purge can take minutes: go by the request as it is when its turn comes.
       const row = await this.get(pubkey);
       if (row?.status !== "pending") continue;
+      if (row.fromRelay) {
+        relayStart ??= Date.now();
+        if (Date.now() - relayStart >= RELAY_PURGES_MS) break;
+      }
       await this.run(row);
       n += 1;
     }
