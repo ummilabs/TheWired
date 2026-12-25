@@ -104,6 +104,22 @@ afterEach(() => {
   tauri.invoke.mockClear();
 });
 
+describe("AISettingsTab — tools", () => {
+  it("lets a model that could not use tools try again when they are switched off and on", () => {
+    rememberWithoutTools("ollama", "gemma3");
+    renderWithProviders(<AISettingsTab />, { store: seededStore() });
+    const toggle = () => screen.getByRole("switch", { name: "Let the AI use tools" });
+
+    fireEvent.click(toggle());
+    expect(toggle()).not.toBeChecked();
+    expect(canUseTools("ollama", "gemma3")).toBe(false);
+
+    fireEvent.click(toggle());
+    expect(toggle()).toBeChecked();
+    expect(canUseTools("ollama", "gemma3")).toBe(true);
+  });
+});
+
 describe("AISettingsTab — built-in engine tier", () => {
   it("REGRESSION: the web build hides the tier entirely and calls nothing native", () => {
     // No __TAURI_INTERNALS__: this is the browser build. Even if managed state
@@ -138,21 +154,5 @@ describe("AISettingsTab — built-in engine tier", () => {
     expect(screen.getAllByRole("button", { name: /Remove/ })).toHaveLength(1);
     expect(screen.queryByText("http://built-in-engine.invalid/v1")).toBeNull();
     expect(screen.queryByText("local-llama")).toBeNull();
-  });
-});
-
-describe("AISettingsTab — tools", () => {
-  it("lets a model that could not use tools try again when they are switched off and on", () => {
-    rememberWithoutTools("ollama", "gemma3");
-    renderWithProviders(<AISettingsTab />, { store: seededStore() });
-    const toggle = () => screen.getByRole("switch", { name: "Let the AI use tools" });
-
-    fireEvent.click(toggle());
-    expect(toggle()).not.toBeChecked();
-    expect(canUseTools("ollama", "gemma3")).toBe(false);
-
-    fireEvent.click(toggle());
-    expect(toggle()).toBeChecked();
-    expect(canUseTools("ollama", "gemma3")).toBe(true);
   });
 });

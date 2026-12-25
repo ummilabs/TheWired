@@ -41,11 +41,11 @@ function account(): string | null {
 /** Load all conversations (and persisted pending writes) for an account into
  *  Redux on login. */
 export async function loadConversationsForAccount(pubkey: string): Promise<void> {
-  const stored = await getConversationsForAccount(pubkey);
+  const conversations = await getConversationsForAccount(pubkey);
   if (account() !== pubkey) return;
   // A chat that is listed by now was begun while the stored ones were read.
   const { entities } = store.getState().ai.conversations;
-  store.dispatch(setConversations([...Object.values(entities), ...stored.filter((c) => !entities[c.id])]));
+  store.dispatch(setConversations([...Object.values(entities), ...conversations.filter((c) => !entities[c.id])]));
   // Drafts awaiting approval survive a reload; stale ones hydrate as expired
   // (unsignable) — audit #98.
   const pendingWrites = await loadPendingWritesForAccount(pubkey);
