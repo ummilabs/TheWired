@@ -51,6 +51,7 @@ import { LUNA, MARCUS, type TestUser } from "../helpers/testUsers.js";
 import { config } from "../../src/config.js";
 import { db } from "../../src/db/connection.js";
 import { musicUploads } from "../../src/db/schema/music.js";
+import { purgeAndDenylistBlobs } from "../../src/services/blobStore.js";
 import { runTranscodeJob } from "../../src/workers/transcodeWorker.js";
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
@@ -152,6 +153,15 @@ describe("the ladder of an uploaded audio file", () => {
     ffmpeg.whileRunning = () => deleteAs(LUNA);
     await work();
     expect(await statuses()).toEqual([]);
+    expect(existsSync(ladder)).toBe(false);
+  });
+
+  it("does not stay behind when a moderator removes the file while it is being made", async () => {
+    await uploadAs(LUNA);
+    ffmpeg.whileRunning = () => purgeAndDenylistBlobs([sha], null);
+    expect(await work()).toBe(true);
+    expect(await statuses()).toEqual([]);
+    expect(await master()).toBe(404);
     expect(existsSync(ladder)).toBe(false);
   });
 

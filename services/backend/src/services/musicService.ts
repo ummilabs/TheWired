@@ -52,6 +52,9 @@ export class UploadRejectedError extends Error {
   }
 }
 
+const removedByModeration = () =>
+  new UploadRejectedError("This file was removed by moderation", 451, "BLOB_DENYLISTED");
+
 /** Per-request limits the route resolved from the caller's upload quota. */
 export interface UploadLimits {
   /** Bytes the caller may still upload today; the stream is cut when exceeded. */
@@ -330,14 +333,9 @@ export const musicService = {
       );
     }
 
-    if (await isDenylisted(sha256)) {
-      await unlink(tempPath).catch(() => {});
-      throw new UploadRejectedError("This file was removed by moderation", 451, "BLOB_DENYLISTED");
-    }
-
     // Music owners are `neutral`: the music gate decides access, and an
     // existing public/scoped row is kept.
-    await storeBlob(upload, mimeType, pubkey, { state: "neutral" });
+    if (!(await storeBlob(upload, mimeType, pubkey, { state: "neutral" }))) throw removedByModeration();
     const url = `${config.publicUrl}/${sha256}`;
 
     // Duration: ffprobe ground truth when it can read the file (mobile clients
@@ -363,7 +361,7 @@ export const musicService = {
 
     // Insert into music_uploads for music-specific metadata
     const id = nanoid(16);
-    await db.insert(musicUploads).values({
+    const entry = {
       id,
       pubkey,
       originalFilename: file.filename,
@@ -374,6 +372,10 @@ export const musicService = {
       fileSize: size,
       duration: duration ?? null,
       ...ladder,
+    };
+    await db.insert(musicUploads).values(entry).catch(async (err) => {
+      // The entry needs the file's row, and a removal can have taken that since.
+      throw (await isDenylisted(sha256)) ? removedByModeration() : err;
     });
 
     if (config.transcodeEnqueue && !ladder) {
@@ -421,13 +423,8 @@ export const musicService = {
       throw new UploadRejectedError("File is not a supported image", 415, "INVALID_IMAGE_CONTAINER");
     }
 
-    if (await isDenylisted(sha256)) {
-      await unlink(tempPath).catch(() => {});
-      throw new UploadRejectedError("This file was removed by moderation", 451, "BLOB_DENYLISTED");
-    }
-
     // A `neutral` owner, as above.
-    await storeBlob(upload, imageType, pubkey, { state: "neutral" });
+    if (!(await storeBlob(upload, imageType, pubkey, { state: "neutral" }))) throw removedByModeration();
     const url = `${config.publicUrl}/${sha256}`;
 
     // Resized copies for `GET /<sha>?w=`; the original stays as uploaded. A
