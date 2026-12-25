@@ -21,7 +21,8 @@ import type { MultiAccountSession } from "./sessionStore";
 
 // Accounts: switching, adding (import / generate / bunker) and removing.
 
-/** Nothing an account wrote stays behind, in memory or on disk. */
+/** What an account has in memory and in `user_state` goes: messages, drafts,
+ *  settings. Its AI chats, article drafts and unpublished releases stay. */
 async function forgetAccount(pubkey: string): Promise<void> {
   // Unsent messages leave the memory first, or their next save would write them back.
   forgetDrafts(pubkey);
