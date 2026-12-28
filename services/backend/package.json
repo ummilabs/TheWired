@@ -31,17 +31,17 @@
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
     "@resvg/resvg-js": "^2.6.2",
-    "bullmq": "^6.7.14",
+    "bullmq": "^6.7.16",
     "drizzle-orm": "^0.45.4",
-    "fastify": "^5.12.9",
+    "fastify": "^5.12.10",
     "file-type": "^22.3.0",
     "ioredis": "^5.11.1",
     "livekit-server-sdk": "^2.20.2",
-    "meilisearch": "^0.63.0",
+    "meilisearch": "^0.64.0",
     "nostr-tools": "^2.26.1",
     "pino": "^10.4.0",
-    "postgres": "^4.2.0",
-    "satori": "^0.64.3",
+    "postgres": "^4.3.0",
+    "satori": "^0.65.0",
     "sharp": "^0.35.6",
     "web-push": "^4.0.0",
     "zod": "^4.6.6"
@@ -56,6 +56,6 @@
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
-    "ws": "^8.23.2"
+    "ws": "^8.23.4"
   }
 }
