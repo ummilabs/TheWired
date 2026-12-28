@@ -185,6 +185,17 @@ describe("a message the space's relay refuses", () => {
     expect(refused()).toHaveLength(1);
   });
 
+  it("of the account that was signed in before isn't offered to this one to send again", () => {
+    // The outbox outlives a switch of account, and so do its answers.
+    const e = post({ pubkey: "bb".repeat(32) });
+    send(e);
+    answer(e, NO);
+    expect(inChannel()).not.toContain(e.id);
+    expect(h.store.getState().events.entities[e.id]).toBeUndefined();
+    expect(h.deleteEvent).toHaveBeenCalledWith(e.id);
+    expect(h.store.getState().spacePosts.refused).toEqual({});
+  });
+
   it("in an encrypted space keeps the words, not the sealed event", () => {
     const sealed = post({ kind: 4290, tags: [["h", "s1"]], content: "…" });
     const opened = post({ content: "a secret" });
@@ -269,11 +280,12 @@ describe("slow mode", () => {
     expect(last()).toBe(1_800_000_000.4);
   });
 
-  it("isn't touched by an edit, a reaction, or a channel without it", () => {
+  it("isn't touched by an edit, a reaction, a channel without it, or another account's message", () => {
     for (const e of [
       inSlow({ tags: [["h", "s1"], ["channel", "slow"], ["e", "x", "", "edit"]] }),
       inSlow({ kind: 7 }),
       post(),
+      inSlow({ pubkey: "bb".repeat(32) }),
     ]) {
       publishOutbox.record(e, [HOST]);
       answer(e);

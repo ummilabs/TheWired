@@ -56,6 +56,11 @@ const shownAs = (event: NostrEvent): NostrEvent => store.getState().events.entit
 const isChat = (event: NostrEvent) =>
   event.kind === EVENT_KINDS.CHAT_MESSAGE || event.kind === EVENT_KINDS.POLL;
 
+/** Did the account that is signed in post this? The outbox goes on sending
+ *  after a switch of account, and an answer about the account before is not
+ *  this one's: its words are not offered to be sent again under another name. */
+const isOwn = (event: NostrEvent) => store.getState().identity.pubkey === event.pubkey;
+
 /** The author's latest other edit of a message, if this one wasn't the first. */
 function editBefore(edit: NostrEvent, originalId: string): string | undefined {
   let latest: NostrEvent | undefined;
@@ -96,7 +101,7 @@ function takeBack(event: NostrEvent, message: string): void {
       dispatch(removePoll(event.id));
     }
     dispatch(removeEvent(event.id));
-    dispatch(addRefusedPost({ channelKey: place.key, post: { event: shown, message } }));
+    if (isOwn(event)) dispatch(addRefusedPost({ channelKey: place.key, post: { event: shown, message } }));
   }
   deleteEvent(event.id).catch(() => {});
   // Should the relay take it after all (sent again within the second it is the
@@ -107,7 +112,7 @@ function takeBack(event: NostrEvent, message: string): void {
 /** Slow mode counts from the last message the relay took. */
 function noteTurn(event: NostrEvent, verdict: HostVerdict): void {
   const shown = shownAs(event);
-  if (!isChat(shown) || editedBy(shown)) return;
+  if (!isOwn(event) || !isChat(shown) || editedBy(shown)) return;
   const place = channelOf(shown);
   const interval = place?.channel?.slowModeSeconds ?? 0;
   if (!place || interval === 0) return;

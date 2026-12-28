@@ -280,19 +280,21 @@ export function ChatView() {
       if (row.kind === "refused") {
         const { post } = row;
         return (
-          <RefusedPostRow
-            post={post}
-            onRetry={
-              canSend && slowModeEnd === null
-                ? () => {
-                    resendRefused(post).catch((err: unknown) =>
-                      setActionError(err instanceof Error ? err.message : "Couldn't send that message."),
-                    );
-                  }
-                : undefined
-            }
-            onDiscard={() => discardRefused(post.event.id)}
-          />
+          <ItemBoundary id={post.event.id} label="chat-refused" noun="message" className="mx-4 my-1">
+            <RefusedPostRow
+              post={post}
+              onRetry={
+                canSend && slowModeEnd === null
+                  ? () => {
+                      resendRefused(post).catch((err: unknown) =>
+                        setActionError(err instanceof Error ? err.message : "Couldn't send that message."),
+                      );
+                    }
+                  : undefined
+              }
+              onDiscard={() => discardRefused(post.event.id)}
+            />
+          </ItemBoundary>
         );
       }
       const { event, isEdited, displayContent, editTags } = row.view;
