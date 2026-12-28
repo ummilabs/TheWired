@@ -219,11 +219,14 @@ async function storeCopy(
 }
 
 /** Is this copy the oldest open one about its thing? Of two that arrive at the
- *  same moment at least one is. */
+ *  same moment at least one is. One that names someone else for the same post
+ *  (a reporter's word, when the relay never had it) is seen by other people,
+ *  so it doesn't count. */
 async function isFirst(reportId: string, spaceId: string): Promise<boolean> {
   const older = (await db.execute(
     sql`SELECT 1 FROM app.space_reports me JOIN app.space_reports o
           ON o.space_id = me.space_id AND o.target_key = me.target_key AND o.outcome IS NULL
+         AND o.target_pubkey IS NOT DISTINCT FROM me.target_pubkey
          AND (o.created_at, o.report_id) < (me.created_at, me.report_id)
         WHERE me.report_id = ${reportId} AND me.space_id = ${spaceId} LIMIT 1`,
   )) as unknown as unknown[];
@@ -461,7 +464,9 @@ export const spaceReportService = {
     const held = await stillHeld(wereHeld);
     const gone = new Set(wereHeld.map((r) => r.report_id).filter((id) => !held.has(id)));
     // An account hidden by the platform has its posts hidden too. That reads
-    // like any other post that is gone, and doesn't tell a shadowed one.
+    // like any other post that is gone, and doesn't tell a shadowed one. A post
+    // the relay never had is never said to be gone, whoever it is by: saying so
+    // for a hidden account alone would tell.
     const hidden = await suspensionService.suspendedSet();
     const reports = page.map((r): SpaceReportDTO => {
       const isPost = r.target_event_id !== null || r.target_coordinate !== null;
@@ -478,7 +483,7 @@ export const spaceReportService = {
         reporters: r.reporters,
         firstAt: new Date(r.first_at).toISOString(),
         lastAt: new Date(r.last_at).toISOString(),
-        gone: isPost && (gone.has(r.report_id) || hidden.has(r.target_pubkey ?? "")),
+        gone: isPost && (gone.has(r.report_id) || (r.held && hidden.has(r.target_pubkey ?? ""))),
         member: r.member,
       };
     });
@@ -487,8 +492,10 @@ export const spaceReportService = {
 
   /**
    * Close a thing for the space: the report named and every earlier one about
-   * the same thing. One that came in since the moderator looked stays open. An
-   * outcome that isn't so is refused, and so is a second one.
+   * the same thing that this reviewer gets to see. One that came in since the
+   * moderator looked stays open, and so does one they can't see: by a
+   * reporter's word the same post can be filed under someone else. An outcome
+   * that isn't so is refused, and so is a second one.
    */
   async settle(spaceId: string, reportId: string, reviewer: Reviewer, outcome: SettleOutcome): Promise<SettleResult> {
     const [row] = (await db.execute(
@@ -513,7 +520,8 @@ export const spaceReportService = {
       if (!muted) return refused(409, "NOT_MUTED", "They aren't muted");
     }
     const upToThis = sql`sr.target_key = ${row.target_key} AND (sr.created_at, sr.report_id) <= (
-      SELECT c.created_at, c.report_id FROM app.space_reports c WHERE c.space_id = ${spaceId} AND c.report_id = ${reportId})`;
+      SELECT c.created_at, c.report_id FROM app.space_reports c WHERE c.space_id = ${spaceId} AND c.report_id = ${reportId})
+      AND ${visibleTo(spaceId, reviewer)}`;
     const settled = await db.transaction(async (tx) => {
       const closed = await closeCopies(tx, spaceId, upToThis, outcome, reviewer.pubkey);
       if (closed.length === 0) return 0;

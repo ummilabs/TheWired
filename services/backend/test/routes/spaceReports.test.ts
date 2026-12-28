@@ -259,6 +259,12 @@ describe("what reaches a space", () => {
     const items = await list(DECKARD);
     expect(items.find((r) => r.targetEventId === plain.id)?.channelId).toBe(first.id);
     expect(items.find((r) => r.targetEventId === sealed.id)).not.toHaveProperty("channelId");
+
+    // A space whose home channel isn't a chat channel: clients show it in the first chat channel.
+    await db.update(spaceChannels).set({ isDefault: false }).where(eq(spaceChannels.id, first.id));
+    const later = await posted(ZARA);
+    await report(MARCUS, { event: later.id, by: ZARA });
+    expect((await list(DECKARD)).find((r) => r.targetEventId === later.id)?.channelId).toBe(first.id);
   });
 
   it("is a person or a voice room reported from there, by the reporter's word", async () => {
@@ -534,6 +540,14 @@ describe("the list", () => {
     expect(await gone()).toEqual({ [kept.id]: true, [taken.id]: true, person: false });
   });
 
+  it("never says a post the relay didn't have is gone, hidden account or not", async () => {
+    await report(MARCUS, { event: hex("far away"), by: ZARA, space: SPACE });
+    expect((await list(DECKARD)).map((r) => r.gone)).toEqual([false]);
+    // Saying it for a hidden account alone would tell who is hidden.
+    await suspend(ZARA, "shadowed");
+    expect((await list(DECKARD)).map((r) => r.gone)).toEqual([false]);
+  });
+
   it("takes every version of a track as the same one", async () => {
     const v1 = await posted(ZARA, { kind: 31683, d: "tape", at: now() - 5000 });
     await report(MARCUS, { event: v1.id, by: ZARA, kind: 31683, coordinate: `31683:${ZARA.pubkey}:tape` }, "copyright");
@@ -638,6 +652,17 @@ describe("settling", () => {
     expect((await settle(LUNA, "no-such-report", "dismissed")).statusCode).toBe(404);
     expect((await settle(LUNA, "%00", "dismissed")).statusCode).toBe(400);
     expect(await sees(LUNA)).toEqual([DECKARD.pubkey]);
+  });
+
+  it("closes nothing the one settling can't see: the same message filed under someone else stays open", async () => {
+    // A message this relay never had, by two people's word: a moderator's, then a member's.
+    await report(SAGE, { event: hex("far"), by: DECKARD, space: SPACE });
+    await report(MARCUS, { event: hex("far"), by: ZARA, space: SPACE });
+    const [item] = await list(DECKARD);
+    expect(item).toMatchObject({ targetPubkey: ZARA.pubkey, reporters: 1 });
+    expect((await settle(DECKARD, item.id, "dismissed")).json()).toEqual({ data: { settled: 1 } });
+    expect(await list(LUNA)).toMatchObject([{ targetEventId: hex("far"), targetPubkey: DECKARD.pubkey, reporters: 1 }]);
+    expect(await log()).toEqual([{ actor: DECKARD.pubkey, target: ZARA.pubkey, outcome: "dismissed", count: 1, about: "event", eventIds: [hex("far")] }]);
   });
 
   it("happens by itself with a kick or a ban, for everything about that person in this space", async () => {
@@ -800,6 +825,14 @@ describe("the push", () => {
     await join(SPACE, EXTRA[0]);
     await report(EXTRA[0], { event: msg.id, by: ZARA });
     expect(await told()).toEqual(pks(LUNA, DECKARD, LUNA, DECKARD));
+  });
+
+  it("isn't kept back by an open report that files the same message under someone else", async () => {
+    await report(SAGE, { event: hex("far"), by: DECKARD, space: SPACE });
+    expect(await told()).toEqual(pks(LUNA));
+    await db.delete(notificationQueue);
+    await report(MARCUS, { event: hex("far"), by: ZARA, space: SPACE });
+    expect(await told()).toEqual(pks(LUNA, DECKARD));
   });
 
   it("names each kind of thing, and leaves the reason out when it is 'something else'", async () => {

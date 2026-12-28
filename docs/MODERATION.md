@@ -139,8 +139,13 @@ one channel. The relay holds these for every event (`nostr/post_rules.rs`,
   who holds no role has the default role's rights. Where the space has no default
   role either, no right is missing; the channel's own settings still hold.
 - **Where a post counts:** in the channel its first `channel` tag names. Untagged
-  chat belongs to the default chat channel. A reaction, a vote or an edit belongs
+  chat belongs to the default chat channel: the space's home channel when that is
+  a chat channel, its first chat channel otherwise. A reaction, a vote or an edit belongs
   to the channel of the message it answers or replaces, whatever it says itself.
+  A reaction or a vote in a space answers at most 8 messages; one that names
+  more is refused (`invalid:`). Slow mode spares an edit only in the channel
+  the message is in: one that names another slowed channel waits there like a
+  message.
   A post that names no channel of the space answers to the rights in the whole
   space, and one sent to several spaces has to be allowed in each.
 - **Slow mode** counts from the last message the relay took from that person in
@@ -262,12 +267,15 @@ encrypted space names no channel, and shows to those who moderate the whole spac
 **What it says.** What was reported, the reasons, and how many people gave them.
 Not who they are, nor the note they wrote: that is for the platform's admins. The
 server has no text to show; a client opens the message by its id. `gone` says that
-it isn't there any more.
+it isn't there any more, and is never said of a message this relay didn't have.
 
 **What settles it.** `dismissed` (nothing to do), `deleted` or `muted`, at a
 moderator's request and only when it is so. A kick or a ban closes everything about
 that person in the space by itself, and deleting the message everything about that
 message. Whatever way it went, the log gets a `report_settle` with the outcome.
+A moderator's decision closes what that moderator sees. By a reporter's word the
+same message can be on file under someone else too: that report stays open for
+those who see it, and has a push of its own.
 
 A decision holds. The same person can't bring back a post that was settled, or
 within a day someone the moderators saw nothing wrong with. Someone else's report
@@ -375,7 +383,9 @@ creator on record here, whoever the reporter's app named.
 | `GET /admin/audit-log?action&target&actor&cursor&limit` | every action on record |
 
 `pnpm reports …` runs the same functions (see `src/scripts/reports.ts`). A change
-made there reaches the API within 30 s, when its suspension cache expires.
+made there reaches the API within 30 s, when its suspension cache expires. While
+the list can't be read the API goes by what it read last and asks again every few
+seconds; only a backend that has never read it lets everyone through.
 
 Platform entries are in the same table with `space_id` NULL: `report_dismiss`,
 `report_escalate`, `report_remove_event`, `report_remove_music`,

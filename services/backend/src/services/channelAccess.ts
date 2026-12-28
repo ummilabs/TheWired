@@ -23,7 +23,7 @@ import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaceRoles, rolePermissions, channelOverrides, categoryOverrides } from "../db/schema/permissions.js";
 import { spaces } from "../db/schema/spaces.js";
 import { spaceChannels } from "../db/schema/channels.js";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { notBanned } from "./spaceStanding.js";
 
 export const VIEW_CHANNEL = "VIEW_CHANNEL";
@@ -342,14 +342,15 @@ export function resolvedChannelLists(access: SpaceAccess): Record<string, { allo
   return out;
 }
 
-/** The channel an untagged chat message belongs to: the space's default chat
- *  channel (the relay resolves it the same way). */
+/** The channel an untagged chat message belongs to: the space's home channel
+ *  when that is a chat channel, its first chat channel otherwise, which is
+ *  where clients show it (the relay resolves it the same way). */
 export async function defaultChatChannelId(spaceId: string): Promise<string | undefined> {
   const [row] = await db
     .select({ id: spaceChannels.id })
     .from(spaceChannels)
-    .where(and(eq(spaceChannels.spaceId, spaceId), eq(spaceChannels.isDefault, true), eq(spaceChannels.type, "chat")))
-    .orderBy(asc(spaceChannels.position))
+    .where(and(eq(spaceChannels.spaceId, spaceId), eq(spaceChannels.type, "chat")))
+    .orderBy(desc(spaceChannels.isDefault), asc(spaceChannels.position), asc(spaceChannels.id))
     .limit(1);
   return row?.id;
 }

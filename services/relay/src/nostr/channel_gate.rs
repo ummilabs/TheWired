@@ -15,8 +15,10 @@
 //! Which channel an event belongs to: the value of its first `channel` tag. An
 //! event with no `channel` tag (or an empty one, as clients read it) belongs to
 //! the space's default chat channel only when it is chat that clients file
-//! there (kinds [`UNTAGGED_CHAT_KINDS`]). Reactions and deletions name no
-//! channel and are not gated (they carry no content).
+//! there (kinds [`UNTAGGED_CHAT_KINDS`]). That is the home channel when it is
+//! a chat channel, and the first chat channel otherwise (by position, then
+//! id), as clients choose it. Reactions and deletions name no channel and are
+//! not gated (they carry no content).
 //!
 //! A reader is *limited* in a platform space they belong to without being its
 //! admin or creator. There, an event is withheld when its channel is one they
@@ -100,6 +102,12 @@ fn channel_of(event: &Event) -> Option<&str> {
 /// Kinds that answer a message and don't say which channel it is in: reactions
 /// and poll votes.
 pub const ANSWER_KINDS: [i32; 2] = [7, 1018];
+
+/// Most messages one reaction or vote in a space may answer. Clients name one,
+/// and some add the thread it is in. Each is looked up in every space the
+/// event names before anyone is known to be a member, so a longer list is
+/// refused rather than read.
+pub const MAX_ANSWERS: usize = 8;
 
 /// What an event posts, and where, for rules about its author: a mute in one
 /// channel, and the limits of `post_rules`.
@@ -282,8 +290,8 @@ pub fn pg_channel_limits_sql(pk: &str, live: bool) -> String {
          default_chat AS ( \
             SELECT DISTINCT ON (c.space_id) c.id, c.space_id FROM app.space_channels c \
               JOIN open_spaces os ON os.space_id = c.space_id \
-             WHERE c.is_default AND c.type = 'chat' \
-             ORDER BY c.space_id, c.position) \
+             WHERE c.type = 'chat' \
+             ORDER BY c.space_id, c.is_default DESC, c.position, c.id) \
          {entries}"
     )
 }

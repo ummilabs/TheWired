@@ -815,6 +815,9 @@ async fn handle_event(
         // What the author is posting, where, and when: a mute can cover one
         // channel, and a channel has settings of its own.
         let posting = crate::nostr::channel_gate::Posting::of(&event);
+        if posting.answers.len() > crate::nostr::channel_gate::MAX_ANSWERS {
+            return vec![ok_frame(&event.id, false, "invalid: a reaction or a vote in a space answers at most 8 messages")];
+        }
         let now = wrap_gate::unix_now();
         // Resolve each distinct id once (at most MAX_H_TAGS — enforced above).
         let mut statuses: Vec<SpaceMembership> = Vec::with_capacity(h_tags.len());

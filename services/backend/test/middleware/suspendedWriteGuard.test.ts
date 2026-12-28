@@ -136,6 +136,26 @@ describe("a suspended account", () => {
       [`${SPACE}:lounge`, `${MARCUS.pubkey}:web`],
     ]);
   });
+
+  it("stays refused while the list can't be read: what was read last holds", async () => {
+    await suspend();
+    expect(await suspensionService.isSuspended(MARCUS.pubkey)).toBe(true);
+    suspensionService.invalidate();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const down = vi.spyOn(db, "execute").mockRejectedValue(new Error("connection lost"));
+    try {
+      expect(await suspensionService.isSuspended(MARCUS.pubkey)).toBe(true);
+      expect(await suspensionService.modeOf(MARCUS.pubkey)).toBe("suspended");
+      // Asked once, then left alone for a moment.
+      expect(down).toHaveBeenCalledTimes(1);
+    } finally {
+      down.mockRestore();
+      warn.mockRestore();
+    }
+    // Back again, the list is read anew.
+    await liftSuspension(MARCUS.pubkey, DECKARD.pubkey);
+    expect(await suspensionService.isSuspended(MARCUS.pubkey)).toBe(false);
+  });
 });
 
 describe("everyone else", () => {

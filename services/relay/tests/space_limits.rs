@@ -16,6 +16,7 @@ use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::Arc;
 use thewired_relay::db::slow_mode;
+use thewired_relay::nostr::channel_gate::{ANSWER_KINDS, MAX_ANSWERS};
 use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::handle_message;
 use thewired_relay::protocol::subscription::SubscriptionManager;
@@ -187,6 +188,25 @@ async fn an_untagged_message_follows_the_default_channel() {
     s.ok(&sign_music_track(&s.eve, &[SPACE], "first")).await;
 }
 
+/// Where the home channel is not a chat channel, clients show an untagged
+/// message in the first chat channel, so that one's settings count.
+#[tokio::test]
+async fn without_a_default_chat_channel_an_untagged_message_follows_the_first_chat_channel() {
+    let s = Space::new(pool_or_skip!()).await;
+    insert_channel(&s.pool, SPACE, "lim-board", "notes", false).await.unwrap();
+    s.sql(&format!(
+        "UPDATE app.space_channels SET is_default = (id = 'lim-board'), \
+                position = CASE id WHEN 'lim-board' THEN 0 WHEN '{NEWS}' THEN 1 ELSE 2 END \
+          WHERE space_id = '{SPACE}'"
+    ))
+    .await;
+    s.ok(&post(&s.eve, 9, None, &[], "hi")).await;
+    s.sql(&format!("UPDATE app.space_channels SET admin_only = true WHERE id = '{NEWS}'")).await;
+    s.refused(&post(&s.eve, 9, None, &[], "hi again"), ADMINS_ONLY).await;
+    s.refused(&post(&s.eve, 1068, None, &[], "a poll"), ADMINS_ONLY).await;
+    s.ok(&say(&s.eve, GENERAL, "over here then")).await;
+}
+
 #[tokio::test]
 async fn nothing_goes_into_a_channel_the_author_cannot_see() {
     let s = Space::new(pool_or_skip!()).await;
@@ -320,6 +340,32 @@ async fn reactions_and_files_have_rights_of_their_own() {
     s.ok(&sign_event(&s.eve, 31683, track, "", now())).await;
 }
 
+/// Every message a reaction or a vote answers is looked up in each space it
+/// names, so it may name a thread's worth and no more.
+#[tokio::test]
+async fn a_reaction_answers_a_handful_of_messages_at_most() {
+    let s = Space::new(pool_or_skip!()).await;
+    let hello = say(&s.owner, GENERAL, "hello");
+    s.ok(&hello).await;
+    // The last one is the message; the others are a thread nobody has.
+    let naming = |n: usize| -> Vec<Vec<String>> {
+        (0..n).map(|i| vec!["e".to_string(), if i + 1 == n { hello.id.clone() } else { format!("{i:064x}") }]).collect()
+    };
+    let answer = |kind: i32, n: usize| {
+        let mut tags = vec![vec!["h".to_string(), SPACE.to_string()]];
+        tags.extend(naming(n));
+        sign_event(&s.eve, kind, tags, "+", now())
+    };
+    s.ok(&answer(7, MAX_ANSWERS)).await;
+    for kind in ANSWER_KINDS {
+        s.refused(&answer(kind, MAX_ANSWERS + 1), "invalid: a reaction or a vote in a space answers at most 8 messages").await;
+    }
+    // A message may name as many as it likes: it is posted where it says.
+    let mut tags = vec![vec!["h".to_string(), SPACE.to_string()], vec!["channel".to_string(), GENERAL.to_string()]];
+    tags.extend(naming(MAX_ANSWERS + 4));
+    s.ok(&sign_event(&s.eve, 9, tags, "a long thread", now())).await;
+}
+
 /// An edit changes a message where it stands, whatever channel it names.
 #[tokio::test]
 async fn an_edit_is_posted_where_the_message_is() {
@@ -439,6 +485,20 @@ async fn an_edit_of_ones_own_message_takes_no_turn() {
     // Only words that say so don't make it one.
     s.waits(&post(&s.eve, 9, Some(GENERAL), &[&["e", &bobs.id, "", "edit"]], "not mine")).await;
     s.waits(&post(&s.eve, 9, Some(GENERAL), &[&["e", UNKNOWN_ID, "", "edit"]], "made up")).await;
+}
+
+/// Only where the message is. An "edit" of one in another channel would be a
+/// message of its own here for a client that doesn't fold edits.
+#[tokio::test]
+async fn an_edit_of_a_message_elsewhere_waits_for_its_turn() {
+    let s = slowed(pool_or_skip!(), 30).await;
+    let elsewhere = say(&s.eve, NEWS, "over here");
+    s.ok(&elsewhere).await;
+    // Untagged chat is in the default chat channel, the slowed one.
+    let untagged = post(&s.eve, 9, None, &[], "one");
+    s.ok(&untagged).await;
+    s.ok(&post(&s.eve, 9, Some(GENERAL), &[&["e", &untagged.id, "", "edit"]], "one, mended")).await;
+    s.waits(&post(&s.eve, 9, Some(GENERAL), &[&["e", &elsewhere.id, "", "edit"]], "two")).await;
 }
 
 /// Two devices, or two tabs, at the same moment.

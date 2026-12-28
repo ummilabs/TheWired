@@ -128,10 +128,13 @@ export interface TargetAccountDTO {
   postsHere: number;
 }
 
-/** Did its author, or a moderator of its space, delete this event? */
-async function wasDeleted(eventId: string): Promise<boolean> {
+/** Did its author, or a moderator of its space, delete this event? An id
+ *  counts only together with the author the report names: anyone can ask to
+ *  delete one that was never theirs. */
+async function wasDeleted(eventId: string, author: string | null): Promise<boolean> {
+  if (!author) return false;
   const rows = (await db.execute(
-    sql`SELECT 1 FROM relay.deleted_events WHERE event_id = ${eventId} LIMIT 1`,
+    sql`SELECT 1 FROM relay.deleted_events WHERE event_id = ${eventId} AND pubkey = ${author} LIMIT 1`,
   )) as unknown as unknown[];
   return rows.length > 0;
 }
@@ -457,7 +460,7 @@ export const reportService = {
         if (tomb && !tomb.restored) {
           presence = "removed";
           event = tomb.event;
-        } else if (await wasDeleted(row.targetEventId)) {
+        } else if (await wasDeleted(row.targetEventId, row.targetPubkey)) {
           presence = "deleted";
         }
       }

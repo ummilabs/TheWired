@@ -226,6 +226,13 @@ describe("GET /admin/reports/:id", () => {
     expect(gone).not.toHaveProperty("event");
     await db.execute(sql`DELETE FROM relay.deleted_events WHERE event_id = ${deleted.id}`);
 
+    // Someone else asking to delete an id says nothing about a post we never had.
+    const never = "e".repeat(64);
+    await db.execute(sql`INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES (${never}, ${DECKARD.pubkey}, ${DECKARD.pubkey})`);
+    expect(await target({ targetEventId: never })).toMatchObject({ presence: "absent" });
+    expect(await target({ targetEventId: never, targetPubkey: null })).toMatchObject({ presence: "absent" });
+    await db.execute(sql`DELETE FROM relay.deleted_events WHERE event_id = ${never}`);
+
     // We took it down: the kept copy is shown.
     const r = await file({ reporterPubkey: LUNA.pubkey, targetEventId: removed.id });
     await resolve(r.id, "remove_event");

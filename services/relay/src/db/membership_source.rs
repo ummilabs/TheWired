@@ -114,8 +114,8 @@ pub async fn space_membership(
     let sql = format!(
         "WITH default_chat AS ( \
             SELECT c.id FROM app.space_channels c \
-             WHERE c.space_id = $1 AND c.is_default AND c.type = 'chat' \
-             ORDER BY c.position LIMIT 1), \
+             WHERE c.space_id = $1 AND c.type = 'chat' \
+             ORDER BY c.is_default DESC, c.position, c.id LIMIT 1), \
          landed AS ( \
             SELECT CASE WHEN $4 THEN (SELECT id FROM default_chat) ELSE $3::text END AS id \
             UNION \

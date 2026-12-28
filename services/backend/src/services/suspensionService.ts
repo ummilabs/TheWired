@@ -22,13 +22,19 @@ import { SEARCHABLE_KINDS } from "../lib/eventSearchDoc.js";
  * shadowed"; `modeOf` tells them apart where it matters (the admin detail).
  *
  * Reads go through a short in-process cache so the hot paths never add a
- * query, and fail OPEN to "nobody is suspended" (logged) — a missing relay
- * table during a deploy must not take search down.
+ * query. A read that fails (logged) leaves what was read last in force and is
+ * tried again shortly: this list is also what refuses a suspended account's
+ * API writes, uploads and voice calls, so a database hiccup must not let
+ * everyone back in for half a minute. Only before the first read has
+ * succeeded does it fail OPEN to "nobody is suspended" — a missing relay table
+ * during a deploy must not take search down.
  */
 
 export type SuspensionMode = "suspended" | "shadowed";
 
 const CACHE_TTL_MS = 30_000;
+/** How soon to ask again after a read that failed. */
+const RETRY_MS = 5_000;
 const REINDEX_LIMIT = 5000;
 /** Events in memory, and on the way to the search engine, at a time: one can
  *  have 128 KB, and the search engine takes 100 MB at once. */
@@ -37,7 +43,8 @@ const REINDEX_BATCH = 200;
 let cache: { modes: Map<string, SuspensionMode>; set: Set<string>; at: number } | null = null;
 let warned = false;
 
-async function load(): Promise<Map<string, SuspensionMode>> {
+/** The list as the relay's table has it; null when it couldn't be read. */
+async function load(): Promise<Map<string, SuspensionMode> | null> {
   try {
     const rows = (await db.execute(
       sql`SELECT pubkey, mode FROM relay.suspended_pubkeys WHERE lifted_at IS NULL`,
@@ -49,15 +56,21 @@ async function load(): Promise<Map<string, SuspensionMode>> {
       console.warn("[suspensions] could not read relay.suspended_pubkeys:", (err as Error).message);
       warned = true;
     }
-    return new Map();
+    return null;
   }
 }
 
 async function modes(): Promise<Map<string, SuspensionMode>> {
   if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.modes;
   const m = await load();
-  cache = { modes: m, set: new Set(m.keys()), at: Date.now() };
-  return m;
+  if (m) {
+    cache = { modes: m, set: new Set(m.keys()), at: Date.now() };
+  } else {
+    const soon = Date.now() - CACHE_TTL_MS + RETRY_MS;
+    if (cache) cache.at = soon;
+    else cache = { modes: new Map(), set: new Set(), at: soon };
+  }
+  return cache.modes;
 }
 
 export const suspensionService = {
@@ -88,9 +101,10 @@ export const suspensionService = {
     });
   },
 
-  /** Forget the cached set (after a suspend / lift in this process). */
+  /** Read the list anew at the next question (after a suspend / lift in this
+   *  process). What was read last stays in force if that read fails. */
   invalidate(): void {
-    cache = null;
+    if (cache) cache.at = 0;
   },
 
   /** Remove every search document authored by `pubkey` (suspension). */

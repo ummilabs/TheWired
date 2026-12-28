@@ -35,7 +35,9 @@ pub enum ChannelRef {
     Unscoped,
     /// The target's `channel` tag (an `app.space_channels.id`).
     Tagged(String),
-    /// An untagged target lives in the space's default chat channel.
+    /// An untagged target lives in the space's default chat channel: its home
+    /// channel when that is a chat channel, its first chat channel otherwise
+    /// (by position, then id), which is where clients show it.
     DefaultChat,
 }
 

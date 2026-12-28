@@ -35,8 +35,8 @@ pub async fn permission_facts(
         "WITH ch AS ( \
             SELECT CASE WHEN $5 THEN ( \
                 SELECT c.id FROM app.space_channels c \
-                 WHERE c.space_id = $1 AND c.is_default AND c.type = 'chat' \
-                 ORDER BY c.position LIMIT 1 \
+                 WHERE c.space_id = $1 AND c.type = 'chat' \
+                 ORDER BY c.is_default DESC, c.position, c.id LIMIT 1 \
             ) ELSE $4::text END AS id \
          ), \
          my_roles AS ( \
