@@ -60,6 +60,32 @@ export const selectActiveSpace = createSelector(
 );
 
 /**
+ * Whose posts the active space's feeds show: its members', or in a read-only
+ * space its chosen sources'. Null in the friends feed, which has its own rule.
+ *
+ * The index behind the feeds only grows: it holds whatever arrived while its
+ * author belonged here. Asking again at the end takes someone who was banned,
+ * removed or left out of a feed that is already open, and brings their posts
+ * back with them.
+ */
+export const selectActiveFeedAuthors = createSelector(
+  [selectActiveSpace],
+  (space): ReadonlySet<string> | null =>
+    space ? new Set(space.mode === "read" ? space.feedPubkeys : space.memberPubkeys) : null,
+);
+
+/** The events behind `ids` that are loaded and by someone in `authors`. */
+function eventsBy(
+  ids: readonly string[],
+  entities: Record<string, NostrEvent>,
+  authors: ReadonlySet<string> | null,
+): NostrEvent[] {
+  return ids
+    .map((id) => entities[id])
+    .filter((e): e is NostrEvent => !!e && (authors === null || authors.has(e.pubkey)));
+}
+
+/**
  * Memoized selector: returns NostrEvent[] for a space feed context.
  * Only recomputes when the specific contextId's event ID array changes
  * or when the entities map changes.
@@ -82,13 +108,12 @@ export const selectSpaceFeedEvents = createSelector(
 const withoutMuted = (events: NostrEvent[], rules: MuteRules) => events.filter((e) => !mutedBy(e, rules));
 
 const selectAllSpaceNotes = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds, selectEntities, selectLoadedTo("notes")],
-  (activeSpaceId, spaceFeeds, entities, loadedTo) => {
+  [selectActiveSpaceId, selectSpaceFeeds, selectEntities, selectActiveFeedAuthors, selectLoadedTo("notes")],
+  (activeSpaceId, spaceFeeds, entities, authors, loadedTo) => {
     if (!activeSpaceId) return [];
     const ids = spaceFeeds[`${activeSpaceId}:notes`] ?? [];
-    return ids
-      .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e && e.created_at >= loadedTo)
+    return eventsBy(ids, entities, authors)
+      .filter((e) => e.created_at >= loadedTo)
       .sort((a, b) => b.created_at - a.created_at);
   },
   stableArray,
@@ -133,11 +158,8 @@ const selectMediaEventIds = createSelector(
 );
 
 const selectAllSpaceMedia = createSelector(
-  [selectMediaEventIds, selectEntities, selectLoadedTo("media")],
-  (ids, entities, loadedTo) =>
-    ids
-      .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e && e.created_at >= loadedTo),
+  [selectMediaEventIds, selectEntities, selectActiveFeedAuthors, selectLoadedTo("media")],
+  (ids, entities, authors, loadedTo) => eventsBy(ids, entities, authors).filter((e) => e.created_at >= loadedTo),
   stableArray,
 );
 
@@ -145,17 +167,16 @@ const selectAllSpaceMedia = createSelector(
 export const selectSpaceMediaEvents = createSelector([selectAllSpaceMedia, selectMuteRules], withoutMuted, stableArray);
 
 const selectAllSpaceArticles = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds, selectLongform, selectEntities, selectLoadedTo("articles")],
-  (activeSpaceId, spaceFeeds, longform, entities, loadedTo) => {
+  [selectActiveSpaceId, selectSpaceFeeds, selectLongform, selectEntities, selectActiveFeedAuthors, selectLoadedTo("articles")],
+  (activeSpaceId, spaceFeeds, longform, entities, authors, loadedTo) => {
     if (!activeSpaceId) return [];
-    // Articles may be in spaceFeeds or longform index
-    const spaceFeedIds = spaceFeeds[`${activeSpaceId}:articles`] ?? [];
-    const longformIds = longform[activeSpaceId] ?? [];
+    // Articles may be in spaceFeeds or longform index. The second holds what was
+    // posted in the space itself: that stays, like a chat message, whoever left.
+    const fromFeed = eventsBy(spaceFeeds[`${activeSpaceId}:articles`] ?? [], entities, authors);
+    const postedHere = eventsBy(longform[activeSpaceId] ?? [], entities, null);
     // Merge and deduplicate
-    const allIds = [...new Set([...spaceFeedIds, ...longformIds])];
-    return allIds
-      .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e && articleTime(e) >= loadedTo)
+    return [...new Set([...fromFeed, ...postedHere])]
+      .filter((e) => articleTime(e) >= loadedTo)
       .sort((a, b) => articleTime(b) - articleTime(a));
   },
   stableArray,

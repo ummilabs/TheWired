@@ -36,10 +36,12 @@ vi.mock("../../src/services/livekitService.js", () => ({
 
 import type { FastifyInstance } from "fastify";
 import { TrackSource } from "@livekit/protocol";
+import { eq } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, DECKARD } from "../helpers/testUsers.js";
 import { db } from "../../src/db/connection.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
+import { moderationAuditLog } from "../../src/db/schema/moderation.js";
 import { roleService } from "../../src/services/roleService.js";
 
 let server: FastifyInstance;
@@ -167,6 +169,17 @@ describe("POST /voice/kick", () => {
       throw notFound();
     });
     expect((await kick(MARCUS.pubkey)).statusCode).toBe(200);
+  });
+
+  it("someone who had left with every device by then wasn't taken out, and no log says so", async () => {
+    lk.removeParticipant.mockRejectedValue(notFound());
+    expect((await kick(MARCUS.pubkey)).statusCode).toBe(404);
+    const logged = () => db.select().from(moderationAuditLog).where(eq(moderationAuditLog.action, "voice_kick"));
+    expect(await logged()).toEqual([]);
+
+    lk.removeParticipant.mockImplementation(async () => ({}));
+    expect((await kick(MARCUS.pubkey)).statusCode).toBe(200);
+    expect(await logged()).toMatchObject([{ actorPubkey: DECKARD.pubkey, targetPubkey: MARCUS.pubkey }]);
   });
 
   it("a device LiveKit could not remove is reported, after the others were removed", async () => {

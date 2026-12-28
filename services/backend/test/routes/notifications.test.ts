@@ -50,6 +50,7 @@ describe("/notifications/preferences", () => {
       zaps: true,
       releases: true,
       friendRequests: true,
+      spaceReports: true,
       spaceModes: {},
       watchedPubkeys: [],
       dndUntil: null,
@@ -97,6 +98,16 @@ describe("/notifications/preferences", () => {
     await put(LUNA.pubkey, { zaps: false });
     expect((await get(LUNA.pubkey)).json().data).toMatchObject({ musicUpdates: false, zaps: false });
     expect((await put(LUNA.pubkey, { musicUpdates: "yes" })).statusCode).toBe(400);
+  });
+
+  it("carries the spaceReports switch (default on) and round-trips it", async () => {
+    // A row from before the column existed counts as on, like no row at all.
+    expect((await put(LUNA.pubkey, { zaps: false })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data.spaceReports).toBe(true);
+    expect((await put(LUNA.pubkey, { spaceReports: false })).statusCode).toBe(200);
+    await put(LUNA.pubkey, { zaps: true });
+    expect((await get(LUNA.pubkey)).json().data).toMatchObject({ spaceReports: false, zaps: true });
+    expect((await put(LUNA.pubkey, { spaceReports: "no" })).statusCode).toBe(400);
   });
 
   it("carries the @everyone switches and the mute end times, and round-trips them", async () => {

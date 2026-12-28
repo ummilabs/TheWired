@@ -2,6 +2,8 @@ import { Globe, Lock, Users, HardDrive } from "lucide-react";
 import type { MusicVisibility } from "@/types/music";
 import { useAppSelector } from "@/store/hooks";
 import { channelDisplayName } from "@/features/spaces/channelKinds";
+import { usePermissions } from "@/features/spaces/usePermissions";
+import { offersPosting, postingBlock } from "@/features/spaces/postingLimits";
 import { canReleaseInto } from "./releaseListing";
 
 interface VisibilityPickerProps {
@@ -36,10 +38,12 @@ export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, ch
   const elsewhere = spaceId && !offered.some((s) => s.id === spaceId);
   const allChannels = useAppSelector((s) => s.spaces.channels);
 
-  // Get music channels for the selected space
-  const musicChannels = spaceId
-    ? (allChannels[spaceId] ?? []).filter((c) => c.type === "music")
-    : [];
+  // The selected space's music channels: those I can post in, and the one the
+  // release is in already.
+  const { rights } = usePermissions(value === "space" && spaceId ? spaceId : null);
+  const allMusic = spaceId ? (allChannels[spaceId] ?? []).filter((c) => c.type === "music") : [];
+  const musicChannels = allMusic.filter((c) => c.id === channelId || offersPosting(rights, c));
+  const blocked = postingBlock(rights, allMusic.find((c) => c.id === channelId));
 
   return (
     <div>
@@ -99,7 +103,7 @@ export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, ch
               You can&apos;t post music in this space now, so its relay may refuse the change.
             </p>
           )}
-          {onChannelIdChange && musicChannels.length > 1 && (
+          {onChannelIdChange && allMusic.length > 1 && musicChannels.length > 0 && (
             <select
               value={channelId ?? ""}
               onChange={(e) => onChannelIdChange(e.target.value)}
@@ -112,6 +116,11 @@ export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, ch
                 </option>
               ))}
             </select>
+          )}
+          {blocked && (
+            <p role="status" className="mt-1.5 text-xs text-muted">
+              {blocked}
+            </p>
           )}
         </>
       )}

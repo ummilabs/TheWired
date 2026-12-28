@@ -20,7 +20,10 @@ vi.mock("@/lib/nostr/publish", () => ({ signWithAccount: vi.fn(), signAndPublish
 vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: new Proxy({}, { get: () => () => undefined }) }));
 vi.mock("@/lib/api/blossom", () => ({ ownBlossomOrigin: () => "", blossomUpload: may.upload, blossomUploadBytes: vi.fn() }));
 vi.mock("@/features/spaces/usePermissions", () => ({
-  usePermissions: () => ({ can: (what: string) => !may.not.includes(what), permissions: ["SEND_MESSAGES"] }),
+  usePermissions: () => {
+    const space = ["SEND_MESSAGES", "ATTACH_FILES"].filter((what) => !may.not.includes(what));
+    return { can: (what: string) => space.includes(what), permissions: space, rights: { isAdmin: false, space, channels: {} } };
+  },
 }));
 vi.mock("@/features/polls/usePollVotesSub", () => ({ usePollVotesSub: () => {} }));
 vi.mock("@/features/profile/UserPopoverContext", () => ({ useUserPopover: () => ({ openUserPopover: () => {} }) }));
@@ -98,18 +101,18 @@ it("a file dropped on the desktop app stays with the channel it was dropped on",
 });
 
 const REFUSED = [
-  ["in an encrypted space", `e2e1-${"a".repeat(32)}`, ""],
-  ["without the permission to attach files", "space", "ATTACH_FILES"],
-  ["without the permission to write", "space", "SEND_MESSAGES"],
+  ["in an encrypted space", `e2e1-${"a".repeat(32)}`, "", "Attachments aren't available in encrypted spaces yet."],
+  ["without the permission to attach files", "space", "ATTACH_FILES", "Your role can't attach files here."],
+  ["without the permission to write", "space", "SEND_MESSAGES", "Your role can't send messages here."],
 ];
-it.each(REFUSED)("no file leaves this computer %s, and the person is told", async (_, space, not) => {
+it.each(REFUSED)("no file leaves this computer %s, and the person is told why", async (_, space, not, why) => {
   may.not = [not];
   expect(await pasteAndDrop(space)).toEqual({ offered: false, uploads: 0 });
   expect(screen.queryByText("private.pdf")).toBeNull();
-  expect(screen.getByRole("alert")).toHaveTextContent("Files cannot be sent here.");
+  expect(screen.getByRole("alert")).toHaveTextContent(why);
 });
 
-it.each(REFUSED)("nor when another channel is open once a file that was dropped %s has been read", async (_, space, not) => {
+it.each(REFUSED)("nor when another channel is open once a file that was dropped %s has been read", async (_, space, not, why) => {
   may.not = [not];
   const read = await dropOnWindow(space);
   may.not = [];
@@ -120,5 +123,5 @@ it.each(REFUSED)("nor when another channel is open once a file that was dropped 
   expect(screen.queryByRole("alert")).toBeNull();
   open(space);
   expect(screen.queryByText("private.pdf")).toBeNull();
-  expect(screen.getByRole("alert")).toHaveTextContent("Files cannot be sent here.");
+  expect(screen.getByRole("alert")).toHaveTextContent(why);
 });

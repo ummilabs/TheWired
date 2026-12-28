@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { roleService } from "../services/roleService.js";
 import { permissionService } from "../services/permissionService.js";
+import { isMember } from "../services/membershipService.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { profileCacheService, toMemberProfile, PROFILE_JOIN_CAP } from "../services/profileCacheService.js";
 import { memberPage } from "../services/memberPages.js";
@@ -17,6 +18,7 @@ import {
   type ActorRank,
 } from "../lib/authz.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
+import { logSpaceAudit } from "../services/auditLog.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
 import { layoutActor, overrideGuard, sendLayoutError } from "../lib/layoutAuthority.js";
 import { orderedIds, validate, hexId, nonEmptyString, positiveInt } from "../lib/validation.js";
@@ -156,6 +158,12 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       if (!checkGrantable(rank, body.permissions, reply)) return;
 
       const role = await roleService.createRole(params.spaceId, body);
+      await logSpaceAudit({
+        spaceId: params.spaceId,
+        actor: pubkey,
+        action: "role_create",
+        details: { roleId: role.id, role: role.name, admin: role.isAdmin || undefined, granted: role.permissions },
+      });
       notifySpaceChanged(params.spaceId, "roles");
       return { data: role };
     },
@@ -188,7 +196,26 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       if (body.permissions !== undefined && !checkGrantable(rank, body.permissions, reply)) return;
 
       try {
+        const before = (await roleService.listRoles(params.spaceId)).find((r) => r.id === params.roleId);
         const role = await roleService.updateRole(params.spaceId, params.roleId, body);
+        const granted = role.permissions.filter((p) => !before?.permissions.includes(p));
+        const revoked = (before?.permissions ?? []).filter((p) => !role.permissions.includes(p));
+        const renamed = before && before.name !== role.name ? before.name : undefined;
+        // A new colour changes nobody's power: not worth a line.
+        if (granted.length > 0 || revoked.length > 0 || renamed) {
+          await logSpaceAudit({
+            spaceId: params.spaceId,
+            actor: pubkey,
+            action: "role_update",
+            details: {
+              roleId: role.id,
+              role: role.name,
+              previousName: renamed,
+              granted: granted.length > 0 ? granted : undefined,
+              revoked: revoked.length > 0 ? revoked : undefined,
+            },
+          });
+        }
         notifySpaceChanged(params.spaceId, "roles");
         return { data: role };
       } catch (err: any) {
@@ -219,6 +246,12 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
 
       try {
         await roleService.deleteRole(params.spaceId, params.roleId);
+        await logSpaceAudit({
+          spaceId: params.spaceId,
+          actor: pubkey,
+          action: "role_delete",
+          details: { roleId: target.id, role: target.name },
+        });
         notifySpaceChanged(params.spaceId, ["roles", "members"]);
         return { data: { success: true } };
       } catch (err: any) {
@@ -569,8 +602,21 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       if (!canManageRole(rank, assignedRole)) {
         return reply.status(403).send({ error: "Cannot assign a role equal to or above your own", code: "FORBIDDEN" });
       }
+      // Given to someone who was kicked or banned, it would wait for them: they
+      // would be back in it the moment they came back.
+      if (!(await isMember(params.spaceId, params.pubkey))) {
+        return reply.status(404).send({ error: "Not a member of this space", code: "NOT_A_MEMBER" });
+      }
 
-      await roleService.assignRole(params.spaceId, params.pubkey, body.roleId);
+      if (await roleService.assignRole(params.spaceId, params.pubkey, body.roleId)) {
+        await logSpaceAudit({
+          spaceId: params.spaceId,
+          actor: authPubkey,
+          action: "role_assign",
+          target: params.pubkey,
+          details: { roleId: assignedRole.id, role: assignedRole.name },
+        });
+      }
       notifySpaceChanged(params.spaceId, "members");
       return { data: { success: true } };
     },
@@ -609,7 +655,15 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
         }
       }
 
-      await roleService.removeRoleFromMember(params.spaceId, params.pubkey, params.roleId);
+      if (await roleService.removeRoleFromMember(params.spaceId, params.pubkey, params.roleId)) {
+        await logSpaceAudit({
+          spaceId: params.spaceId,
+          actor: authPubkey,
+          action: "role_remove",
+          target: params.pubkey,
+          details: { roleId: removedRole.id, role: removedRole.name },
+        });
+      }
       notifySpaceChanged(params.spaceId, "members");
       return { data: { success: true } };
     },

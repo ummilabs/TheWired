@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { FastifyPluginAsync, FastifyBaseLogger } from "fastify";
 import { db } from "../db/connection.js";
 import { spaces, spaceTags } from "../db/schema/spaces.js";
-import { spaceMembers, spaceFeedSources } from "../db/schema/members.js";
+import { spaceMembers } from "../db/schema/members.js";
 import { spaceChannels } from "../db/schema/channels.js";
 import { eq, and, inArray, asc, sql, type SQL } from "drizzle-orm";
 import { roleService } from "../services/roleService.js";
@@ -12,7 +12,11 @@ import { loadSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { validate, nonEmptyString, limitParam, offsetParam, sharedImageUrl } from "../lib/validation.js";
 import { requirePubkey, requireSpaceCreator, requireSpacePermission } from "../lib/authz.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
+import { voiceModeration } from "../services/voiceModeration.js";
 import { spaceReadAccess } from "../lib/spaceReadGate.js";
+import { reviewerReach } from "../services/spaceReportService.js";
+import { notBanned } from "../services/spaceStanding.js";
+import { feedSourcesOf } from "../services/feedSources.js";
 import { checkHostRelayUrl } from "../lib/relayUrlGuard.js";
 import { config } from "../config.js";
 
@@ -112,7 +116,7 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     // Find all spaces this pubkey belongs to
     const memberships = await db.select({ spaceId: spaceMembers.spaceId })
       .from(spaceMembers)
-      .where(eq(spaceMembers.pubkey, pubkey));
+      .where(and(eq(spaceMembers.pubkey, pubkey), notBanned(spaceMembers.spaceId, pubkey)));
 
     if (memberships.length === 0) return { data: [] };
 
@@ -123,16 +127,11 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     const channelRows = await db.select().from(spaceChannels)
       .where(inArray(spaceChannels.spaceId, spaceIds))
       .orderBy(asc(spaceChannels.position));
-    const feedRows = await db.select().from(spaceFeedSources)
-      .where(inArray(spaceFeedSources.spaceId, spaceIds));
+    const feedsBySpace = await feedSourcesOf(spaceIds);
 
     const channelsBySpace: Record<string, typeof channelRows> = {};
     for (const ch of channelRows) {
       (channelsBySpace[ch.spaceId] ??= []).push(ch);
-    }
-    const feedsBySpace: Record<string, string[]> = {};
-    for (const f of feedRows) {
-      (feedsBySpace[f.spaceId] ??= []).push(f.pubkey);
     }
     const [{ categoriesBySpace, revisionBySpace }, accessBySpace] = await Promise.all([
       channelLayoutService.layoutsForSpaces(spaceIds),
@@ -161,7 +160,9 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
       channels: visibleBySpace.get(s.id)?.channels ?? [],
       categories: visibleBySpace.get(s.id)?.categories ?? [],
       layoutRevision: revisionBySpace[s.id] ?? 0,
-      feedPubkeys: feedsBySpace[s.id] ?? [],
+      feedPubkeys: feedsBySpace.get(s.id) ?? [],
+      // They get to see what members report there (docs/MODERATION.md).
+      reviewsReports: reviewerReach(accessBySpace.get(s.id)!, (channelsBySpace[s.id] ?? []).map((c) => c.id)) !== null,
     }));
 
     return { data: result };
@@ -370,6 +371,7 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     // Delete space — CASCADE foreign keys clean up channels, members, roles, invites, tags
     await db.delete(spaces).where(eq(spaces.id, id));
     notifySpaceChanged(id, "deleted");
+    voiceModeration.spacesDeleted([id]);
 
     return { data: { deleted: true } };
   });

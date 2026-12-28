@@ -34,8 +34,8 @@ export function MemberContextMenu({
   const navigate = useNavigate();
   const { openZap } = useZap();
   const { can } = usePermissions(spaceId);
-  const hasModerationPerms = can("BAN_MEMBERS") || can("MUTE_MEMBERS") || can("MANAGE_MEMBERS");
-  const { banMember, muteMember, kickMember } = useModeration(spaceId, hasModerationPerms);
+  // Only what it can do: the lists of the banned and the muted are the settings' business.
+  const { banMember, muteMember, kickMember } = useModeration(spaceId, false);
   const [showMuteDurations, setShowMuteDurations] = useState(false);
   const [confirmAction, setConfirmAction] = useState<"kick" | "ban" | null>(null);
   const [banReason, setBanReason] = useState("");

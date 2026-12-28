@@ -17,12 +17,15 @@ import { spaceMembers } from "../../src/db/schema/members.js";
 import { reports } from "../../src/db/schema/reports.js";
 import { deleteRelayEventsByPubkey, insertRelayEvent, resetRelayModeration } from "../helpers/relayEvents.js";
 import {
+  accountFootprint,
+  alreadyAnswered,
   classifyOrigin,
   hasContentHere,
   isAppUser,
   ownRelayKeys,
   targetEventHere,
 } from "../../src/services/reportFootprint.js";
+import { suspensionService } from "../../src/services/suspensionService.js";
 import type { ReportInput } from "../../src/lib/reports/reportInput.js";
 
 const mutableConfig = config as unknown as { relayUrl: string; publicRelayUrl: string };
@@ -146,6 +149,16 @@ describe("isAppUser", () => {
     expect(await isAppUser(pk(13))).toBe(false);
   });
 
+  it("is true for settings one of the apps saved here, not for another app's data", async () => {
+    await insertRelayEvent(relayRow(pk(24), 30078, [["d", "thewired:dm_read_state"]], "cipher"));
+    await insertRelayEvent(relayRow(pk(25), 30078, [["d", "nym-presence"]], "{}"));
+    await insertRelayEvent(relayRow(pk(25), 30078, [["d", "not-thewired:settings"]], "{}"));
+    // The name counts on kind 30078 only: anyone can put it in a `d` tag.
+    await insertRelayEvent(relayRow(pk(25), 30023, [["d", "thewired:post"]], "an article"));
+    expect(await isAppUser(pk(24))).toBe(true);
+    expect(await isAppUser(pk(25))).toBe(false);
+  });
+
   it("ignores a kind other than 10002/10050 that carries a relay tag", async () => {
     await insertRelayEvent(relayRow(pk(14), 1, [["relay", "wss://relay.thewired.app"]], "look at my relay"));
     expect(await isAppUser(pk(14))).toBe(false);
@@ -182,18 +195,96 @@ describe("targetEventHere", () => {
 });
 
 describe("hasContentHere", () => {
-  it("counts any kind but gift wraps and reports", async () => {
-    await insertRelayEvent(relayRow(pk(18), 1059, [["p", pk(0)]], "cipher"));
-    await insertRelayEvent(relayRow(pk(18), 1984, [["p", pk(0), "spam"]]));
+  it("counts posts, not what other Nostr apps leave on every relay they reach", async () => {
+    const leftovers: Array<[number, string[][]]> = [
+      [0, []], [3, [["p", pk(0)]]], [7, [["e", eid()]]], [1059, [["p", pk(0)]]], [1984, [["p", pk(0), "spam"]]],
+      [10002, [["r", "wss://nos.lol"]]], [30000, [["d", "friends"]]], [30078, [["d", "nym-presence"]]],
+    ];
+    for (const [kind, tags] of leftovers) await insertRelayEvent(relayRow(pk(18), kind, tags));
     expect(await hasContentHere(pk(18))).toBe(false);
-    await insertRelayEvent(relayRow(pk(18), 7, [["e", eid()]], "+"));
-    expect(await hasContentHere(pk(18))).toBe(true);
+  });
+
+  it.each([1, 6, 9, 20, 22, 1068, 1111, 1222, 30023, 31683, 34236])("counts a kind %i", async (kind) => {
+    const author = pk(26);
+    await deleteRelayEventsByPubkey([author]);
+    await insertRelayEvent(relayRow(author, kind, [["d", `fp-${kind}`]], "something to look at"));
+    expect(await hasContentHere(author)).toBe(true);
   });
 
   it("is false for an unknown or malformed pubkey", async () => {
     expect(await hasContentHere(pk(19))).toBe(false);
     expect(await hasContentHere(null)).toBe(false);
     expect(await hasContentHere("nope")).toBe(false);
+  });
+});
+
+describe("accountFootprint", () => {
+  it("tells an account with nothing here from one that posts here", async () => {
+    expect(await accountFootprint(pk(27))).toEqual({ appUser: false, firstSeenAt: null, spacesJoined: 0, postsHere: 0 });
+
+    const first = relayRow(pk(28), 0, [], "{}");
+    first.created_at = 1_700_000_000;
+    await insertRelayEvent(first);
+    for (let i = 0; i < 3; i++) await insertRelayEvent(relayRow(pk(28), 1, [], `post ${i}`));
+    await db.insert(spaces).values({ id: "fp-space-2", hostRelay: "wss://relay.thewired.app", name: "fp", createdAt: Date.now() });
+    await db.insert(spaceMembers).values({ spaceId: "fp-space-2", pubkey: pk(28) });
+    expect(await accountFootprint(pk(28))).toEqual({
+      appUser: true, firstSeenAt: new Date(1_700_000_000_000), spacesJoined: 1, postsHere: 3,
+    });
+  });
+});
+
+describe("alreadyAnswered", () => {
+  async function actioned(pubkey: string, mode: "suspended" | "shadowed", lifted = false) {
+    await db.execute(
+      sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by, mode, lifted_at)
+          VALUES (${pubkey}, 'admin', ${mode}, ${lifted ? sql`NOW()` : null})
+          ON CONFLICT (pubkey) DO UPDATE SET mode = EXCLUDED.mode, lifted_at = EXCLUDED.lifted_at`,
+    );
+    suspensionService.invalidate();
+  }
+
+  it("is true once the account is suspended or shadowed and nothing it names is here", async () => {
+    const target = pk(29);
+    expect(await alreadyAnswered(input({ targetPubkey: target }))).toBe(false);
+    for (const mode of ["suspended", "shadowed"] as const) {
+      await actioned(target, mode);
+      expect(await alreadyAnswered(input({ targetPubkey: target })), mode).toBe(true);
+      expect(await alreadyAnswered(input({ targetPubkey: target, targetType: "user", targetEventId: null })), mode).toBe(true);
+    }
+    await actioned(target, "suspended", true);
+    expect(await alreadyAnswered(input({ targetPubkey: target }))).toBe(false);
+  });
+
+  it("is false for a shadowed account that someone reports from the apps: they can meet it in a voice room", async () => {
+    const target = pk(29);
+    const fromTheApp = input({ targetPubkey: target, source: "http", targetType: "user", targetEventId: null });
+    await actioned(target, "shadowed");
+    expect(await alreadyAnswered(fromTheApp)).toBe(false);
+    await actioned(target, "suspended");
+    expect(await alreadyAnswered(fromTheApp)).toBe(true);
+  });
+
+  it("is false while the post is still stored: it can still be taken down", async () => {
+    const target = pk(30);
+    await actioned(target, "suspended");
+    const post = relayRow(target, 1, [], "still up");
+    const article = relayRow(target, 30023, [["d", "fp-article"]], "still up");
+    await insertRelayEvent(post);
+    await insertRelayEvent(article);
+    expect(await alreadyAnswered(input({ targetPubkey: target, targetEventId: post.id }))).toBe(false);
+    expect(
+      await alreadyAnswered(input({ targetPubkey: target, targetEventId: null, targetCoordinate: `30023:${target}:fp-article` })),
+    ).toBe(false);
+  });
+
+  it("is never true for a message or a voice room: those would be a way around the suspension", async () => {
+    const target = pk(29);
+    await actioned(target, "suspended");
+    for (const targetType of ["dm", "voice"] as const) {
+      expect(await alreadyAnswered(input({ targetPubkey: target, targetType })), targetType).toBe(false);
+    }
+    expect(await alreadyAnswered(input({ targetPubkey: null }))).toBe(false);
   });
 });
 

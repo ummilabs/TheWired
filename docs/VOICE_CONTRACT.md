@@ -1,6 +1,6 @@
 # Voice contract: the apps ↔ the backend ↔ LiveKit
 
-**Document version:** 1.1.0 (2026-12-24)
+**Document version:** 1.2.0 (2026-12-25)
 **Owner:** the TheWiredV1 monorepo. An app implements this contract; it does not change it.
 **In code:** `services/backend/src/routes/voice.ts`, `services/voicePeople.ts` and `workers/temporaryChannelSweep.ts` there; `client/src/lib/webrtc/`; `packages/core/src/voice/identity.ts`; `packages/shared-types/src/voice.ts`.
 
@@ -42,7 +42,7 @@ What a token gives:
 
 - One identity (§3) may enter one room.
 - It lives one hour. That limits joining, not staying: LiveKit keeps giving a connected app a fresh one to reconnect with.
-- What may be published. In a channel it follows from the person's permissions there at the time of asking. In a call both people may publish all four sources.
+- What may be published. In a channel it follows from the person's permissions there at the time of asking, and changes while they are in the room when they are muted (§8). In a call both people may publish all four sources.
 
 | Permission | LiveKit sources |
 |---|---|
@@ -50,7 +50,7 @@ What a token gives:
 | VIDEO | `camera` |
 | SCREEN_SHARE | `screen_share`, `screen_share_audio` |
 
-- Everybody may receive everything and send data messages (§6), also somebody who holds none of the three.
+- Everybody may receive everything and send data messages (§6), also somebody who holds none of the three. Only somebody who is muted sends nothing at all.
 
 ## 3. Identities
 
@@ -143,6 +143,14 @@ The sender is the person in the participant's identity, never a pubkey written i
 - A mute turns the source off once. The person can turn it on again.
 - A kick is not a ban.
 
+**What else reaches into a room.** Moderation of a space ([MODERATION.md](./MODERATION.md)) is about people wherever they are, so it covers the rooms they are in, with every device:
+
+- Banned, removed from the space, or suspended by the operator: taken out, and refused a new token. A suspension also ends their calls.
+- Muted for a time, in the space or in this channel: they stay and listen, and send nothing, neither media nor data messages. LiveKit takes down what they were sending. An unmute, or the end of the time, gives back what their permissions allow.
+- A channel or a space is deleted: its rooms end, for everybody.
+
+An app hears of all of it from LiveKit: it is removed (`PARTICIPANT_REMOVED`), the room is over (`ROOM_DELETED`), or its permissions change. It MUST NOT rejoin by itself after the first two. The backend does each at the moment it is decided, and looks at everybody in every room again every 5 seconds: a token stays good for its hour, so somebody who was taken out can come back with it, and is out again within about that long.
+
 ## 9. Temporary channels
 
 A voice or video channel can be made with `temporary: true`. It is set once: an edit does not change it. For any other type the flag means nothing, and such a channel is never removed.
@@ -152,7 +160,7 @@ A voice or video channel can be made with `temporary: true`. It is set once: an 
 - A new channel gets its ten minutes too, from the first look that finds it.
 - While LiveKit cannot be asked, nothing is removed. After a gap of more than three minutes, LiveKit's or the backend's, the count starts again.
 - Right before it removes a channel, the backend asks LiveKit for that one room again. A channel somebody has just entered stays, and has ten minutes again after they leave. What this does not catch is a token that is being made at that very moment: its room does not exist yet, so the channel goes, and the person comes into a room that is not in the list any more.
-- It goes the way a channel goes that a person deletes: the others keep their order, and members' apps are told to fetch the list again.
+- It goes the way a channel goes that a person deletes: the others keep their order, members' apps are told to fetch the list again, and a room that has opened for it by then ends.
 - Apps clean up nothing. Desktop versions up to 0.8.3 call `POST /voice/cleanup-temporary` when they leave a channel. The route is gone; they ignore the 404.
 
 ## 10. Limits
@@ -179,6 +187,7 @@ A voice or video channel can be made with `temporary: true`. It is set once: an 
 | Whose frame key it is | no | no | **yes**, by the seal's signature |
 | Two people in a call | two seats | binds the room to the pair | derives keys that only these two can |
 | Kick, mute | carries it out | right, rank, every device | asks |
+| Ban, timed mute, suspension | carries it out | on every device at once, and again every 5 seconds | shows it, stays out |
 | Temporary channels | closes the empty room | removes the channel | nothing |
 
 What that leaves open: in a channel an app gives its key to everybody LiveKit lists. Somebody the backend lets in by mistake does hear, under their own name and on everybody's screen. Somebody let in under another person's identity hears nothing, because the key is sealed to that person.
@@ -196,5 +205,6 @@ What that leaves open: in a channel an app gives its key to everybody LiveKit li
 
 ## 13. Document history
 
+- **1.2.0 (2026-12-25)** — bans, timed mutes and suspensions reach into rooms, and a deleted channel or space ends its own (§8). Somebody muted sends no data messages either (§2). Nothing changes about rooms, tokens or identities.
 - **1.1.0 (2026-12-24)** — an app makes up for media keys that were missed (§5, §12). Nothing changes about rooms, tokens or identities, and no event is new.
 - **1.0.0 (2026-12-24)** — first version. New with it: device identities, readable by the backend, `core` and the desktop, and asked for by no app (§3); `v: 2` of the media-key envelope (§5); kick and mute for every device of a person (§8); the backend removes temporary channels (§9); no public event says where somebody is any more, and what old versions left behind is taken back (§7).

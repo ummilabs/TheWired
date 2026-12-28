@@ -11,6 +11,7 @@ import { pTagGrantsAccess } from "./blobAccess.js";
 import { isListedPublicMusic } from "../lib/musicListing.js";
 import { suspensionService } from "./suspensionService.js";
 import { channelTagOf, mayViewEvent } from "./channelAccess.js";
+import { notBanned } from "./spaceStanding.js";
 
 // Catalog-listing predicate lives in lib/ (pure) so the search-doc builder can
 // share it; re-exported here because this module is the visibility policy's
@@ -151,15 +152,17 @@ async function memberSpaces(
  * `app.space_members` (Platform / A-lite spaces) or the relay-native
  * `relay.group_members` (NIP-29-native groups hosted on this relay). Without
  * the union a native-group member could read a track over the relay but get a
- * 404 from every backend surface for it.
+ * 404 from every backend surface for it. Someone banned is in neither.
  */
 export async function spacesMemberOf(spaceIds: string[], pubkey: string): Promise<Set<string>> {
   if (spaceIds.length === 0) return new Set();
   const ids = sql.join(spaceIds.map((id) => sql`${id}`), sql`, `);
   const rows = (await db.execute(
-    sql`SELECT space_id FROM app.space_members WHERE pubkey = ${pubkey} AND space_id IN (${ids})
-        UNION
-        SELECT group_id FROM relay.group_members WHERE pubkey = ${pubkey} AND group_id IN (${ids})`,
+    sql`SELECT m.space_id FROM (
+          SELECT space_id FROM app.space_members WHERE pubkey = ${pubkey} AND space_id IN (${ids})
+          UNION
+          SELECT group_id FROM relay.group_members WHERE pubkey = ${pubkey} AND group_id IN (${ids})
+        ) m WHERE ${notBanned(sql`m.space_id`, pubkey)}`,
   )) as unknown as Array<{ space_id: string }>;
   return new Set(rows.map((r) => r.space_id));
 }

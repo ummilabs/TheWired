@@ -3,15 +3,18 @@ import { X, Search, Users, Share, ChevronLeft, Music, MessageSquare, FileText, I
 import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { useAppSelector } from "@/store/hooks";
+import { usePermissions } from "@/features/spaces/usePermissions";
+import { offersPosting } from "@/features/spaces/postingLimits";
 import type { Space, SpaceChannel, SpaceChannelType } from "@/types/space";
 
 interface SpacePickerModalProps {
   open: boolean;
   onClose: () => void;
   onBack?: () => void;
+  /** Reject to keep the picker open with the reason. */
   onSelect: (space: Space, channel: SpaceChannel) => void | Promise<void>;
   title?: string;
-  /** Only show channels of these types. Shows all non-admin channels if omitted. */
+  /** Only show channels of these types. Shows every channel I can post in if omitted. */
   channelTypes?: SpaceChannelType[];
   /** Why a space can't be chosen, shown on its row; null when it can. */
   blockedReason?: (space: Space) => string | null;
@@ -103,6 +106,7 @@ function SpacePickerModalInner({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedSpace, setSelectedSpace] = useState<Space | null>(null);
+  const { rights } = usePermissions(selectedSpace?.id ?? null);
 
   // Only show read-write spaces the user can post to
   const writableSpaces = spaces.filter((s) => s.mode === "read-write");
@@ -113,18 +117,17 @@ function SpacePickerModalInner({
       )
     : writableSpaces;
 
-  // Channels for the selected space, filtered by type and admin permissions
-  const availableChannels = selectedSpace
-    ? (allChannels[selectedSpace.id] ?? []).filter((ch) => {
-        if (channelTypes && !channelTypes.includes(ch.type)) return false;
-        if (ch.adminOnly && !selectedSpace.adminPubkeys.includes(pubkey ?? "")) return false;
-        return true;
-      })
+  // Channels of the selected space: the types asked for, then those I can post in
+  const matchingChannels = selectedSpace
+    ? (allChannels[selectedSpace.id] ?? []).filter((ch) => !channelTypes || channelTypes.includes(ch.type))
     : [];
+  const knownAdmin = !rights && !!pubkey && !!selectedSpace?.adminPubkeys.includes(pubkey);
+  const availableChannels = matchingChannels.filter((ch) => knownAdmin || offersPosting(rights, ch));
 
   const handleSpaceClick = (space: Space) => {
     setSelectedSpace(space);
     setSearchQuery("");
+    setError(null);
   };
 
   const handleChannelSelect = async (channel: SpaceChannel) => {
@@ -136,6 +139,7 @@ function SpacePickerModalInner({
       setSelectedSpace(null);
       onClose();
     } catch (err) {
+      // Stay here, with the reason and the other channels to pick from.
       setError(err instanceof Error ? err.message : "Couldn't share it.");
     } finally {
       setSending(false);
@@ -145,6 +149,7 @@ function SpacePickerModalInner({
   const handleClose = () => {
     setSelectedSpace(null);
     setSearchQuery("");
+    setError(null);
     onClose();
   };
 
@@ -188,7 +193,11 @@ function SpacePickerModalInner({
             Sharing...
           </div>
         )}
-        {error && <p role="alert" className="mb-2 text-xs text-red-400">{error}</p>}
+        {error && (
+          <p role="alert" className="mb-2 text-xs text-red-400">
+            {error}
+          </p>
+        )}
 
         {selectedSpace ? (
           /* Step 2: Channel selection */
@@ -197,7 +206,9 @@ function SpacePickerModalInner({
             <div className="max-h-72 overflow-y-auto">
               {availableChannels.length === 0 ? (
                 <p className="py-4 text-center text-sm text-soft">
-                  No matching channels in this space.
+                  {matchingChannels.length > 0
+                    ? "You can't post in the matching channels of this space."
+                    : "No matching channels in this space."}
                 </p>
               ) : (
                 availableChannels.map((channel) => (

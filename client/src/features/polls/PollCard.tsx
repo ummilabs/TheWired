@@ -58,6 +58,7 @@ export function PollCard({ event, variant, compact = false }: PollCardProps) {
   const [revealResults, setRevealResults] = useState(false);
   const [includeNonMembers, setIncludeNonMembers] = useState(false);
   const [showAllOptions, setShowAllOptions] = useState(false);
+  const [voteError, setVoteError] = useState<string | null>(null);
 
   const memberSet = useMemo(
     () => (memberPubkeys?.length ? new Set(memberPubkeys) : undefined),
@@ -75,6 +76,7 @@ export function PollCard({ event, variant, compact = false }: PollCardProps) {
 
   const submitVote = useCallback(
     async (optionIds: string[]) => {
+      setVoteError(null);
       try {
         await castVote(optionIds);
         setEditingVote(false);
@@ -82,6 +84,7 @@ export function PollCard({ event, variant, compact = false }: PollCardProps) {
         setRevealResults(false);
       } catch (err) {
         console.error("[polls] vote failed", err);
+        setVoteError(err instanceof Error ? err.message : "Couldn't save your vote.");
       }
     },
     [castVote],
@@ -188,6 +191,12 @@ export function PollCard({ event, variant, compact = false }: PollCardProps) {
             </button>
           )}
         </div>
+      )}
+
+      {voteError && (
+        <p role="alert" className="mt-2 text-xs text-red-400">
+          {voteError}
+        </p>
       )}
 
       {/* Footer */}

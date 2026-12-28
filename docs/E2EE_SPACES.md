@@ -363,9 +363,9 @@ message carries:
 Serialized rumor JSON MUST be ≤ 65535 bytes.
 
 **Sender** MUST: use the newest epoch held; put its own pubkey in the rumor; include
-`["h", spaceId]` in the rumor; add no other tags to the outer event (in particular no `p`: on
-our relay a `p` tag grants that pubkey read access to the event). NIP-40 `expiration` on the
-outer event is allowed.
+`["h", spaceId]` in the rumor; add no other tags to the outer event (in particular no `p`: it
+would show in the clear whom the message names). NIP-40 `expiration` on the outer event is
+allowed.
 
 **Receiver** MUST, failing closed at each step:
 
@@ -482,7 +482,7 @@ grant can be made for someone before they join.
 | **Backend ingestion**: trending, analytics, discovery scores, activity counts | same | Phase 2: message *counts* from envelope metadata if wanted (D9); content-derived features stay off. The directory shows an "encrypted" badge instead of previews. |
 | **Push content and mention pushes** | the backend cannot see mentions (D5) | v1: no push. Phase 3: opt-in content-free "new activity" push from envelope metadata. In-app unread badges still work (the client decrypts). |
 | **Server-side moderation** (operator reading reported content, spam filters on text) | no plaintext | Admins are members and read everything: 9005 delete, kick, ban and mute all still work. Operator suspension by pubkey still works. Rate limits still apply. |
-| **Reports to the operator** (kind 1984) | the operator cannot read the reported event | §8.4. Until then a report carries only ids, and the client offers "report to the space's admins". |
+| **Reports to the operator** (kind 1984) | the operator cannot read the reported event | §8.4. Until then a report carries only ids. It reaches the space's moderators too, whose clients open the message themselves ([MODERATION.md](./MODERATION.md#reports-in-a-space)). |
 | **Link previews, media gating by the backend, transcoding** | rumor URLs are hidden; attachments would upload in the clear | v1: attachments are disabled in encrypted spaces. Phase 2: encrypted blobs with the DM file scheme (AES-256-GCM per file, key in the rumor's `imeta`). |
 | **The AI assistant** | its context goes to whichever model is configured, which can be a cloud provider | Messages of an encrypted space are never part of an AI context: the auto-run read tools skip them, and "Ask AI" builds no context from such a space, channel, message or thread. A consent step like the one for DMs could open this later. |
 | **User statuses in the member list** (NIP-38) | they are asked for on the reader's own relays and the default ones, for everybody on screen in one request | Not shown there: such a request would tell those relays who belongs together. The profile of one member that somebody opens still shows it. |

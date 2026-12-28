@@ -28,6 +28,8 @@ interface ReactionPickerProps {
   onSelect?: (emoji: string) => void;
   /** Hide NIP-30 custom emojis (DMs are plain unicode only, matching mobile). */
   unicodeOnly?: boolean;
+  /** The reaction didn't go through, and why. */
+  onError?: (reason: string) => void;
 }
 
 // Lazy-loaded emoji-mart modules (shared across instances)
@@ -42,6 +44,7 @@ export function ReactionPicker({
   onClose,
   onSelect,
   unicodeOnly = false,
+  onError,
 }: ReactionPickerProps) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const shortcodeIndex = useAppSelector((s) => s.emoji.shortcodeIndex);
@@ -182,9 +185,10 @@ export function ReactionPicker({
         });
       } catch (err) {
         console.error("[reactions] toggle failed", err);
+        onError?.(err instanceof Error ? err.message : "Couldn't add that reaction.");
       }
     },
-    [pubkey, targetEventId, targetPubkey, targetKind, onClose, onSelect, activeSpace],
+    [pubkey, targetEventId, targetPubkey, targetKind, onClose, onSelect, onError, activeSpace],
   );
 
   const handleUnicodeReaction = useCallback(

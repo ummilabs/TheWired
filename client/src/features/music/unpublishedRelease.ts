@@ -1,3 +1,5 @@
+import { postRefusal } from "@/features/spaces/postingLimits";
+import { unpublishedId } from "@/lib/nostr/publishRefusals";
 import { store } from "@/store";
 import { addNotification } from "@/store/slices/notificationSlice";
 import type { NostrEvent } from "@/types/nostr";
@@ -12,6 +14,8 @@ export type UnpublishedState = "waiting" | "refused" | "expired";
 /** A relay's reason as the end of a sentence: without its machine-readable
  *  prefix, and no longer than a notification shows. */
 function inWords(reason: string): string {
+  // Of a mute it says when it ends, as a number.
+  if (/\bmuted\b/.test(reason)) return postRefusal(reason);
   const words = reason.replace(/^[a-z-]+:\s*/i, "").trim().slice(0, 120);
   return words ? `The relay refused it: ${words}.` : "The relay refused it.";
 }
@@ -37,7 +41,7 @@ export function tellUnpublished(event: NostrEvent, state: UnpublishedState, reas
   store.dispatch(
     addNotification({
       // One of each per version, however often the outbox tries again
-      id: `unpublished-${state}-${event.id}`,
+      id: unpublishedId(state, event.id),
       type: "music_update",
       title: state === "waiting" ? `“${held.title}” isn't published yet` : `“${held.title}” wasn't published`,
       body,

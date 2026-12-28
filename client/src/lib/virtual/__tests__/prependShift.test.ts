@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { FIRST_ITEM_BASE, nextFirstItemIndex, tailAppended, type PrependState } from "../prependShift";
+import {
+  FIRST_ITEM_BASE,
+  nextFirstItemIndex,
+  placeAfterRemoval,
+  tailAppended,
+  type PrependState,
+} from "../prependShift";
 
 const state = (keys: string[], firstItemIndex = FIRST_ITEM_BASE): PrependState => ({ keys, firstItemIndex });
 
@@ -51,6 +57,52 @@ describe("nextFirstItemIndex", () => {
 
   it("never returns a negative index", () => {
     expect(nextFirstItemIndex(state(["z"], 1), ["a", "b", "c", "z"])).toBe(FIRST_ITEM_BASE);
+  });
+});
+
+describe("placeAfterRemoval", () => {
+  const before = [..."abcdefghij"];
+  /** The reader has d, e and f on screen. */
+  const place = (next: string) => placeAfterRemoval(before, [...next], 3, 5);
+
+  it("is the reader's row, wherever above it rows were taken out", () => {
+    expect(place("bcdefghij")).toEqual({ position: 2, was: 3 }); // the first
+    expect(place("abdefghij")).toEqual({ position: 2, was: 3 }); // the one just above
+    expect(place("bdefghij")).toEqual({ position: 1, was: 3 });
+    expect(place("dhj")).toEqual({ position: 0, was: 3 }); // and below as well
+  });
+
+  it("is the next one still there when the reader's row was taken out too", () => {
+    expect(place("abcefghij")).toEqual({ position: 3, was: 4 });
+    expect(place("bcfghij")).toEqual({ position: 2, was: 5 });
+  });
+
+  it("is the first one after them, not where it was, when all the reader saw has left", () => {
+    expect(place("abcghij")).toEqual({ position: 3, was: null });
+    expect(place("abcj")).toEqual({ position: 3, was: null });
+  });
+
+  it("is the last one before them when nothing follows any more", () => {
+    expect(place("abc")).toEqual({ position: 2, was: null });
+    expect(place("a")).toEqual({ position: 0, was: null });
+  });
+
+  it("counts rows that arrive at the same time", () => {
+    expect(place("xycdefghij")).toEqual({ position: 3, was: 3 });
+    expect(place("xyzcdefghij")).toEqual({ position: 4, was: 3 });
+  });
+
+  it("is nothing when no row at or above the reader's was taken out", () => {
+    expect(place("abcdefghij")).toBeNull();
+    expect(place("abcdfghij")).toBeNull(); // further down
+    expect(place("abcdefghijkl")).toBeNull(); // more at the end
+    expect(place("xabcdefghij")).toBeNull(); // more at the head
+    expect(place("abxcdefghij")).toBeNull(); // more in between
+  });
+
+  it("is nothing in another list, or an empty one", () => {
+    expect(place("xyz")).toBeNull();
+    expect(place("")).toBeNull();
   });
 });
 

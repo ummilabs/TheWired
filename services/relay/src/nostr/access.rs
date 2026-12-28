@@ -10,7 +10,10 @@
 //! 1. An event with no `visibility` tag and no `h` tag is public.
 //! 2. Anonymous readers never see a protected event.
 //! 3. The author always does.
-//! 4. An access-granting `p` tag always does (see [`p_tag_grants_access`]).
+//! 4. An access-granting `p` tag (see [`p_tag_grants_access`]) does on an
+//!    event with a `visibility` tag, and on the kinds that are shared by name
+//!    ([`SHARED_KINDS`]). In a space every other kind is for its members, and
+//!    a `p` tag there only says who is mentioned or answered.
 //! 5. `visibility` private/unlisted admits nobody else — an `h` tag on a
 //!    private event does not widen it to the space.
 //! 6. Otherwise (`h` only) a member of ANY listed space does. The backend
@@ -42,6 +45,22 @@ pub fn p_tag_grants_access(tag: &[String], pubkey: &str) -> bool {
     }
 }
 
+/// The kinds whose `p` tags let someone into a space event without being a
+/// member: a track, project or playlist shared with named people; the key
+/// grant of an encrypted space, which can be made before its holder joins; and
+/// a removal, which tells its target that they are out (NIP-29, "Checking your
+/// own membership in a group").
+///
+/// It lists what is shared, not what isn't, so a kind nobody thought of stays
+/// with the members. A new kind that is shared by name has to be added here.
+pub const SHARED_KINDS: [i32; 5] = [4291, 9001, 30119, 31683, 33123];
+
+/// Do an event's `p` tags grant access at all? What is marked private is
+/// private to the people it names, whatever its kind.
+pub fn p_tags_can_grant(kind: i32, private: bool) -> bool {
+    private || SHARED_KINDS.contains(&kind)
+}
+
 /// Is `visibility` a value that protects the event? Any non-empty value is
 /// treated as protected (conservative: an unknown value hides rather than
 /// exposes).
@@ -58,19 +77,19 @@ pub fn is_visible_to(
     is_member_of_any: impl FnOnce(&[String]) -> bool,
 ) -> bool {
     let visibility = event.get_tag_values("visibility").into_iter().next();
+    let private = is_protected_visibility(visibility.as_deref());
     let h_tags = event.get_tag_values("h");
-    let protected = is_protected_visibility(visibility.as_deref()) || !h_tags.is_empty();
-    if !protected {
+    if !private && h_tags.is_empty() {
         return true;
     }
     let Some(pk) = authed else { return false };
     if event.pubkey == pk {
         return true;
     }
-    if event.tags.iter().any(|t| p_tag_grants_access(t, pk)) {
+    if p_tags_can_grant(event.kind, private) && event.tags.iter().any(|t| p_tag_grants_access(t, pk)) {
         return true;
     }
-    if is_protected_visibility(visibility.as_deref()) {
+    if private {
         return false;
     }
     is_member_of_any(&h_tags)
@@ -85,6 +104,12 @@ pub fn sql_granting_roles() -> String {
     parts.join(", ")
 }
 
+/// [`p_tags_can_grant`] in SQL, for both databases. `p` prefixes the columns.
+pub fn sql_p_tags_can_grant(p: &str) -> String {
+    let kinds = SHARED_KINDS.map(|k| k.to_string()).join(", ");
+    format!("({p}visibility IS NOT NULL OR {p}kind IN ({kinds}))")
+}
+
 /// Postgres predicate for an authenticated reader whose pubkey is bound as
 /// `{pk}` (an expression such as `$3` or `$4[1]`). `members_any` is an
 /// expression that is true when the row's `h_tags` overlaps the reader's
@@ -92,9 +117,10 @@ pub fn sql_granting_roles() -> String {
 /// `e.` when the query aliases the table.
 pub fn pg_visible_predicate(pk: &str, members_any: &str, col_prefix: &str) -> String {
     let roles = sql_granting_roles();
+    let can_grant = sql_p_tags_can_grant(col_prefix);
     format!(
         "({p}pubkey = {pk} \
-          OR ({pk} = ANY({p}p_tags) AND EXISTS (SELECT 1 FROM jsonb_array_elements({p}tags) pt \
+          OR ({pk} = ANY({p}p_tags) AND {can_grant} AND EXISTS (SELECT 1 FROM jsonb_array_elements({p}tags) pt \
                WHERE pt->>0 = 'p' AND pt->>1 = {pk} AND COALESCE(pt->>3, '') IN ({roles}))) \
           OR ({p}visibility IS NULL AND ({p}h_tag IS NULL OR {members_any})))",
         p = col_prefix
@@ -111,9 +137,13 @@ pub fn pg_members_any(pk: &str, all_spaces: bool) -> String {
     if all_spaces {
         return "TRUE".to_string();
     }
+    // A ban wins over a membership row in either table.
+    let banned = |space: &str| crate::db::membership_source::pg_banned(space, pk);
     format!(
-        "h_tags && ARRAY(SELECT space_id FROM app.space_members WHERE pubkey = {pk}) \
-         OR h_tags && ARRAY(SELECT group_id FROM relay.group_members WHERE pubkey = {pk})"
+        "h_tags && ARRAY(SELECT sm.space_id FROM app.space_members sm WHERE sm.pubkey = {pk} AND NOT {}) \
+         OR h_tags && ARRAY(SELECT gm.group_id FROM relay.group_members gm WHERE gm.pubkey = {pk} AND NOT {})",
+        banned("sm.space_id"),
+        banned("gm.group_id"),
     )
 }
 
@@ -187,6 +217,39 @@ mod tests {
     }
 
     #[test]
+    fn in_a_space_a_p_tag_opens_only_what_is_shared_by_name() {
+        // Bob is named (mentioned, answered, added, shared with) in a space he
+        // is not in. Kinds nobody thought of are for the members.
+        for kind in 0..=40_000 {
+            let mut e = ev("alice", vec![vec!["h", "s"], vec!["p", "bob"]]);
+            e.kind = kind;
+            let shared = SHARED_KINDS.contains(&kind);
+            assert_eq!(is_visible_to(&e, Some("bob"), |_| false), shared, "kind {kind}, not a member");
+            assert!(is_visible_to(&e, Some("bob"), |_| true), "kind {kind}, a member");
+            assert!(is_visible_to(&e, Some("alice"), |_| false), "kind {kind}, its author");
+            assert!(!is_visible_to(&e, Some("carol"), |_| false), "kind {kind}, not named");
+            // A role on the tag changes nothing.
+            e.tags[1] = ["p", "bob", "", "artist"].map(String::from).to_vec();
+            assert_eq!(is_visible_to(&e, Some("bob"), |_| false), shared, "kind {kind}, with a role");
+        }
+    }
+
+    #[test]
+    fn a_private_event_is_open_to_whom_it_names_whatever_its_kind() {
+        // A collaborator's note on a private track reaches the track's owner.
+        for kind in [1, 1111, 31685, 31686] {
+            for scope in [vec![vec!["visibility", "private"]], vec![vec!["visibility", "private"], vec!["h", "s"]]] {
+                let mut tags = scope.clone();
+                tags.push(vec!["p", "bob"]);
+                let mut e = ev("alice", tags);
+                e.kind = kind;
+                assert!(is_visible_to(&e, Some("bob"), |_| false), "kind {kind}, {scope:?}");
+                assert!(!is_visible_to(&e, Some("carol"), |_| true), "kind {kind}, {scope:?}, a member");
+            }
+        }
+    }
+
+    #[test]
     fn space_membership_is_any_of_and_only_for_h_only_events() {
         let shared = ev("alice", vec![vec!["h", "s1"], vec!["h", "s2"]]);
         assert!(is_visible_to(&shared, Some("bob"), |hs| hs.contains(&"s2".to_string())));
@@ -214,14 +277,16 @@ mod tests {
         let p = pg_visible_predicate("$4", "h_tags && ARRAY[]::text[]", "e.");
         assert!(p.contains("e.pubkey = $4"));
         assert!(p.contains("e.visibility IS NULL AND (e.h_tag IS NULL OR h_tags && ARRAY[]::text[])"));
+        assert!(p.contains("(e.visibility IS NOT NULL OR e.kind IN (4291, 9001, 30119, 31683, 33123))"));
     }
 
     #[test]
     fn members_any_is_true_only_for_the_ingest_role() {
         assert_eq!(pg_members_any("$4", true), "TRUE");
         let m = pg_members_any("$4", false);
-        assert!(m.contains("app.space_members WHERE pubkey = $4"));
-        assert!(m.contains("relay.group_members WHERE pubkey = $4"));
+        assert!(m.contains("app.space_members sm WHERE sm.pubkey = $4"), "{m}");
+        assert!(m.contains("relay.group_members gm WHERE gm.pubkey = $4"), "{m}");
+        assert!(m.contains("app.bans"), "a ban wins over either row: {m}");
         // The private leg of the predicate is untouched by the ingest flag.
         let p = pg_visible_predicate("$4", &pg_members_any("$4", true), "");
         assert!(p.contains("visibility IS NULL AND (h_tag IS NULL OR TRUE)"));

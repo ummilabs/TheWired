@@ -1,8 +1,6 @@
 import { store } from "../../store";
 import { eventsSelectors } from "../../store/slices/eventsSlice";
-import { addNotification } from "../../store/slices/notificationSlice";
 import { fetchMySpaces } from "../api/spaces";
-import { cleanupSpaceState } from "../../features/spaces/spaceCleanup";
 import { isBackendBacked } from "../../features/spaces/spaceType";
 import type { Space } from "../../types/space";
 import { normalizeRelayUrl } from "./relayUrl";
@@ -30,8 +28,8 @@ const KICKED_RE = /^auth-required:.*not a member/i;
  *     relay's answer counts for nothing, and neither does one that contradicts
  *     the member list the host relay published.
  *
- * A removed space gets the cleanup of a deleted one (`cleanupSpaceState`) and
- * an in-app notification.
+ * A removed space gets the cleanup of a deleted one, and an in-app
+ * notification that says why when the server tells (`leaveRemovedSpace`).
  */
 export async function handlePotentialKick(
   eventId: string,
@@ -58,7 +56,9 @@ export async function handlePotentialKick(
     const removed = isBackendBacked(space)
       ? mine !== undefined && !mine.has(space.id)
       : isHostRelay(space, relayUrl) && !isListedMember(space.id, me);
-    if (removed) removeSpace(space);
+    if (!removed) continue;
+    const { leaveRemovedSpace } = await import("../../features/spaces/leaveRemovedSpace");
+    await leaveRemovedSpace(space.id, "refused");
   }
 }
 
@@ -78,19 +78,4 @@ function isHostRelay(space: Space, relayUrl: string): boolean {
 
 function isListedMember(spaceId: string, pubkey: string): boolean {
   return store.getState().spaceConfig.members[spaceId]?.some((m) => m.pubkey === pubkey) ?? false;
-}
-
-function removeSpace(space: Space): void {
-  // Several refused messages can end here for the same space.
-  if (!store.getState().spaces.list.some((s) => s.id === space.id)) return;
-  cleanupSpaceState(space.id, store.dispatch);
-  store.dispatch(
-    addNotification({
-      id: `kicked-${space.id}-${Date.now()}`,
-      type: "chat",
-      title: "Removed from space",
-      body: `You are no longer a member of ${space.name}.`,
-      timestamp: Math.floor(Date.now() / 1000),
-    }),
-  );
 }

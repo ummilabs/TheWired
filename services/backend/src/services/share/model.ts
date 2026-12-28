@@ -36,6 +36,7 @@ import {
   type PublicEvent,
   type PublicProfile,
 } from "../publicEvents.js";
+import { isEncryptedSpaceId } from "../../lib/encryptedSpace.js";
 import { verifyEvent } from "../../lib/nostr/eventVerifier.js";
 import { fetchPublicFromRelays } from "./relayFetch.js";
 import { naddrFor, neventFor, npubFor, type ShareRef } from "./entity.js";
@@ -752,10 +753,8 @@ async function profilePage(pubkey: string, section: "music" | null, path: string
   };
 }
 
-const ENCRYPTED_SPACE_ID = /^e2e1-/;
-
 async function listedSpace(spaceId: string) {
-  if (!spaceId || ENCRYPTED_SPACE_ID.test(spaceId)) return null;
+  if (!spaceId || isEncryptedSpaceId(spaceId)) return null;
   const [space] = await db
     .select({ id: spaces.id, name: spaces.name, about: spaces.about, picture: spaces.picture, memberCount: spaces.memberCount })
     .from(spaces)
@@ -827,7 +826,7 @@ async function invitePage(t: Extract<ShareTarget, { type: "invite" }>): Promise<
     !(inv.expiresAt && inv.expiresAt < Date.now()) &&
     !(inv.maxUses && inv.useCount >= inv.maxUses) &&
     (!t.spaceId || t.spaceId === inv.spaceId) &&
-    !ENCRYPTED_SPACE_ID.test(inv.spaceId);
+    !isEncryptedSpaceId(inv.spaceId);
   if (!usable) return UNAVAILABLE;
   const facts = await channelFacts(inv.spaceId, null);
   return {

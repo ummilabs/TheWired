@@ -2,13 +2,13 @@ import { useMemo, useRef, useState } from "react";
 import { Copy, Flag, Link2, Send, Users } from "lucide-react";
 import * as nip19 from "nostr-tools/nip19";
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from "@/components/ui/PopoverMenu";
-import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
-import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";
+import { RecipientPickerModal, SpacePickerModal } from "@/components/sharing/lazyModals";
 import { useReport } from "@/features/reports/ReportProvider";
 import { useAppSelector } from "@/store/hooks";
 import { copyToClipboard } from "@/lib/clipboard";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { seenOnRelay } from "@/lib/nostr/seenOn";
 import { eventNostrRef, eventShareLink, hasWebPage } from "@/lib/share/webLinks";
@@ -88,7 +88,8 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
       // Publish anyway — the relay may already be connecting.
     }
     const unsigned = buildChatMessage(pubkey, space.id, nostrUri, undefined, channel.id);
-    await signAndPublish(unsigned, [space.hostRelay]);
+    const signed = await signAndPublish(unsigned, [space.hostRelay]);
+    await confirmSpacePost(signed.id);
   };
 
   // The popover and the two pickers are mutually exclusive.

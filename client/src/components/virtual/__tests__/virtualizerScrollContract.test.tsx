@@ -102,6 +102,13 @@ describe("the react-virtuoso dependency", () => {
     expect(pkg.dependencies["react-virtuoso"]).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
+  it("knows a scroll event that is sent from inside an effect", () => {
+    // VirtualFeed marks the one it sends that way (`suppressFlushSync`), so that
+    // the library draws the rows it was sent to before anything is painted.
+    expect(librarySource).toContain('addEventListener("scroll"');
+    expect(librarySource).toMatch(/\.suppressFlushSync === (!0|true) \?/);
+  });
+
   it("never assigns a scroll offset itself", () => {
     // It must be the real module, and one that scrolls the way we expect.
     expect(librarySource).toContain("scrollBy(");

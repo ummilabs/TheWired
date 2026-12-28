@@ -7,6 +7,7 @@ pub mod membership_source;
 pub mod migrations;
 pub mod moderation;
 pub mod pool;
+pub mod slow_mode;
 pub mod space_permissions;
 
 pub use backend::Db;

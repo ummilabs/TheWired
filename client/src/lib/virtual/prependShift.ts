@@ -45,6 +45,45 @@ export function nextFirstItemIndex(prev: PrependState | null, nextKeys: readonly
   return FIRST_ITEM_BASE;
 }
 
+/** The row that keeps the reader's place when rows are taken out. */
+export interface KeptPlace {
+  /** Where it sits in the new list. */
+  position: number;
+  /** Where it sat before, if it was on screen: it stays where it is. Null when
+   *  everything the reader saw has left: it comes to the top. */
+  was: number | null;
+}
+
+/**
+ * Who keeps the reader's place when rows are taken out at or above the row the
+ * reader is on (the notes of someone who was blocked, or banned from the
+ * space). `at` and `last` are where the first and the last row on screen sat
+ * in the previous list. It is the reader's row, or the next one still there if
+ * that one left too.
+ *
+ * Null when nothing was taken out there; the list only grew, or changed
+ * further down.
+ */
+export function placeAfterRemoval(
+  prevKeys: readonly string[],
+  nextKeys: readonly string[],
+  at: number,
+  last: number,
+): KeptPlace | null {
+  // Common case: nothing happened up there.
+  if (prevKeys[0] === nextKeys[0] && prevKeys[at] === nextKeys[at]) return null;
+
+  const position = new Map<string, number>();
+  for (let i = 0; i < nextKeys.length; i++) position.set(nextKeys[i], i);
+  if (prevKeys.slice(0, at + 1).every((key) => position.has(key))) return null;
+
+  let row = at;
+  while (row < prevKeys.length && !position.has(prevKeys[row])) row++;
+  if (row === prevKeys.length) for (row = at; row >= 0 && !position.has(prevKeys[row]); ) row--;
+  if (row < 0) return null;
+  return { position: position.get(prevKeys[row])!, was: row >= at && row <= last ? row : null };
+}
+
 /**
  * True when a row was added at the tail: the last row is one the previous
  * render did not have. History arriving at the head, edits and deletions are

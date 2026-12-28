@@ -96,6 +96,9 @@ export function preferencesAllow(
     case "music_update":
       if (!p.musicUpdates) return false;
       break;
+    case "space_report":
+      if (!p.spaceReports) return false;
+      break;
     default:
       break;
   }

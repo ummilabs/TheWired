@@ -1,5 +1,5 @@
-import { text, integer, bigint, timestamp, jsonb } from "drizzle-orm/pg-core";
-import { appSchema } from "./spaces.js";
+import { text, integer, bigint, boolean, timestamp, jsonb, index, primaryKey } from "drizzle-orm/pg-core";
+import { appSchema, spaces } from "./spaces.js";
 
 export const REPORT_CATEGORIES = [
   "spam",
@@ -45,7 +45,8 @@ export const reports = appSchema.table("reports", {
   /** The kind-1984 id for nostr reports (unique: re-ingest is a no-op). */
   reportEventId: text("report_event_id").unique(),
   status: text("status").$type<ReportStatus>().notNull().default("open"),
-  /** The last action taken (dismiss | remove_event | remove_music | suspend_pubkey | escalate). */
+  /** The last action taken (REPORT_ACTIONS), or why the system closed it:
+   *  foreign | reporter_limit | already_suspended. */
   resolution: text("resolution"),
   resolutionNote: text("resolution_note"),
   resolvedBy: text("resolved_by"),
@@ -56,6 +57,38 @@ export const reports = appSchema.table("reports", {
 });
 
 export type ReportRow = typeof reports.$inferSelect;
+
+/** What a space's moderators decided about a report. */
+export const SPACE_REPORT_OUTCOMES = ["dismissed", "deleted", "muted", "kicked", "banned"] as const;
+export type SpaceReportOutcome = (typeof SPACE_REPORT_OUTCOMES)[number];
+
+/** A space's own copy of a report about what happened in it — migration 0067,
+ *  services/spaceReportService.ts. */
+export const spaceReports = appSchema.table(
+  "space_reports",
+  {
+    reportId: text("report_id").notNull().references(() => reports.id, { onDelete: "cascade" }),
+    spaceId: text("space_id").notNull().references(() => spaces.id, { onDelete: "cascade" }),
+    /** The same for every report of one thing. */
+    targetKey: text("target_key").notNull(),
+    targetPubkey: text("target_pubkey"),
+    /** Null when the event doesn't say where it was posted. */
+    channelId: text("channel_id"),
+    /** The relay had the post when it was reported. */
+    held: boolean("held").notNull().default(false),
+    /** The reason given this time; the admins' copy keeps the first one. */
+    category: text("category").$type<ReportCategory>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Null while it is open. */
+    outcome: text("outcome").$type<SpaceReportOutcome>(),
+    settledBy: text("settled_by"),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.reportId, t.spaceId] }),
+    index("idx_space_reports_target").on(t.spaceId, t.targetKey),
+  ],
+);
 
 export type DeletionStatus = "pending" | "complete";
 export type OwnedSpacesMode = "delete" | "orphan";

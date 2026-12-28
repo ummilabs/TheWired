@@ -171,6 +171,7 @@ export function channelFor(type: string): ExpoChannel {
     case "dm":
       return "dms";
     case "chat":
+    case "space_report":
       return "spaces";
     case "post":
     case "release":
@@ -623,9 +624,10 @@ async function runPass(deps: DispatchDeps, seen: string[]): Promise<DispatchStat
         // it (docs/DM_WIRE_CONTRACT.md §8). eventIds names every wrap the
         // push folds (newest first; eventId stays the newest for older
         // apps). A report push carries its reportId (soot's admin inbox
-        // opens it; services/reportNotifier).
-        const newestData =
-          isDm || folded.type === "report" ? (parseData(missed[missed.length - 1]) ?? {}) : {};
+        // opens it; services/reportNotifier), a space's reports the space and
+        // the account it is for (services/spaceReportNotifier).
+        const carriesData = isDm || folded.type === "report" || folded.type === "space_report";
+        const newestData = carriesData ? (parseData(missed[missed.length - 1]) ?? {}) : {};
         if (isDmGroup) {
           const dmIds = dmEventIds(missed);
           if (isDm && dmIds.length > 0) newestData.eventIds = dmIds;

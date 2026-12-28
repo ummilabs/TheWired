@@ -31,6 +31,8 @@ export interface ComposerBoxProps {
   /** Where the message goes: what is typed here is kept under it. */
   conversation: string;
   disabled?: boolean;
+  /** Nothing new can be sent for now (slow mode), but it can be written. */
+  sendBlocked?: boolean;
   /** File upload state/handlers from parent */
   attachments: UploadedAttachment[];
   onRemoveAttachment: (id: string) => void;
@@ -93,6 +95,7 @@ export function MessageComposer({
   onTyping,
   onCreatePoll,
   disabled,
+  sendBlocked = false,
   scopedPubkeys,
   spaceId,
   attachments,
@@ -171,7 +174,7 @@ export function MessageComposer({
     }
 
     const files = attachments.filter((a) => a.status === "done" && a.result);
-    if ((!text && files.length === 0 && !draft.gif) || disabled || isUploading) return;
+    if ((!text && files.length === 0 && !draft.gif) || disabled || sendBlocked || isUploading) return;
 
     const mentionPubkeys: string[] = [];
     for (const [displayName, pubkey] of draft.mentions) {
@@ -355,7 +358,7 @@ export function MessageComposer({
               ref={pollBtnRef}
               type="button"
               onClick={() => setPicker(picker === "poll" ? null : "poll")}
-              disabled={disabled}
+              disabled={disabled || sendBlocked}
               className={`shrink-0 rounded-lg p-1 transition-colors disabled:opacity-50 ${
                 picker === "poll"
                   ? "bg-primary/20 text-primary"
@@ -407,7 +410,12 @@ export function MessageComposer({
             type="submit"
             variant="ghost"
             size="sm"
-            disabled={(!value.trim() && !hasAttachments && !draft.gif) || disabled || isUploading}
+            disabled={
+              (!value.trim() && !hasAttachments && !draft.gif) ||
+              disabled ||
+              (sendBlocked && !editing) ||
+              isUploading
+            }
           >
             {editing ? <Check size={16} /> : <Send size={16} />}
           </Button>

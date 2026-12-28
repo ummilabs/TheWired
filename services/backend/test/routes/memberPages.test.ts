@@ -6,6 +6,7 @@ import { LUNA, MARCUS, JAYDEE } from "../helpers/testUsers.js";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { memberRoles, spaceMembers } from "../../src/db/schema/members.js";
+import { bans } from "../../src/db/schema/moderation.js";
 import { spaceRoles } from "../../src/db/schema/permissions.js";
 import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { PROFILE_JOIN_CAP } from "../../src/services/profileCacheService.js";
@@ -141,6 +142,23 @@ describe("GET /spaces/:spaceId/member-roles, in pages", () => {
     const answer = await get();
     expect(Object.keys(answer)).toEqual(["data"]);
     expect(answer.data.map((m) => m.pubkey).sort()).toEqual([...IN_ORDER].sort());
+  });
+
+  it("leaves out whoever is banned though their row is still there, until the ban runs out", async () => {
+    await seedRoster();
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    await db.insert(bans).values(
+      [[person(2), null], [person(4), nowSeconds + 600], [person(7), nowSeconds - 1]].map(([pubkey, expiresAt], i) => ({
+        id: `ban${i}`,
+        spaceId: SPACE,
+        pubkey: pubkey as string,
+        bannedBy: LUNA.pubkey,
+        expiresAt: expiresAt as number | null,
+      })),
+    );
+    const left = IN_ORDER.filter((pk) => pk !== person(2) && pk !== person(4));
+    for (const limit of [3, 50]) expect((await readPages(limit)).flat().map((m) => m.pubkey)).toEqual(left);
+    expect((await get()).data.map((m) => m.pubkey).sort()).toEqual([...left].sort());
   });
 
   it("takes a cursor alone, and an empty space", async () => {

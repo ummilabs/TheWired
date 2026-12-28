@@ -7,6 +7,7 @@ import { publishSigned, signWith, type SignOptions } from "@/lib/nostr/publish";
 import { fetchPage, fetchPages } from "@/lib/nostr/relayFetch";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { isValidEventStructure } from "@/lib/nostr/validation";
 import { verifyEventSync } from "@/lib/nostr/verifyEvent";
 import { storedVersions, type Release } from "./releaseFiles";
@@ -247,6 +248,9 @@ async function signOldCopies(
  * about the releases, and what goes out is in the outbox at once. Another edit
  * doesn't wait: it takes down what an earlier one missed, or says that it
  * couldn't.
+ *
+ * Throws the reason when a space's relay refuses one of them. Everything has
+ * been sent by then.
  */
 export async function publishFor(
   audience: Audience,
@@ -265,4 +269,5 @@ export async function publishFor(
   for (const version of versions) signed.push(await signAsAuthor(version, auth));
   await meanwhile();
   await Promise.all([...signed.map((event) => publishSigned(event, relays)), sendDeletions(deletions)]);
+  await Promise.all(signed.map(({ id }) => confirmSpacePost(id)));
 }

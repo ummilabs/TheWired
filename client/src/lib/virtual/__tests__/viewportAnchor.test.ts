@@ -13,6 +13,10 @@ interface Model {
   rows: HTMLDivElement[];
   /** Blank space before the first row (the virtualizer's offset for unrendered rows). */
   padTop: number;
+  /** The same after the last one. */
+  padBottom: number;
+  /** Take a row off the page and draw it anew, as another element. */
+  redraw: (i: number) => void;
 }
 
 function model(heights: number[], padTop = 0): Model {
@@ -20,17 +24,36 @@ function model(heights: number[], padTop = 0): Model {
   const list = document.createElement("div");
   scroller.appendChild(list);
   document.body.appendChild(scroller);
-  const m: Model = { scroller, list, heights: [...heights], rows: [], padTop };
-  scroller.getBoundingClientRect = () => rect(100, 600);
-  list.getBoundingClientRect = () => rect(100 - scroller.scrollTop, m.padTop + m.heights.reduce((a, b) => a + b, 0));
-  heights.forEach((_, i) => {
+  const sum = (some: number[]) => some.reduce((a, b) => a + b, 0);
+  /** How far the list is moved on screen. */
+  const moved = () => Number(/translateY\((.+)px\)/.exec(list.style.transform)?.[1] ?? 0);
+  const drawRow = (i: number) => {
     const row = document.createElement("div");
-    row.getBoundingClientRect = () => {
-      const before = m.heights.slice(0, i).reduce((a, b) => a + b, 0);
-      return rect(100 - scroller.scrollTop + m.padTop + before, m.heights[i]);
-    };
-    list.appendChild(row);
-    m.rows.push(row);
+    row.getBoundingClientRect = () =>
+      rect(100 - scroller.scrollTop + m.padTop + sum(m.heights.slice(0, i)) + moved(), m.heights[i]);
+    return row;
+  };
+  const m: Model = {
+    scroller,
+    list,
+    heights: [...heights],
+    rows: [],
+    padTop,
+    padBottom: 0,
+    redraw: (i) => {
+      const row = drawRow(i);
+      row.setAttribute("data-item-index", m.rows[i].getAttribute("data-item-index")!);
+      m.rows[i].replaceWith(row);
+      m.rows[i] = row;
+    },
+  };
+  scroller.getBoundingClientRect = () => rect(100, 600);
+  list.getBoundingClientRect = () => rect(100 - scroller.scrollTop + moved(), m.padTop + sum(m.heights));
+  Object.defineProperty(scroller, "clientHeight", { get: () => 600 });
+  Object.defineProperty(scroller, "scrollHeight", { get: () => m.padTop + sum(m.heights) + m.padBottom });
+  heights.forEach((_, i) => {
+    m.rows.push(drawRow(i));
+    list.appendChild(m.rows[i]);
   });
   return m;
 }
@@ -329,6 +352,258 @@ describe("ViewportAnchor", () => {
     vi.advanceTimersByTime(60);
     expect(topOf(m, 2)).toBe(-100);
     expect(m.scroller.scrollTop).toBe(700);
+  });
+
+  describe("when rows are taken out at or above the reader's row", () => {
+    const FIRST = 1_000;
+
+    /** Six rows in the middle of a long list, with the virtualizer's indexes on them. */
+    function drawn(): Model {
+      const m = model([200, 200, 200, 200, 200, 200], 5_000);
+      m.padBottom = 5_000;
+      number(m, FIRST);
+      return m;
+    }
+
+    function number(m: Model, from: number) {
+      m.rows.forEach((row, i) => row.setAttribute("data-item-index", String(from + i)));
+    }
+
+    /** The virtualizer goes to where it thinks the row is, with `padTop` for the rows before those drawn. */
+    function virtualizerJumps(m: Model, keeper: ViewportAnchor, scrollTop: number, padTop: number) {
+      m.scroller.scrollTop = scrollTop;
+      m.padTop = padTop;
+      keeper.onVirtualizerScroll("scrollTo");
+      keeper.onScroll();
+    }
+
+    it("says which rows the reader is on, unless they scroll or have the start in view", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      expect(keeper.readerRows()).toEqual({ index: FIRST + 2, last: FIRST + 5 });
+      scrollTo(m, keeper, 5_520);
+      expect(keeper.readerRows()).toBeNull();
+      vi.advanceTimersByTime(SCROLL_SETTLE_MS + 20);
+      expect(keeper.readerRows()).toEqual({ index: FIRST + 2, last: FIRST + 5 });
+
+      const top = drawn();
+      top.padTop = 0;
+      expect(settled(top, 0).readerRows()).toBeNull();
+    });
+
+    it("holds the row on screen while the virtualizer measures its way there, then scrolls to it", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500); // row 2, 100px scrolled into
+      expect(keeper.expectRemoval(FIRST + 2, FIRST - 8)).toBe(-100); // ten rows above are leaving
+      number(m, FIRST - 10);
+
+      virtualizerJumps(m, keeper, 3_300, 3_000);
+      expect(topOf(m, 2)).toBe(-100);
+      expect(m.scroller.scrollTop).toBe(3_300); // no scroll of the keeper's: the two would chase each other
+      m.padTop = 3_180; // measured
+      keeper.onResize();
+      expect(topOf(m, 2)).toBe(-100);
+      expect(m.scroller.scrollTop).toBe(3_300);
+
+      vi.advanceTimersByTime(60);
+      expect(topOf(m, 2)).toBe(-100);
+      expect(m.scroller.scrollTop).toBe(3_680);
+      expect(m.list.style.transform).toBe("");
+
+      // Still the reader's place: what changes above it later is made up for.
+      keeper.onScroll();
+      vi.advanceTimersByTime(5_000);
+      m.heights[0] = 260;
+      keeper.onResize();
+      expect(topOf(m, 2)).toBe(-100);
+      expect(m.scroller.scrollTop).toBe(3_740);
+    });
+
+    it("finds the row again when the virtualizer took it off the page and drew it anew", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      keeper.expectRemoval(FIRST + 2, FIRST - 8);
+      number(m, FIRST - 10);
+      m.rows[2].remove();
+      m.scroller.scrollTop = 3_300;
+      keeper.onVirtualizerScroll("scrollTo"); // nothing to hold for now
+      expect(m.list.style.transform).toBe("");
+
+      const gone = m.rows[2];
+      m.list.insertBefore(gone, m.rows[3]);
+      m.redraw(2);
+      m.padTop = 3_000;
+      keeper.onResize();
+      expect(topOf(m, 2)).toBe(-100);
+      vi.advanceTimersByTime(60);
+      expect(topOf(m, 2)).toBe(-100);
+      expect(m.scroller.scrollTop).toBe(3_500);
+    });
+
+    it("holds the next row where it is when the reader's own row leaves", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      expect(keeper.expectRemoval(FIRST + 3, FIRST + 2)).toBe(100);
+      m.heights[2] = 0;
+      m.rows[2].remove();
+      m.rows.forEach((row, i) => i > 2 && row.setAttribute("data-item-index", String(FIRST + i - 1)));
+      virtualizerJumps(m, keeper, 5_250, 5_000);
+      expect(topOf(m, 3)).toBe(100);
+      vi.advanceTimersByTime(60);
+      expect(topOf(m, 3)).toBe(100);
+      expect(m.scroller.scrollTop).toBe(5_300);
+    });
+
+    it("brings the row that follows to the top when all the reader saw has left", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      expect(keeper.expectRemoval(null, FIRST + 12)).toBe(0);
+      [0, 1, 2, 3, 4, 5].forEach((i) => m.redraw(i));
+      number(m, FIRST + 10); // the rows after them are drawn instead
+      virtualizerJumps(m, keeper, 5_437, 5_000);
+      expect(topOf(m, 2)).toBe(0);
+      vi.advanceTimersByTime(60);
+      expect(topOf(m, 2)).toBe(0);
+      expect(m.scroller.scrollTop).toBe(5_400);
+    });
+
+    it("lets go as soon as the reader scrolls, and nothing jumps", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      keeper.expectRemoval(FIRST + 2, FIRST + 1);
+      number(m, FIRST - 1);
+      virtualizerJumps(m, keeper, 5_250, 4_800);
+      expect(topOf(m, 2)).toBe(-100);
+
+      m.scroller.scrollTop += 40;
+      keeper.onScroll();
+      expect(m.list.style.transform).toBe("");
+      expect(topOf(m, 2)).toBe(-140);
+      keeper.onResize();
+      vi.advanceTimersByTime(SHIFT_HOLD_MS + 60);
+      expect(topOf(m, 2)).toBe(-140);
+    });
+
+    it("doesn't take the browser for the reader when the list got shorter than where it was scrolled to", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      keeper.expectRemoval(FIRST + 2, FIRST - 18);
+      number(m, FIRST - 20);
+      m.padTop = 1_000;
+      m.padBottom = 0;
+      m.scroller.scrollTop = 1_600; // the browser puts it at the end: 2,200px of rows, 600 on screen
+      keeper.onScroll();
+      expect(topOf(m, 2)).toBe(-100);
+      vi.advanceTimersByTime(60);
+      expect(topOf(m, 2)).toBe(-100);
+      expect(m.scroller.scrollTop).toBe(1_500);
+    });
+
+    it("stops at the start of the list when there isn't that much left above the row", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      expect(keeper.expectRemoval(FIRST + 3, FIRST)).toBe(100);
+      [0, 1, 2].forEach((i) => {
+        m.heights[i] = 0;
+        m.rows[i].remove();
+      });
+      m.rows.forEach((row, i) => i > 2 && row.setAttribute("data-item-index", String(FIRST + i - 3)));
+      virtualizerJumps(m, keeper, 0, 0);
+      expect(topOf(m, 3)).toBe(0);
+      expect(m.list.style.transform).toBe("");
+      vi.advanceTimersByTime(60);
+      expect(m.scroller.scrollTop).toBe(0);
+    });
+
+    it("leaves a jump the app makes meanwhile alone", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      keeper.expectRemoval(FIRST + 2, FIRST + 1);
+      number(m, FIRST - 1);
+      virtualizerJumps(m, keeper, 5_250, 4_800);
+      expect(m.list.style.transform).not.toBe("");
+
+      markProgrammaticScroll(m.scroller, 1_000);
+      virtualizerJumps(m, keeper, 9_000, 8_600);
+      expect(m.list.style.transform).toBe("");
+      vi.advanceTimersByTime(SHIFT_HOLD_MS + 60);
+      expect(m.scroller.scrollTop).toBe(9_000);
+    });
+
+    it("holds the same row when more rows leave before the first ones are settled", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      keeper.expectRemoval(FIRST + 2, FIRST + 1);
+      number(m, FIRST - 1);
+      virtualizerJumps(m, keeper, 5_250, 4_800);
+
+      expect(keeper.readerRows()).toEqual({ index: FIRST + 1, last: FIRST + 1 });
+      expect(keeper.expectRemoval(FIRST + 1, FIRST - 3)).toBe(-100);
+      number(m, FIRST - 5);
+      m.scroller.scrollTop = 4_100;
+      m.padTop = 4_000;
+      keeper.onVirtualizerScroll("scrollTo"); // the list was moved already: that counts
+      expect(topOf(m, 2)).toBe(-100);
+      vi.advanceTimersByTime(60);
+      expect(topOf(m, 2)).toBe(-100);
+      expect(m.scroller.scrollTop).toBe(4_500);
+    });
+
+    it("hands over to a shift when rows arrive above before it is settled", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      keeper.expectRemoval(FIRST + 2, FIRST + 1);
+      number(m, FIRST - 1);
+      virtualizerJumps(m, keeper, 5_250, 4_800);
+      keeper.expectShift();
+      expect(m.list.style.transform).toBe("");
+      expect(topOf(m, 2)).toBe(-100);
+      m.padTop += 120; // the new rows
+      m.scroller.scrollTop += 80; // as many px as the virtualizer guessed for them
+      keeper.onVirtualizerScroll("scrollBy");
+      keeper.onScroll();
+      vi.advanceTimersByTime(60);
+      expect(topOf(m, 2)).toBe(-100);
+    });
+
+    it("is over after a while even if the list never comes to rest", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      keeper.expectRemoval(FIRST + 2, FIRST + 1);
+      number(m, FIRST - 1);
+      virtualizerJumps(m, keeper, 5_250, 4_800);
+      for (let ms = 0; ms <= SHIFT_HOLD_MS; ms += 30) {
+        m.padTop += 5;
+        keeper.onResize();
+        expect(topOf(m, 2)).toBe(-100);
+        vi.advanceTimersByTime(30);
+      }
+      expect(m.list.style.transform).toBe("");
+      expect(topOf(m, 2)).toBe(-100);
+    });
+
+    it("leaves nothing behind when the list goes away", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      keeper.expectRemoval(FIRST + 2, FIRST + 1);
+      number(m, FIRST - 1);
+      virtualizerJumps(m, keeper, 5_250, 4_800);
+      expect(m.list.style.transform).not.toBe("");
+      keeper.dispose();
+      expect(m.list.style.transform).toBe("");
+      vi.advanceTimersByTime(SHIFT_HOLD_MS + 60);
+      expect(m.scroller.scrollTop).toBe(5_250);
+    });
+
+    it("has nothing to hold for a reader who is scrolling", () => {
+      const m = drawn();
+      const keeper = settled(m, 5_500);
+      scrollTo(m, keeper, 5_560);
+      expect(keeper.expectRemoval(FIRST + 2, FIRST + 1)).toBe(0);
+      virtualizerJumps(m, keeper, 5_250, 4_800);
+      expect(m.list.style.transform).toBe("");
+      expect(m.scroller.scrollTop).toBe(5_250);
+    });
   });
 
   it("starts over when its row was unmounted, without jumping", () => {

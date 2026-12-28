@@ -7,6 +7,7 @@ import { saveMembers } from "../../lib/db/spaceMembersStore";
 import { ApiRequestError } from "../../lib/api/client";
 import { profileCache } from "../../lib/nostr/profileCache";
 import { isBackendBacked } from "../../features/spaces/spaceType";
+import { resubscribeMemberFeed } from "../../features/spaces/resubscribeActiveChannel";
 import { createLogger } from "../../lib/debug/logger";
 
 const log = createLogger("spaces");
@@ -74,6 +75,10 @@ export type SyncSpaceMembersThunk = (
  * Fetch authoritative member list from backend and atomically update Redux + IDB.
  * Safe to call concurrently — second caller awaits the first's promise.
  *
+ * Whoever calls this first after a change is the only one to see the list move, so
+ * what follows from it is done here: an open member feed asks again, and a space
+ * whose list stopped naming us goes away.
+ *
  * Returns 404 → no-op (caller is responsible for triggering cleanupSpaceState if needed;
  * we don't import that here to avoid the circular hook dependency). Other errors → swallowed,
  * existing state preserved.
@@ -118,6 +123,11 @@ export function syncSpaceMembers(spaceId: string) {
         const current = state.spaces.list.find((s) => s.id === spaceId)?.memberPubkeys;
         if (!sameList(current, pubkeys)) {
           dispatch(updateSpaceMembers({ spaceId, members: pubkeys }));
+          resubscribeMemberFeed(getState(), spaceId, current);
+          const me = state.identity.pubkey;
+          if (me && current?.includes(me) && !pubkeys.includes(me)) {
+            void import("../../features/spaces/leaveRemovedSpace").then((m) => m.leaveRemovedSpace(spaceId));
+          }
         }
 
         // Write-through to IDB. Best-effort: persistence failure must not fail the dispatch.

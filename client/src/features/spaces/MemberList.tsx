@@ -1,6 +1,8 @@
 import { useState, useRef, useCallback, useMemo, memo } from "react";
 import { MoreHorizontal, Link2, Search, X, Plus, ChevronDown, ChevronRight, Rss } from "lucide-react";
 import { Avatar } from "../../components/ui/Avatar";
+import { lazyView } from "../../components/ui/lazyView";
+import { preloadOnIntent } from "../../lib/lazyPreload";
 import { useProfile } from "../profile/useProfile";
 import { UserStatus } from "../status/UserStatus";
 import { useUserPopover } from "../profile/UserPopoverContext";
@@ -9,7 +11,6 @@ import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { usePermissions } from "./usePermissions";
 import { useRoles } from "./useRoles";
 import { selectActiveSpace } from "./spaceSelectors";
-import { MemberContextMenu } from "./moderation/MemberContextMenu";
 import { InviteGenerateModal } from "./lazyModals";
 import { useUserSearch } from "../search/useUserSearch";
 import { addFeedSources, removeFeedSource as removeFeedSourceApi } from "../../lib/api/spaces";
@@ -21,6 +22,11 @@ import { isEncryptedSpaceId } from "./e2ee/spaceIdFormat";
 import type { Space, SpaceMember } from "../../types/space";
 
 const EMPTY_MEMBERS: SpaceMember[] = [];
+
+const MemberContextMenu = lazyView(
+  () => import("./moderation/MemberContextMenu").then((m) => ({ default: m.MemberContextMenu })),
+  null,
+);
 
 /** Build Discord-style role groups from spaceConfig.members (single source of truth). */
 function useRoleGroups(
@@ -50,7 +56,9 @@ const MemberItem = memo(function MemberItem({
   const { openUserPopover } = useUserPopover();
   const currentPubkey = useAppSelector((s) => s.identity.pubkey);
   const isSelf = pubkey === currentPubkey;
-  const [menuOpen, setMenuOpen] = useState(false);
+  // Undefined until it is first opened: a long list has a row for everyone, and
+  // hardly any of them needs its menu.
+  const [menuOpen, setMenuOpen] = useState<boolean>();
   const btnRef = useRef<HTMLButtonElement>(null);
   const avatarRef = useRef<HTMLButtonElement>(null);
 
@@ -84,19 +92,23 @@ const MemberItem = memo(function MemberItem({
         <button
           ref={btnRef}
           onClick={() => setMenuOpen(true)}
+          {...preloadOnIntent(MemberContextMenu)}
+          aria-label={`Actions for ${name}`}
           className="rounded p-0.5 text-muted opacity-0 hover:bg-card/50 hover:text-heading transition-all group-hover:opacity-100"
         >
           <MoreHorizontal size={14} />
         </button>
       )}
 
-      <MemberContextMenu
-        open={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        pubkey={pubkey}
-        spaceId={spaceId}
-        anchorRef={btnRef}
-      />
+      {menuOpen !== undefined && (
+        <MemberContextMenu
+          open={menuOpen}
+          onClose={() => setMenuOpen(false)}
+          pubkey={pubkey}
+          spaceId={spaceId}
+          anchorRef={btnRef}
+        />
+      )}
     </div>
   );
 });

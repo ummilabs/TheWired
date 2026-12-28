@@ -7,10 +7,11 @@ use crate::nostr::event::{Event, KIND_SPACE_CONFIG_CHANGED};
 use crate::nostr::filter::Filter;
 use crate::nostr::firehose::FirehosePolicy;
 use crate::nostr::membership_gate::{
-    distinct_h_tags, evaluate_publish_gate, PublishVerdict, SpaceMembership,
+    distinct_h_tags, evaluate_publish_gate, SpaceMembership,
 };
 use crate::nostr::moderation_gate;
 use crate::nostr::nip29::intake::{self, GroupTurn};
+use crate::nostr::post_rules::{slow_mode_refusal, SlowMode};
 use crate::nostr::report_gate;
 use crate::nostr::space_nudge;
 use crate::nostr::verify::verify_event;
@@ -551,12 +552,15 @@ async fn handle_event(
     // never stored again, and a suspended account may only delete its own
     // content. Checked before every kind-specific path, NIP-29 ops included.
     // Fails closed like the membership gate: a lookup error rejects the write.
-    match state.pool.moderation_state(&event.id, &event.pubkey).await {
+    // The connection's own account counts as well as the event's author: a
+    // gift wrap is signed by a throwaway key.
+    let mstate = match state.pool.moderation_state(&event.id, &event.pubkey, authed_pubkey.as_deref()).await {
         Ok(mstate) => {
-            if let Some(reason) = moderation_gate::block_reason(event.kind, mstate.tombstoned, mstate.suspended) {
+            if let Some(reason) = moderation_gate::block_reason(event.kind, &mstate) {
                 tracing::info!(
                     event_id = log_prefix(&event.id),
                     pubkey = log_prefix(&event.pubkey),
+                    session_suspended = mstate.session_suspended,
                     kind = event.kind,
                     reason,
                     "Rejected publish: operator moderation",
@@ -570,6 +574,7 @@ async fn handle_event(
             if mstate.shadowed {
                 state.note_shadowed(&event.pubkey);
             }
+            mstate
         }
         Err(e) => {
             tracing::error!(
@@ -582,7 +587,7 @@ async fn handle_event(
                 event.id
             )];
         }
-    }
+    };
 
     // NIP-62: a request to vanish has a path of its own.
     if event.kind == crate::nostr::vanish::KIND_VANISH {
@@ -613,6 +618,14 @@ async fn handle_event(
                 event.id
             )];
         }
+    }
+
+    // A shadowed account's direct messages reach nobody but themselves, like
+    // everything else it writes. After every other check, so it gets the same
+    // answers as anyone.
+    if moderation_gate::drops_silently(event.kind, &mstate, self_published) {
+        let new = state.dropped_wraps.lock().map(|mut dropped| dropped.note(&event.id)).unwrap_or(true);
+        return vec![ok_frame(&event.id, true, if new { "" } else { "duplicate:" })];
     }
 
     // #115 — music events (31683/33123/30119) must carry the structural tags the
@@ -793,14 +806,24 @@ async fn handle_event(
     // resolves (`app.space_members` ∪ `relay.group_members`) — otherwise a
     // kicked user keeps posting via the same WebSocket (the per-connection
     // membership cache is read-side only and stale post-kick), or shares a
-    // track into a space they are not in.
+    // track into a space they are not in. An event the operator is putting back
+    // passed this gate when it was new.
     if !h_tags.is_empty()
+        && !mstate.put_back
         && crate::nostr::membership_gate::requires_h_membership_check(event.kind)
     {
+        // What the author is posting, where, and when: a mute can cover one
+        // channel, and a channel has settings of its own.
+        let posting = crate::nostr::channel_gate::Posting::of(&event);
+        if posting.answers.len() > crate::nostr::channel_gate::MAX_ANSWERS {
+            return vec![ok_frame(&event.id, false, "invalid: a reaction or a vote in a space answers at most 8 messages")];
+        }
+        let now = wrap_gate::unix_now();
         // Resolve each distinct id once (at most MAX_H_TAGS — enforced above).
         let mut statuses: Vec<SpaceMembership> = Vec::with_capacity(h_tags.len());
+        let mut slowed: Vec<SlowMode> = Vec::new();
         for h in &h_tags {
-            let status = state.pool.space_membership(h, &event.pubkey)
+            let standing = state.pool.space_membership(h, &event.pubkey, &posting, now)
                 .await
                 .unwrap_or_else(|e| {
                     // Fail closed: a DB error during the gate check rejects
@@ -811,16 +834,18 @@ async fn handle_event(
                         pubkey = log_prefix(&event.pubkey),
                         "Membership lookup failed; rejecting publish",
                     );
-                    SpaceMembership::NonMember
+                    SpaceMembership::NonMember.into()
                 });
-            statuses.push(status);
+            statuses.push(standing.membership);
+            slowed.extend(standing.slow_mode);
         }
-        if let PublishVerdict::Reject(reason) = evaluate_publish_gate(&event, &statuses) {
-            // Name the space that failed the check (first NonMember, else the
-            // first id) so the log says which membership was missing.
+        if let Some(reason) = evaluate_publish_gate(&event, &statuses).refusal() {
+            // Name the space that failed the check (first one the author is not
+            // free to post in, else the first id) so the log says which
+            // membership was missing.
             let offending = statuses
                 .iter()
-                .position(|s| *s == SpaceMembership::NonMember)
+                .position(|s| !matches!(s, SpaceMembership::Member | SpaceMembership::Unknown))
                 .and_then(|i| h_tags.get(i))
                 .or_else(|| h_tags.first())
                 .map(String::as_str)
@@ -837,6 +862,27 @@ async fn handle_event(
                 r#"["OK","{}",false,"{}"]"#,
                 event.id, reason
             )];
+        }
+        // Slow mode comes last: only what is about to be stored takes a turn.
+        if !slowed.is_empty() {
+            match state.pool.claim_slow_mode(&event, posting.edits.as_deref(), &slowed).await {
+                Ok(None) => {}
+                Ok(Some(until)) => {
+                    let reason = slow_mode_refusal(until, now);
+                    tracing::info!(
+                        pubkey = log_prefix(&event.pubkey),
+                        channel_id = %slowed[0].channel,
+                        kind = event.kind,
+                        until,
+                        "Rejected publish: slow mode",
+                    );
+                    return vec![format!(r#"["OK","{}",false,"{}"]"#, event.id, reason)];
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, event_id = log_prefix(&event.id), "Slow mode lookup failed");
+                    return vec![format!(r#"["OK","{}",false,"error: could not check slow mode"]"#, event.id)];
+                }
+            }
         }
     }
 

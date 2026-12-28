@@ -21,6 +21,7 @@ import { EVENT_KINDS } from "@/types/nostr";
 import { buildReaction, buildReactionDeletion } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { resolveRelaySet } from "@/features/spaces/relaySet";
 import {
   addReaction,
@@ -86,7 +87,9 @@ async function publishTo(
 }
 
 /** Publish a new kind:7 on the target. Does not check for an existing one —
- *  callers wanting toggle semantics use `toggleReaction`. */
+ *  callers wanting toggle semantics use `toggleReaction`. It shows at once; the
+ *  promise waits for the space's relay, and rejects with its reason when the
+ *  reaction was refused and taken back. */
 export async function publishReaction({
   myPubkey,
   target,
@@ -101,7 +104,8 @@ export async function publishReaction({
     emojiTag,
     reactionSpaceId(target, space),
   );
-  await publishTo(unsigned, reactionRelayTargets(target, space));
+  const signed = await publishTo(unsigned, reactionRelayTargets(target, space));
+  await confirmSpacePost(signed.id);
 }
 
 /** Retract our own reactions by id: one kind:5 per reaction (the contract's

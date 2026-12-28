@@ -10,6 +10,7 @@ import { useAppSelector } from "@/store/hooks";
 import { uploadAudio, uploadCoverArt } from "@/lib/api/music";
 import { buildAlbumEvent, buildTrackEvent, buildPrivateAlbumEvent, buildPrivateTrackEvent, buildProjectProfileEvent } from "./musicEventBuilder";
 import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { spacePublishRelaysForAll } from "./spacePublish";
 import { runWithConcurrency } from "@/lib/concurrencyPool";
 import { FeaturedArtistsInput } from "./FeaturedArtistsInput";
@@ -475,7 +476,8 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
             if (visibility === "local") {
               await signAndSaveLocally(trackUnsigned, auth);
             } else {
-              await signAndPublish(trackUnsigned, targetRelays, auth);
+              const signed = await signAndPublish(trackUnsigned, targetRelays, auth);
+              await confirmSpacePost(signed.id);
             }
 
             indexedResults[i] = `31683:${author.pubkey}:${trackSlug}`;

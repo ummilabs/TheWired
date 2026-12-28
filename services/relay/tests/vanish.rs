@@ -242,6 +242,7 @@ mod embedded {
             shadowed: std::sync::RwLock::new(Default::default()),
             community: std::sync::RwLock::new(None),
             runtime: Default::default(),
+            dropped_wraps: Default::default(),
         };
         (Arc::new(state), tx)
     }

@@ -368,7 +368,7 @@ function VirtualMessageListInner<T>({
   // While the reader is idle up in history, hold the row they are on when
   // content above it changes height.
   const isPinned = useCallback(() => stuck.current, []);
-  const expectShift = useViewportAnchor(elements.scroller, elements.list, isPinned);
+  const { expectShift } = useViewportAnchor(elements.scroller, elements.list, isPinned);
 
   // The scroller itself changing size (the window, the composer growing a
   // reply banner) moves the end of the list without the content changing:

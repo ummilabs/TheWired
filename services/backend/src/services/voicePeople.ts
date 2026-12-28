@@ -4,7 +4,7 @@
  */
 import { voiceIdentityPubkey } from "../lib/voiceIdentity.js";
 import { trackMatchesSource } from "../lib/trackSource.js";
-import { livekitService } from "./livekitService.js";
+import { livekitService, type TokenGrants } from "./livekitService.js";
 
 interface Participant {
   identity: string;
@@ -34,20 +34,36 @@ async function applyToAll<T>(items: T[], act: (item: T) => Promise<unknown>): Pr
   if (failed) throw failed.reason;
 }
 
-/** LiveKit's answer for a participant who isn't in the room (any more). */
-function isNotFound(err: unknown): boolean {
-  return (err as { code?: string })?.code === "not_found";
+/** LiveKit's answer for a participant who isn't in the room (any more), or a
+ *  room that is gone. */
+export function isNotFound(err: unknown): boolean {
+  const e = err as { code?: string; status?: number };
+  return e?.code === "not_found" || e?.status === 404;
 }
 
-/** Take a person out of a room, with every device. False: they weren't there. */
+/** Take a person out of a room, with every device. False: they weren't there,
+ *  or had left by themselves before it got to them. */
 export async function removePerson(roomName: string, pubkey: string): Promise<boolean> {
+  let removed = false;
+  await applyToAll(await devicesOf(roomName, pubkey), async (d) => {
+    try {
+      await livekitService.removeParticipant(roomName, d.identity);
+      removed = true;
+    } catch (err) {
+      if (!isNotFound(err)) throw err; // left by themselves meanwhile
+    }
+  });
+  return removed;
+}
+
+/** Give a person exactly these rights in a room, on every device. */
+export async function setPersonGrants(roomName: string, pubkey: string, grants: TokenGrants): Promise<void> {
   const devices = await devicesOf(roomName, pubkey);
   await applyToAll(devices, (d) =>
-    livekitService.removeParticipant(roomName, d.identity).catch((err) => {
-      if (!isNotFound(err)) throw err; // left by themselves meanwhile
+    livekitService.setPermission(roomName, d.identity, grants).catch((err) => {
+      if (!isNotFound(err)) throw err;
     }),
   );
-  return devices.length > 0;
 }
 
 /** Mute a person's microphone or camera on every device. Says what was missing

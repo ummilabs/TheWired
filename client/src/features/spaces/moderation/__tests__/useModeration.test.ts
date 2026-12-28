@@ -32,7 +32,10 @@ vi.mock("../../e2ee/keyReconcile", () => ({
   reconcileSpaceKeys: (...a: unknown[]) => mockReconcileKeys(...a),
 }));
 
+vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn() }));
+
 import * as moderationApi from "@/lib/api/moderation";
+import { switchSpaceChannel } from "@/lib/nostr/groupSubscriptions";
 import { useModeration } from "../useModeration";
 import { login } from "@/store/slices/identitySlice";
 import { _resetInFlight } from "@/store/thunks/spaceMembers";
@@ -108,6 +111,7 @@ describe("useModeration kick/ban dual-write", () => {
         },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},
@@ -153,6 +157,7 @@ describe("useModeration kick/ban dual-write", () => {
         },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},
@@ -173,6 +178,33 @@ describe("useModeration kick/ban dual-write", () => {
     expect(state.spaces.list[0].memberPubkeys).toEqual(["pk-admin"]);
     expect(state.spaceConfig.members["space-1"].map((m) => m.pubkey)).toEqual(["pk-admin"]);
     expect(state.spaceConfig.bans["space-1"]).toHaveLength(1);
+  });
+
+  // The list is filtered here before the server's copy comes back unchanged, so
+  // nothing later would notice that the open feed still asks for the old one.
+  it("banMember has the open feed ask again, without them", async () => {
+    const notes = { id: "c-notes", spaceId: "space-1", type: "notes", label: "wall", position: 0 };
+    const store = createTestStore({
+      spaces: {
+        list: [makeSpace({ memberPubkeys: ["pk-admin", "pk-victim"] })],
+        activeSpaceId: "space-1",
+        activeChannelId: "space-1:c-notes",
+        subscriptions: {},
+        channels: { "space-1": [notes] as never },
+        channelsLoading: {},
+        categories: {},
+        layoutRevision: {},
+        layoutSupported: {},
+        pendingInvites: [],
+      },
+    });
+    const { result } = renderHook(() => useModeration("space-1", false), { wrapper: wrapper(store) });
+    await act(async () => {
+      await result.current.banMember("pk-victim", "spam");
+    });
+    expect(vi.mocked(switchSpaceChannel).mock.calls.map(([space, ...rest]) => [space.memberPubkeys, ...rest])).toEqual([
+      [["pk-admin"], "notes", "c-notes"],
+    ]);
   });
 
   it("kickMember persists the filtered roster to IndexedDB (write-through)", async () => {
@@ -199,6 +231,7 @@ describe("useModeration kick/ban dual-write", () => {
         },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},
@@ -242,7 +275,7 @@ describe("useModeration kick/ban dual-write", () => {
         },
         spaceConfig: {
           roles: {}, members: { [id]: [makeMember({ pubkey: "pk-admin" }), makeMember({ pubkey: "pk-victim" })] },
-          overrides: {}, myPermissions: {}, myChannelOverrides: {}, bans: {}, mutes: {}, onboardingPending: {}, loading: {},
+          overrides: {}, myPermissions: {}, myAdmin: {}, myChannelOverrides: {}, bans: {}, mutes: {}, onboardingPending: {}, loading: {},
         },
       });
       store.dispatch(login({ pubkey: "pk-admin", signerType: "nip07" }));

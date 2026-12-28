@@ -186,9 +186,9 @@ pub fn wrap_recipients(event: &Event) -> Vec<String> {
 }
 
 /// Is the publishing connection authenticated as one of the wrap's
-/// recipients? Broader than [`is_self_published`] (any `p`, not only the
-/// first) because the intake question is "may this land here at all", not
-/// "is it the sender's own copy".
+/// recipients? Broader than [`is_self_published`] (one of them, not the only
+/// one) because the intake question is "may this land here at all", not "is
+/// it the sender's own copy".
 pub fn authed_is_recipient(event: &Event, authed: Option<&str>) -> bool {
     match authed {
         Some(pk) => event
@@ -376,16 +376,17 @@ pub fn filters_want_wraps(filters: &[crate::nostr::filter::Filter]) -> bool {
 }
 
 /// Is a published kind-1059 a self-wrap (the sender's own copy)? True when
-/// the publishing socket is authenticated as the wrap's recipient. Recorded
-/// as `self_published` so the backend push planner can skip it without the
-/// client telling the server per message (which was the `/push/suppress`
-/// authorship leak).
+/// the publishing socket is authenticated as the wrap's only recipient: one
+/// that names anybody else as well reaches them too. Recorded as
+/// `self_published` so the backend push planner can skip it without the client
+/// telling the server per message (which was the `/push/suppress` authorship
+/// leak).
 pub fn is_self_published(event: &Event, authed: Option<&str>) -> bool {
     if event.kind != KIND_GIFT_WRAP {
         return false;
     }
     match authed {
-        Some(pk) => event.get_tag_value("p").as_deref() == Some(pk),
+        Some(pk) => wrap_recipients(event) == [pk],
         None => false,
     }
 }
@@ -465,6 +466,10 @@ mod tests {
         assert!(is_self_published(&w, Some(&bob)));
         assert!(!is_self_published(&w, Some(&"c".repeat(64))));
         assert!(!is_self_published(&w, None));
+        // Naming somebody else as well makes it a message to them.
+        let both = wrap(&bob, vec![vec!["p".into(), "c".repeat(64)]]);
+        assert!(!is_self_published(&both, Some(&bob)));
+        assert!(is_self_published(&wrap(&bob, vec![vec!["p".into(), bob.clone()]]), Some(&bob)));
     }
 
     // ── intake gate ─────────────────────────────────────────────────────

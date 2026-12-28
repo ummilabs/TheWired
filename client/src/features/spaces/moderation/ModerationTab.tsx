@@ -10,7 +10,19 @@ interface ModerationTabProps {
   spaceId: string;
 }
 
-function BanItem({ ban, onUnban }: { ban: { pubkey: string; reason?: string; bannedBy: string; expiresAt?: number; createdAt: string }; onUnban: () => void }) {
+/** Lifts a ban or a mute, and keeps the server's reason when it refuses (what
+ *  someone above you decided isn't yours to lift). The row goes on success. */
+function useLift(lift: () => Promise<void>) {
+  const [error, setError] = useState<string | null>(null);
+  const run = () => {
+    setError(null);
+    lift().catch((err) => setError(err instanceof Error && err.message ? err.message : "Couldn't lift that."));
+  };
+  return { error, run };
+}
+
+function BanItem({ ban, onUnban }: { ban: { pubkey: string; reason?: string; bannedBy: string; expiresAt?: number; createdAt: string }; onUnban: () => Promise<void> }) {
+  const { error, run } = useLift(onUnban);
   const { profile } = useProfile(ban.pubkey);
   const { profile: moderatorProfile } = useProfile(ban.bannedBy);
   const name = profile?.display_name || profile?.name || ban.pubkey.slice(0, 12) + "...";
@@ -28,8 +40,9 @@ function BanItem({ ban, onUnban }: { ban: { pubkey: string; reason?: string; ban
             <span> &middot; Expires {new Date(ban.expiresAt * 1000).toLocaleDateString()}</span>
           )}
         </div>
+        {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
       </div>
-      <Button variant="ghost" size="sm" onClick={onUnban} className="text-green-400 hover:bg-green-500/10">
+      <Button variant="ghost" size="sm" onClick={run} className="text-green-400 hover:bg-green-500/10">
         <X size={14} className="mr-1" />
         Unban
       </Button>
@@ -37,7 +50,8 @@ function BanItem({ ban, onUnban }: { ban: { pubkey: string; reason?: string; ban
   );
 }
 
-function MuteItem({ mute, onUnmute }: { mute: { id: string; pubkey: string; channelId?: string; mutedBy: string; expiresAt: number }; onUnmute: () => void }) {
+function MuteItem({ mute, onUnmute }: { mute: { id: string; pubkey: string; channelId?: string; mutedBy: string; expiresAt: number }; onUnmute: () => Promise<void> }) {
+  const { error, run } = useLift(onUnmute);
   const { profile } = useProfile(mute.pubkey);
   const name = profile?.display_name || profile?.name || mute.pubkey.slice(0, 12) + "...";
   const remaining = Math.max(0, mute.expiresAt - Math.floor(Date.now() / 1000));
@@ -52,8 +66,9 @@ function MuteItem({ mute, onUnmute }: { mute: { id: string; pubkey: string; chan
           {mute.channelId ? `Channel: ${mute.channelId}` : "Space-wide"}
           {" "}&middot; {minutes}m remaining
         </div>
+        {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
       </div>
-      <Button variant="ghost" size="sm" onClick={onUnmute} className="text-green-400 hover:bg-green-500/10">
+      <Button variant="ghost" size="sm" onClick={run} className="text-green-400 hover:bg-green-500/10">
         <X size={14} className="mr-1" />
         Unmute
       </Button>
@@ -131,9 +146,15 @@ function AuditLogSection({ spaceId }: { spaceId: string }) {
     mute: "Muted",
     unmute: "Unmuted",
     kick: "Kicked",
-    role_assign: "Assigned role",
-    role_remove: "Removed role",
-    override_change: "Changed overrides",
+    message_delete: "Deleted messages from",
+    voice_kick: "Removed from voice",
+    voice_mute: "Muted in voice",
+    report_settle: "Settled a report about",
+    role_create: "Created a role",
+    role_update: "Changed a role",
+    role_delete: "Deleted a role",
+    role_assign: "Gave a role to",
+    role_remove: "Took a role from",
   };
 
   return (
@@ -184,8 +205,8 @@ function AuditLogItem({
         {targetName && (
           <>{" "}<span className="text-heading font-medium">{targetName}</span></>
         )}
-        {details?.reason && (
-          <span className="text-muted"> — {details.reason}</span>
+        {(details?.reason ?? details?.role) && (
+          <span className="text-muted"> — {details.reason ?? details.role}</span>
         )}
       </div>
       <span className="text-[10px] text-muted shrink-0">{time}</span>

@@ -19,6 +19,11 @@ export interface TokenGrants {
   canPublishSources?: string[];
 }
 
+/** Source names as LiveKit's enum values; ones it doesn't have are dropped. */
+function toTrackSources(names: string[] | undefined): TrackSource[] {
+  return (names ?? []).map((s) => TRACK_SOURCE_MAP[s]).filter((s): s is TrackSource => s !== undefined);
+}
+
 export const livekitService = {
   /**
    * Generate an access token for a participant to join a room.
@@ -36,10 +41,7 @@ export const livekitService = {
       ttl: ttlSeconds,
     });
 
-    // Convert string source names to TrackSource enum values
-    const sources = grants.canPublishSources
-      ?.map((s) => TRACK_SOURCE_MAP[s])
-      .filter((s): s is TrackSource => s !== undefined);
+    const sources = toTrackSources(grants.canPublishSources);
 
     token.addGrant({
       room: roomName,
@@ -47,7 +49,7 @@ export const livekitService = {
       canPublish: grants.canPublish,
       canPublishData: grants.canPublishData,
       canSubscribe: grants.canSubscribe,
-      ...(sources && sources.length > 0 ? { canPublishSources: sources } : {}),
+      ...(sources.length > 0 ? { canPublishSources: sources } : {}),
     });
 
     return await token.toJwt();
@@ -75,6 +77,18 @@ export const livekitService = {
   /** Remove a participant from a room */
   async removeParticipant(roomName: string, identity: string) {
     return roomService.removeParticipant(roomName, identity);
+  },
+
+  /** Replace what a participant may do in the room, right now. */
+  async setPermission(roomName: string, identity: string, grants: TokenGrants) {
+    return roomService.updateParticipant(roomName, identity, {
+      permission: {
+        canSubscribe: grants.canSubscribe,
+        canPublish: grants.canPublish,
+        canPublishData: grants.canPublishData,
+        canPublishSources: toTrackSources(grants.canPublishSources),
+      },
+    });
   },
 
   /** Mute a participant's published track */

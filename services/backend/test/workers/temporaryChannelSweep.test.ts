@@ -10,6 +10,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi, t
 const lk = vi.hoisted(() => ({
   /** Without names: every room. With names: those of them that exist. */
   listRooms: vi.fn(async (_names?: string[]) => [] as Array<{ name: string; numParticipants: number }>),
+  deleteRoom: vi.fn(async (_name: string) => ({})),
 }));
 vi.mock("../../src/services/livekitService.js", () => ({ livekitService: lk }));
 
@@ -24,6 +25,7 @@ import { eq } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { spaceChannels } from "../../src/db/schema/channels.js";
 import { channelService } from "../../src/services/channelService.js";
+import { voiceModeration } from "../../src/services/voiceModeration.js";
 import { createTemporaryChannelSweep } from "../../src/workers/temporaryChannelSweep.js";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA } from "../helpers/testUsers.js";
@@ -45,6 +47,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   lk.listRooms.mockReset().mockResolvedValue([]);
+  lk.deleteRoom.mockClear();
   nudges.mockReset();
   sweep = createTemporaryChannelSweep();
   const res = await server.inject({
@@ -129,6 +132,8 @@ describe("temporary channels", () => {
     expect(await exists(busy)).toBe(true);
     expect(await exists(lasting)).toBe(true);
     expect(nudges.mock.calls).toEqual([[SPACE, "channels"]]);
+    await voiceModeration.settled();
+    expect(lk.deleteRoom.mock.calls).toEqual([[`${SPACE}:${empty}`]]);
     // Nobody asked for this, so the log is where an operator can find out.
     expect(log.mock.calls).toEqual([[`[voice] removed temporary channel ${empty} of space ${SPACE}`]]);
 

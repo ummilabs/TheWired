@@ -5,6 +5,7 @@ use sqlx::{PgPool, Postgres};
 
 use crate::db::{community, moderation, pool};
 use crate::nostr::access;
+use crate::nostr::channel_gate;
 use crate::nostr::event::{is_addressable_kind as is_addressable, is_replaceable_kind as is_replaceable, Event};
 use crate::nostr::filter::Filter;
 use crate::nostr::firehose::{self, FirehosePolicy};
@@ -30,6 +31,19 @@ const MAX_INDEXED_TAG_VALUES: usize = 25;
 /// transaction, which can outlast the per-REQ statement timeout.
 const VANISH_STATEMENT_TIMEOUT: &str = "5min";
 
+/// Key of the advisory lock that puts storing an event and taking it down in
+/// order. Storing holds it shared, from before it looks for a removal until the
+/// event is committed. Whoever takes the event down holds it alone while they
+/// record that, and deletes afterwards. So a copy sent at that moment is either
+/// stored in time for the delete to find it, or refused.
+///
+/// The backend takes the same lock when an operator removes an event
+/// (`tombstone` in services/backend/src/services/platformModeration.ts).
+fn event_lock_key(event_id: &str) -> i64 {
+    // The first 16 of the id's 64 hex digits.
+    event_id.get(..16).and_then(|head| u64::from_str_radix(head, 16).ok()).unwrap_or_default() as i64
+}
+
 /// Store an event in the database.
 /// Handles replaceable (kinds 0, 3, 10000-19999) and addressable (kinds 30000-39999)
 /// events by replacing older versions for the same pubkey+kind (or pubkey+kind+d_tag).
@@ -48,7 +62,9 @@ pub async fn store_event_flagged(
 
     // Replace + insert run in one transaction so a crash between them cannot
     // lose the only copy of a replaceable event (audit 2026-10).
-    let mut tx = pool.begin().await?;
+    let mut tx = pool
+        .begin_with(format!("BEGIN; SELECT pg_advisory_xact_lock_shared({})", event_lock_key(&event.id)))
+        .await?;
 
     // For replaceable/addressable events, delete the version this one
     // supersedes first: an older one, or — NIP-01 tie-break — one with the same
@@ -159,15 +175,17 @@ async fn insert_event(
     let e_tags = event.get_tag_values("e");
 
     // The NOT EXISTS legs refuse an event a prior NIP-09 / NIP-29 deletion or
-    // a NIP-62 request covers (security audit 2026-10). The handler checks
-    // `is_deleted` first and answers `deleted:`; this guard makes the store
-    // itself safe. A request to vanish is dated at its own bound, and no
-    // deletion of its address has an effect.
+    // a NIP-62 request covers (security audit 2026-10), or one the operator
+    // removed. The handler asks for all of it first and says so; this guard
+    // makes the store itself safe, also against one that arrived in between. A
+    // request to vanish is dated at its own bound, and no deletion of its
+    // address has an effect.
     let result = sqlx::query(
         r#"
         INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, d_tag, h_tag, visibility, p_tags, e_tags, h_tags, expires_at, self_published)
         SELECT $1::text, $2::text, $3::bigint, $4::int, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text[], $12::text[], $13::text[], $14::bigint, $15::boolean
         WHERE NOT EXISTS (SELECT 1 FROM relay.deleted_events WHERE event_id = $1 AND pubkey = $2)
+          AND NOT EXISTS (SELECT 1 FROM relay.tombstones WHERE event_id = $1 AND restored_at IS NULL)
           AND ($4 = $16 OR (
               NOT EXISTS (SELECT 1 FROM relay.deleted_addresses
                           WHERE kind = $4 AND pubkey = $2 AND d_tag = COALESCE($8, '') AND deleted_upto >= $3)
@@ -214,10 +232,20 @@ enum BindValue {
     Str(String),
 }
 
-/// Build the WHERE conditions + ordered binds for `filter` under `ctx`.
+/// What a query over `relay.events` for one reader is made of: the CTEs its
+/// conditions look things up in (a `WITH` clause, or nothing), the conditions,
+/// and their values in order.
+struct ReadQuery {
+    with: String,
+    conditions: Vec<String>,
+    binds: Vec<BindValue>,
+}
+
+/// Build the CTEs, WHERE conditions + ordered binds for `filter` under `ctx`.
 /// Shared by the REQ query, the NIP-77 id listing and (in spirit) the search
 /// path so the visibility, gift-wrap and expiration rules can't drift.
-fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> (Vec<String>, Vec<BindValue>) {
+fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> ReadQuery {
+    let mut with = String::new();
     let mut conditions: Vec<String> = Vec::new();
     let mut param_counter: usize = 0;
     let mut binds: Vec<BindValue> = Vec::new();
@@ -348,10 +376,11 @@ fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> (Vec<String>, Vec<Bin
             let pk = format!("${auth_param}[1]");
             let members_any = access::pg_members_any(&pk, ctx.serve_all_spaces);
             conditions.push(access::pg_visible_predicate(&pk, &members_any, ""));
-            // Platform-space channels the reader may not view
-            // (nostr::channel_gate). The ingest role reads every space.
+            // Platform-space channels the reader may not view, or not read
+            // back in (nostr::channel_gate). The ingest role reads every space.
             if !ctx.serve_all_spaces {
-                conditions.push(crate::nostr::channel_gate::pg_channel_visible_predicate(&pk));
+                with = format!("WITH {} ", channel_gate::pg_channel_limits_cte(&pk));
+                conditions.push(channel_gate::pg_channel_visible_predicate());
             }
 
             if !ctx.serve_all_wraps {
@@ -388,7 +417,7 @@ fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> (Vec<String>, Vec<Bin
         binds.push(BindValue::StringVec(ctx.authed.map(|pk| vec![pk.to_string()]).unwrap_or_default()));
     }
 
-    (conditions, binds)
+    ReadQuery { with, conditions, binds }
 }
 
 /// The jsonpath that finds a tag called `name` whose first value is one of
@@ -456,13 +485,13 @@ pub async fn query_events_ctx(pool: &PgPool, filter: &Filter, ctx: &ReadCtx<'_>)
     }
 
     let start = std::time::Instant::now();
-    let (conditions, binds) = build_conditions(filter, ctx);
+    let ReadQuery { with, conditions, binds } = build_conditions(filter, ctx);
     let where_clause = where_clause(&conditions);
 
     // Clamp to [0, MAX] so a negative limit can't bypass the cap (#70).
     let limit = filter.limit.unwrap_or(MAX_QUERY_LIMIT).clamp(0, MAX_QUERY_LIMIT);
     let sql = format!(
-        "SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events {where_clause} ORDER BY created_at DESC LIMIT {limit}"
+        "{with}SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events {where_clause} ORDER BY created_at DESC LIMIT {limit}"
     );
 
     let query = bind_all!(sqlx::query_as::<Postgres, EventRow>(&sql), binds);
@@ -498,7 +527,7 @@ pub async fn search_events_ctx(
     query: &str,
     ctx: &ReadCtx<'_>,
 ) -> anyhow::Result<Vec<Event>> {
-    let (mut conditions, mut binds) = build_conditions(filter, ctx);
+    let ReadQuery { with, mut conditions, mut binds } = build_conditions(filter, ctx);
     binds.push(BindValue::Str(query.to_string()));
     let q_param = binds.len();
     conditions.push(format!("search_tsv @@ plainto_tsquery('english', ${q_param})"));
@@ -507,7 +536,7 @@ pub async fn search_events_ctx(
     let where_clause = where_clause(&conditions);
     let limit = filter.limit.unwrap_or(100).clamp(0, MAX_QUERY_LIMIT);
     let sql = format!(
-        "SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events {where_clause} \
+        "{with}SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events {where_clause} \
          ORDER BY ts_rank(search_tsv, plainto_tsquery('english', ${q_param})) DESC LIMIT {limit}"
     );
     let query = bind_all!(sqlx::query_as::<Postgres, EventRow>(&sql), binds);
@@ -531,11 +560,11 @@ pub async fn query_event_ids(
     if filter.search.is_some() {
         return Ok(Vec::new());
     }
-    let (conditions, binds) = build_conditions(filter, ctx);
+    let ReadQuery { with, conditions, binds } = build_conditions(filter, ctx);
     let where_clause = where_clause(&conditions);
     let limit = max.max(0) + 1;
     let sql = format!(
-        "SELECT created_at, id FROM relay.events {where_clause} ORDER BY created_at ASC, id ASC LIMIT {limit}"
+        "{with}SELECT created_at, id FROM relay.events {where_clause} ORDER BY created_at ASC, id ASC LIMIT {limit}"
     );
     let query = bind_all!(sqlx::query_as::<Postgres, (i64, String)>(&sql), binds);
     Ok(fetch_rows(pool, ctx, query).await?)
@@ -591,7 +620,9 @@ pub async fn get_event_by_id(pool: &PgPool, event_id: &str) -> anyhow::Result<Op
 /// Remember that `event_id` (authored by `pubkey`) was deleted by `deleted_by`,
 /// so a re-publish is refused (`relay.deleted_events`, migrations 007 + 010).
 /// One row per (id, author): a row recorded for the same id under another
-/// pubkey does not stand in for this one.
+/// pubkey does not stand in for this one. Record first and delete afterwards:
+/// this waits for a copy that is being stored ([`event_lock_key`]), so the
+/// delete finds it.
 pub async fn record_deleted_event(
     pool: &PgPool,
     event_id: &str,
@@ -599,12 +630,14 @@ pub async fn record_deleted_event(
     deleted_by: &str,
 ) -> anyhow::Result<()> {
     sqlx::query(
-        "INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES ($1, $2, $3) \
+        "INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) \
+         SELECT $1, $2, $3 FROM (SELECT pg_advisory_xact_lock($4)) AS alone \
          ON CONFLICT (event_id, pubkey) DO NOTHING",
     )
     .bind(event_id)
     .bind(pubkey)
     .bind(deleted_by)
+    .bind(event_lock_key(event_id))
     .execute(pool)
     .await?;
     Ok(())

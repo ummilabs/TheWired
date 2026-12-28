@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { RootState } from "@/store";
 import type { NostrEvent } from "@/types/nostr";
+import type { Space } from "@/types/space";
 import type { MuteEntry } from "@/store/slices/identitySlice";
 import {
   selectSpaceArticles,
@@ -10,10 +11,14 @@ import {
   selectSpaceRootNotes,
 } from "../spaceSelectors";
 
-function note(id: string, created_at: number, tags: string[][] = []): NostrEvent {
-  return { id, pubkey: "pk", created_at, kind: 1, tags, content: "", sig: "sig" };
+function note(id: string, created_at: number, tags: string[][] = [], pubkey = "pk"): NostrEvent {
+  return { id, pubkey, created_at, kind: 1, tags, content: "", sig: "sig" };
 }
 
+/** `list` and the mutes are the same objects from call to call, as in the store. */
+const members = [
+  { id: "space1", mode: "read-write", memberPubkeys: ["pk", "me", "troll"], feedPubkeys: [] },
+] as unknown as Space[];
 const NO_MUTES: MuteEntry[] = [];
 
 function makeState(
@@ -21,11 +26,16 @@ function makeState(
   spaceFeeds: Record<string, string[]>,
   muteList: MuteEntry[] = NO_MUTES,
   loadedTo?: number,
+  {
+    activeSpaceId = "space1",
+    list = members,
+    longform = {},
+  }: { activeSpaceId?: string; list?: Space[]; longform?: Record<string, string[]> } = {},
 ): RootState {
   return {
     identity: { pubkey: "me", muteList },
-    spaces: { activeSpaceId: "space1" },
-    events: { spaceFeeds, entities, longform: {} },
+    spaces: { activeSpaceId, list },
+    events: { spaceFeeds, entities, longform },
     feed: { meta: Object.fromEntries(["notes", "media", "articles"].map((t) => [`space1:${t}`, { loadedTo }])) },
   } as unknown as RootState;
 }
@@ -64,6 +74,47 @@ describe("spaceSelectors — stable references", () => {
       makeState({ root, reply }, { "space1:notes": ["root", "reply"] }),
     );
     expect(r.map((n) => n.id)).toEqual(["root"]);
+  });
+});
+
+describe("spaceSelectors — whose posts a feed shows", () => {
+  const theirs = note("theirs", 2, [], "gone");
+  const others = note("others", 1, [], "pk");
+  const entities = { theirs, others };
+  const feeds = {
+    "space1:notes": ["theirs", "others"],
+    "space1:media": ["theirs", "others"],
+    "space1:articles": ["theirs", "others"],
+  };
+  const space = (over: Partial<Space>) =>
+    [{ id: "space1", mode: "read-write", memberPubkeys: [], feedPubkeys: [], ...over }] as unknown as Space[];
+  const shown = (list: Space[], longform: Record<string, string[]> = {}) => {
+    const state = makeState(entities, feeds, NO_MUTES, undefined, { list, longform });
+    return [selectSpaceNotes, selectSpaceMediaEvents, selectSpaceArticles].map((select) => select(state).map((e) => e.id));
+  };
+
+  it("takes someone who is no longer a member out of an open feed, and back in when they return", () => {
+    const both = [["theirs", "others"], ["theirs", "others"], ["theirs", "others"]];
+    expect(shown(space({ memberPubkeys: ["pk", "gone"] }))).toEqual(both);
+    expect(shown(space({ memberPubkeys: ["pk"] }))).toEqual([["others"], ["others"], ["others"]]);
+    expect(shown(space({ memberPubkeys: ["pk", "gone"] }))).toEqual(both);
+  });
+
+  it("goes by the chosen sources in a read-only space, not by who is a member", () => {
+    const list = space({ mode: "read", memberPubkeys: ["pk", "gone"], feedPubkeys: ["pk"] });
+    expect(shown(list)).toEqual([["others"], ["others"], ["others"]]);
+  });
+
+  it("keeps an article that was posted in the space itself, whoever left", () => {
+    const [, , articles] = shown(space({ memberPubkeys: ["pk"] }), { space1: ["theirs"] });
+    expect(articles).toEqual(["theirs", "others"]);
+  });
+
+  it("leaves the friends feed alone: it is no space", () => {
+    const state = makeState(entities, { "__friends_feed__:notes": ["theirs", "others"] }, NO_MUTES, undefined, {
+      activeSpaceId: "__friends_feed__",
+    });
+    expect(selectSpaceNotes(state).map((e) => e.id)).toEqual(["theirs", "others"]);
   });
 });
 

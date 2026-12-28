@@ -23,10 +23,12 @@
 
 use crate::nostr::event::Event;
 use crate::nostr::filter::Filter;
-use crate::nostr::membership_gate::SpaceMembership;
+use crate::nostr::membership_gate::Standing;
 use crate::nostr::channel_gate::ChannelLimits;
+use crate::nostr::channel_gate::Posting;
 use crate::nostr::mod_delete::{ChannelRef, ManageMessagesFacts};
 use crate::nostr::nip29::intake::change_time;
+use crate::nostr::post_rules::SlowMode;
 use crate::nostr::vanish::VanishOutcome;
 use crate::nostr::wrap_gate::{ReadCtx, StoredRelayList};
 use sqlx::PgPool;
@@ -35,7 +37,7 @@ use std::collections::HashSet;
 #[cfg(feature = "embedded")]
 use sqlx::SqlitePool;
 
-use super::{community, dm_relay_list, event_store, group_store, membership_source, moderation, space_permissions};
+use super::{community, dm_relay_list, event_store, group_store, membership_source, moderation, slow_mode, space_permissions};
 use crate::protocol::nip50;
 
 use super::group_store::{GroupChange, GroupUpdate, MemberOp};
@@ -132,12 +134,17 @@ impl Db {
         }
     }
 
-    /// Operator moderation state for a write: `(tombstoned, suspended)`. The
-    /// embedded relay has no operator moderation and always answers
-    /// `(false, false)`.
-    pub async fn moderation_state(&self, event_id: &str, pubkey: &str) -> anyhow::Result<moderation::ModerationState> {
+    /// Operator moderation state for a write by `pubkey`, over a connection
+    /// signed in as `session`. The embedded relay has no operator moderation
+    /// and always answers "nothing".
+    pub async fn moderation_state(
+        &self,
+        event_id: &str,
+        pubkey: &str,
+        session: Option<&str>,
+    ) -> anyhow::Result<moderation::ModerationState> {
         match self {
-            Db::Pg(p) => moderation::moderation_state(p, event_id, pubkey).await,
+            Db::Pg(p) => moderation::moderation_state(p, event_id, pubkey, session).await,
             #[cfg(feature = "embedded")]
             Db::Sqlite(_) => Ok(moderation::ModerationState::default()),
         }
@@ -565,18 +572,57 @@ impl Db {
         }
     }
 
-    /// Three-way membership for the multi-space publish gate: `Unknown` when
-    /// the relay hosts no space/group with this id, else `Member`/`NonMember`.
-    /// Same UNION-vs-native split as `is_member`.
+    /// Does the pubkey have an active ban in this space? The embedded relay
+    /// has no `app.bans`, so nobody is.
+    pub async fn is_banned(&self, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
+        match self {
+            Db::Pg(p) => membership_source::is_banned(p, group_id, pubkey).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(_) => Ok(false),
+        }
+    }
+
+    /// The author's standing for the multi-space publish gate: `Unknown` when
+    /// the relay hosts no space/group with this id, else whether they are a
+    /// member and, on Postgres, banned, muted (in the space, or where they are
+    /// posting) at `now`, or limited by the space's settings. Same
+    /// UNION-vs-native split as `is_member`.
     pub async fn space_membership(
         &self,
         group_id: &str,
         pubkey: &str,
-    ) -> anyhow::Result<SpaceMembership> {
+        posting: &Posting,
+        now: i64,
+    ) -> anyhow::Result<Standing> {
         match self {
-            Db::Pg(p) => membership_source::space_membership(p, group_id, pubkey).await,
+            Db::Pg(p) => membership_source::space_membership(p, group_id, pubkey, posting, now).await,
             #[cfg(feature = "embedded")]
-            Db::Sqlite(p) => sqlite_groups::space_membership(p, group_id, pubkey).await,
+            Db::Sqlite(p) => Ok(sqlite_groups::space_membership(p, group_id, pubkey).await?.into()),
+        }
+    }
+
+    /// Take the author's turn for this event in these slowed channels, or say
+    /// from when they may post again (`slow_mode::claim`). The embedded relay
+    /// has no channels, so nobody waits.
+    pub async fn claim_slow_mode(
+        &self,
+        event: &Event,
+        edits: Option<&str>,
+        slowed: &[SlowMode],
+    ) -> anyhow::Result<Option<i64>> {
+        match self {
+            Db::Pg(p) => slow_mode::claim(p, &event.id, &event.pubkey, edits, slowed).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(_) => Ok(None),
+        }
+    }
+
+    /// Forget slow-mode turns that are long over.
+    pub async fn prune_slow_mode(&self) -> anyhow::Result<u64> {
+        match self {
+            Db::Pg(p) => slow_mode::prune(p).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(_) => Ok(0),
         }
     }
 

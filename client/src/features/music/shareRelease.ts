@@ -5,6 +5,7 @@ import { isGatedTags } from "@/lib/nostr/gatedTargets";
 import { buildNaddrReference } from "@/lib/nostr/naddrEncode";
 import { publishExisting, signAndPublish } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import type { MusicVisibility } from "@/types/music";
 import type { UnsignedEvent } from "@/types/nostr";
 import type { Space, SpaceChannel, SpaceChannelType } from "@/types/space";
@@ -26,8 +27,8 @@ function postIn(channel: SpaceChannel, space: Space, target: ReleaseTarget, addr
   return { pubkey: me, created_at: Math.floor(Date.now() / 1000), kind: 1, tags: [], content: naddr };
 }
 
-/** Post a release in a channel of a space. Throws, with nothing sent, when the
- *  space may not have it. */
+/** Post a release in a channel of a space. Throws when the space may not have it
+ *  (nothing is sent then), and when its relay refuses the post. */
 export async function shareReleaseToSpace(target: ReleaseTarget, space: Space, channel: SpaceChannel): Promise<void> {
   const release = target.kind === "track" ? target.track : target.album;
   const blocked = releaseShareBlockReason(release, space.id);
@@ -43,7 +44,8 @@ export async function shareReleaseToSpace(target: ReleaseTarget, space: Space, c
   // members-only one is on its spaces' relays already and goes to no other.
   const event = events.entities[release.eventId];
   if (event && !isGatedTags(event.tags)) await publishExisting(event, [space.hostRelay]);
-  await signAndPublish(postIn(channel, space, target, release.addressableId, identity.pubkey), [space.hostRelay]);
+  const post = await signAndPublish(postIn(channel, space, target, release.addressableId, identity.pubkey), [space.hostRelay]);
+  await confirmSpacePost(post.id);
 
   if (!event) return;
   // A curated channel lists only what was posted in it

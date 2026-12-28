@@ -6,6 +6,7 @@ import { useAppSelector } from "@/store/hooks";
 import { uploadAudio, uploadCoverArt } from "@/lib/api/music";
 import { buildAlbumEvent, buildTrackEvent, buildPrivateTrackEvent } from "./musicEventBuilder";
 import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { spacePublishRelaysForAll } from "./spacePublish";
 import { FeaturedArtistsInput } from "./FeaturedArtistsInput";
 import { HashtagInput } from "./HashtagInput";
@@ -245,7 +246,8 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
         // write relays — members subscribe there.
         const targetRelays =
           scope === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
-        await signAndPublish(unsigned, targetRelays, auth);
+        const signed = await signAndPublish(unsigned, targetRelays, auth);
+        await confirmSpacePost(signed.id);
       }
 
       if (intoShared && project) {

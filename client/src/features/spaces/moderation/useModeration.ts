@@ -16,6 +16,7 @@ import { syncSpaceMembers } from "../../../store/thunks/spaceMembers";
 import type { AppDispatch, RootState } from "../../../store";
 import type { Ban, Mute, Space } from "../../../types/space";
 import { isBackendBacked, isNip29Native } from "../spaceType";
+import { resubscribeMemberFeed } from "../resubscribeActiveChannel";
 import { buildRemoveUser } from "../../../lib/nostr/eventBuilder";
 import * as moderationApi from "../../../lib/api/moderation";
 import { isEncryptedSpaceId } from "../e2ee/spaceIdFormat";
@@ -61,6 +62,7 @@ function removeMemberLocallyThunk(spaceId: string, pubkey: string) {
       dispatch(updateSpaceMembers({ spaceId, members: nextPubkeys }));
       const updatedSpace: Space = { ...space, memberPubkeys: nextPubkeys };
       updateSpaceInStore(updatedSpace);
+      resubscribeMemberFeed(getState(), spaceId, space.memberPubkeys);
     }
 
     // 2. spaceConfig.members[spaceId]

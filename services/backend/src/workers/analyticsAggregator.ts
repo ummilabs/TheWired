@@ -3,7 +3,8 @@ import { spaceActivityDaily, memberEngagement } from "../db/schema/analytics.js"
 import { sql } from "drizzle-orm";
 import { startLockedInterval } from "../lib/workerLock.js";
 import { recordJobFailure } from "../lib/metrics/index.js";
-import { notBanned, notSuspended } from "../services/engagement.js";
+import { notSuspended } from "../services/engagement.js";
+import { notBanned } from "../services/spaceStanding.js";
 
 /** Lock + metric names of the two passes. */
 const DAILY_JOB = "analyticsDailyAggregation";

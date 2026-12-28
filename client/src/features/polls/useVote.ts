@@ -3,6 +3,7 @@ import { useAppSelector } from "../../store/hooks";
 import { selectMyVote, type PollVoteEntry } from "../../store/slices/pollsSlice";
 import { buildPollVote } from "../../lib/nostr/eventBuilder";
 import { signAndPublish } from "../../lib/nostr/publish";
+import { confirmSpacePost } from "../../lib/nostr/spaceVerdicts";
 import { pickNamedRelays } from "../../lib/nostr/namedRelays";
 import { relayManager } from "../../lib/nostr/relayManager";
 import { resolveRelaySet } from "../spaces/relaySet";
@@ -41,8 +42,9 @@ export function usePollRelays(poll: ParsedPoll): string[] {
  * (latest created_at per pubkey wins, so change-vote is just re-casting).
  *
  * Optimistic UI comes from `signAndPublish`'s local pipeline pass (the 1018
- * case folds into the polls aggregate) — no hand-dispatch, no rollback: until
- * signing succeeds nothing was applied.
+ * case folds into the polls aggregate) — no hand-dispatch. Until signing
+ * succeeds nothing was applied; a vote the space's relay refuses is taken back
+ * (spaceVerdicts.ts), and `castVote` rejects with the reason.
  */
 export function useVote(poll: ParsedPoll): {
   myVote: PollVoteEntry | undefined;
@@ -75,10 +77,11 @@ export function useVote(poll: ParsedPoll): {
           if (inSpace) relayManager.connect(url, "read+write");
           else relayManager.connectPeer(url);
         }
-        await signAndPublish(
+        const signed = await signAndPublish(
           unsigned,
           relayTargets.length ? relayTargets : undefined,
         );
+        await confirmSpacePost(signed.id);
       } finally {
         setIsVoting(false);
       }

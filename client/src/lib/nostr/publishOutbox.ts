@@ -14,6 +14,9 @@ import type { UnpublishedState } from "../../features/music/unpublishedRelease";
 
 const log = createLogger("outbox");
 
+/** What a space's own relay answered about something posted there. */
+export type HostVerdict = { accepted: true } | { accepted: false; message: string };
+
 /** Replay rows newer than this; older ones are dropped (audit decision #12 —
  *  auto-replay <24h on next launch, then drop). */
 const OUTBOX_TTL_MS = 24 * 60 * 60 * 1000;
@@ -21,6 +24,11 @@ const OUTBOX_TTL_MS = 24 * 60 * 60 * 1000;
 /** What a relay answers when it would refuse the same event again. Signing in,
  *  joining a space or waiting can change every other reason. */
 const REFUSED_FOR_GOOD = /^(invalid|blocked)\s*:/i;
+
+/** The same from the relay of the space it was posted in, which knows who may
+ *  post there. Its other answers are about the moment (`rate-limited:`,
+ *  `error:`) or the connection (an `auth-required:` from before the sign-in). */
+const REFUSED_BY_HOST = /^(?:restricted|blocked|invalid)\s*:|^auth-required\s*:.*not a member/i;
 
 /** How long the relays have before the author of a release is told that none
  *  has taken it. */
@@ -33,6 +41,22 @@ interface PendingRow {
   targets?: Set<string>;
   /** Why a relay last refused it. */
   refusal?: string;
+  /** A relay has it, so there is nothing left to send. A post in a space stays
+   *  on for the answer of the space's own relay. */
+  acked?: boolean;
+}
+
+/**
+ * The relay that decides whether this may be posted: the host of the space it
+ * names. None for an event that names no space, or several on different relays.
+ */
+function hostOf(event: NostrEvent): string | undefined {
+  const ids = event.tags.filter((t) => t[0] === "h" && t[1]).map((t) => t[1]);
+  if (ids.length === 0) return undefined;
+  const spaces = store.getState().spaces.list;
+  const hosts = new Set(ids.map((id) => spaces.find((s) => s.id === id)?.hostRelay));
+  const [host] = hosts;
+  return hosts.size === 1 && host ? (normalizeRelayUrl(host) ?? host) : undefined;
 }
 
 /**
@@ -40,6 +64,10 @@ interface PendingRow {
  * event here; the FIRST relay OK deletes the row. Un-acked rows are re-published
  * on reconnect and on next launch, so a relay drop / refresh can't silently lose
  * a publish. Idempotent by event id (relays + the client dedup collapse repeats).
+ *
+ * What a space's own relay refuses for good is dropped, not sent again: a
+ * message slow mode held back would otherwise post itself at some later
+ * reconnect. `setHostVerdictHandler` says what else to do about its answers.
  *
  * Everything is fire-and-forget / background — it never adds latency to the
  * publish path or blocks the UI.
@@ -49,6 +77,7 @@ class PublishOutbox {
   private pending = new Map<string, PendingRow>();
   /** kind → what to do once a row of that kind is acked (see setAckHandler). */
   private ackHandlers = new Map<number, (eventId: string) => void>();
+  private onHostVerdict: ((event: NostrEvent, verdict: HostVerdict) => void) | null = null;
   /** Guards against overlapping replays (reconnect can fire in bursts). */
   private replaying = false;
 
@@ -72,32 +101,65 @@ class PublishOutbox {
     this.ackHandlers.set(kind, handler);
   }
 
-  /** Wired into the global relay OK stream. First success (from a target
-   *  relay, when the row names them) clears the row. */
-  handleOK(eventId: string, success: boolean, relayUrl?: string): void {
-    if (!success) return;
-    const entry = this.pending.get(eventId);
-    if (!entry) return;
-    if (entry.targets && relayUrl && !entry.targets.has(normalizeRelayUrl(relayUrl) ?? relayUrl)) return;
-    this.pending.delete(eventId);
-    deleteOutbox(eventId).catch(() => {});
-    this.ackHandlers.get(entry.event.kind)?.(eventId);
+  /** Run `handler` with the answer of a space's own relay to something posted
+   *  in that space, in this session or before a relaunch. */
+  setHostVerdictHandler(handler: (event: NostrEvent, verdict: HostVerdict) => void): void {
+    this.onHostVerdict = handler;
   }
 
-  /** Drops the row once every relay it is for has refused it for good. A row
-   *  for any relay stays, since the next one may take it. So does a gift wrap:
-   *  its `blocked:` is about the recipient's relay list, which can still come. */
+  /** Is the answer of a space's own relay to this event still to come? */
+  awaitsHost(eventId: string): boolean {
+    const entry = this.pending.get(eventId);
+    return !!entry && !!hostOf(entry.event);
+  }
+
+  /** Wired into the global relay OK stream. First success (from a target
+   *  relay, when the row names them) clears the row. A refusal comes with its
+   *  reason (handleRefusal). */
+  handleOK(eventId: string, success: boolean, relayUrl?: string): void {
+    if (!success) return;
+    const row = this.pending.get(eventId);
+    if (!row) return;
+    const from = relayUrl ? (normalizeRelayUrl(relayUrl) ?? relayUrl) : undefined;
+    if (row.targets && from && !row.targets.has(from)) return;
+    if (!row.acked) {
+      row.acked = true;
+      deleteOutbox(eventId).catch(() => {});
+      this.ackHandlers.get(row.event.kind)?.(eventId);
+    }
+    // A mirror has it; the space's own relay may still refuse it.
+    const host = hostOf(row.event);
+    if (host && from && from !== host) return;
+    this.pending.delete(eventId);
+    if (host) this.onHostVerdict?.(row.event, { accepted: true });
+  }
+
+  /** Drops the row once every relay it is for has refused it for good, or the
+   *  relay of the space it was posted in. A row for any relay stays, since the
+   *  next one may take it. So does a gift wrap: its `blocked:` is about the
+   *  recipient's relay list, which can still come. */
   private handleRefusal(eventId: string, reason: string, relayUrl: string): void {
     if (reason.startsWith("duplicate:")) return this.handleOK(eventId, true, relayUrl);
     const row = this.pending.get(eventId);
     if (!row) return;
+    const from = normalizeRelayUrl(relayUrl) ?? relayUrl;
+    if (from === hostOf(row.event) && REFUSED_BY_HOST.test(reason)) {
+      this.giveUp(eventId);
+      this.onHostVerdict?.(row.event, { accepted: false, message: reason });
+      return;
+    }
+    if (row.acked) return;
     row.refusal = reason;
     if (!row.targets || row.event.kind === EVENT_KINDS.GIFT_WRAP || !REFUSED_FOR_GOOD.test(reason)) return;
-    row.targets.delete(normalizeRelayUrl(relayUrl) ?? relayUrl);
+    row.targets.delete(from);
     if (row.targets.size > 0) return;
+    this.giveUp(eventId);
+    this.tell(row, "refused");
+  }
+
+  private giveUp(eventId: string): void {
     this.pending.delete(eventId);
     deleteOutbox(eventId).catch(() => {});
-    this.tell(row, "refused");
   }
 
   private follow(event: NostrEvent, targetRelays?: string[]): void {
@@ -105,7 +167,7 @@ class PublishOutbox {
     this.pending.set(event.id, row);
     if (!RELEASE_KINDS.has(event.kind)) return;
     setTimeout(() => {
-      if (this.pending.get(event.id) === row) this.tell(row, "waiting");
+      if (this.pending.get(event.id) === row && !row.acked) this.tell(row, "waiting");
     }, ANSWER_MS);
   }
 

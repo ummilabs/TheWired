@@ -65,6 +65,8 @@ pub struct AppState {
     /// [`SHADOW_REFRESH_INTERVAL`] and primed on the EVENT path, so a lift
     /// takes at most one interval to reach live subscribers.
     pub shadowed: std::sync::RwLock<std::collections::HashSet<String>>,
+    /// Direct messages dropped for shadowed sessions (`nostr::moderation_gate`).
+    pub dropped_wraps: std::sync::Mutex<crate::nostr::moderation_gate::DroppedWraps>,
     /// Community authors (`db::community`), the live fan-out's copy of what
     /// the stored query joins (`relay.community_authors`). `None` means no
     /// community — everyone: the embedded relay, or a Postgres relay before
@@ -241,6 +243,9 @@ pub fn spawn_sweeper(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %e, "Expiration sweep failed"),
             }
+            if let Err(e) = state.pool.prune_slow_mode().await {
+                tracing::warn!(error = %e, "Slow mode sweep failed");
+            }
             let days = state.config.wrap_retention_days;
             if days > 0 {
                 match state.pool.delete_wraps_older_than_days(days).await {
@@ -403,6 +408,7 @@ pub async fn run_until(
         ip_last_connect: std::sync::Mutex::new(HashMap::new()),
         metrics: Metrics::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
+        dropped_wraps: Default::default(),
         community: std::sync::RwLock::new(None),
         runtime: Runtime::default(),
     });
@@ -610,6 +616,7 @@ pub async fn run_embedded(
         ip_last_connect: std::sync::Mutex::new(HashMap::new()),
         metrics: Metrics::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
+        dropped_wraps: Default::default(),
         community: std::sync::RwLock::new(None),
         runtime: Runtime::default(),
     });

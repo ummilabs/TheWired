@@ -189,7 +189,7 @@ function wrapsReq(): string {
  *  search answers with are checked against this list in
  *  test/workers/ingestKinds.test.ts. */
 export const OWN_RELAY_INGEST_KINDS: readonly number[] = [
-  0, 1, 5, 6, 7, 9, 16, 20, 21, 22, 30023, 34235, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000,
+  0, 1, 5, 6, 7, 9, 16, 20, 21, 22, 30023, 34235, 34236, 31683, 33123, 30119, 31685, 9735, 9005, 9021, 9022, 39000,
 ];
 
 export const REPORT_LOOKBACK_SEC = 3600;
@@ -550,7 +550,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
 
       if (isOwn(url)) {
         // Behavior-preserving: identical to the original single-relay ingester.
-        // The space-scoped kinds here (9, 7, 9021, 9022) only arrive because the
+        // The space-scoped kinds here (9, 7, 9005, 9021, 9022) only arrive because the
         // relay grants the ingest role every space (ReadCtx::serve_all_spaces);
         // without the role this socket is a non-member and never sees them.
         const main = JSON.stringify(["REQ", "ingester", { kinds: OWN_RELAY_INGEST_KINDS, since }]);

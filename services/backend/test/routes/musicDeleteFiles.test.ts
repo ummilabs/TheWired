@@ -4,6 +4,7 @@
  * can also be the artist's avatar, and two releases can share a recording.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,7 +21,6 @@ import { blobOwners, blobs } from "../../src/db/schema/blobs.js";
 import { musicUploads } from "../../src/db/schema/music.js";
 import { onboardingConfig } from "../../src/db/schema/onboarding.js";
 import { spaces } from "../../src/db/schema/spaces.js";
-import { nanoid } from "../../src/lib/id.js";
 import { removeMusic } from "../../src/services/platformModeration.js";
 import { revisionService } from "../../src/services/revisionService.js";
 
@@ -59,7 +59,7 @@ const uploadCover = async (user: TestUser, color: string) =>
   upload(user, "/music/upload/cover", "c.png", "image/png", await png(color, 11));
 
 async function publish(user: TestUser, kind: number, tags: string[][], content = "") {
-  const event = { id: nanoid(32), pubkey: user.pubkey, kind, tags, content, created_at: 1_800_000_000, sig: "0" };
+  const event = { id: randomBytes(32).toString("hex"), pubkey: user.pubkey, kind, tags, content, created_at: 1_800_000_000, sig: "0" };
   await insertRelayEvent(event);
   return event;
 }

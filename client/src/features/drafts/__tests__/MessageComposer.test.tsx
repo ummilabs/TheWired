@@ -198,6 +198,30 @@ describe.each([chat, dm])("the message box of $where", ({ composer, sent, messag
     expect(sent().content).toBe("https://gif.test/wave.gif");
   });
 
+  it("holds back what is new while nothing can be sent, and keeps it", async () => {
+    const { rerender } = show({ sendBlocked: true });
+    const send = screen.getByRole("button", { name: "" });
+    fireEvent.click(screen.getByTitle("Search GIFs"));
+    await pick("a GIF");
+    type("the next one");
+    press("Enter");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box()).toHaveValue("the next one");
+    expect(send).toBeDisabled();
+
+    rerender(composer({ sendBlocked: false }));
+    press("Enter");
+    expect(sent().content).toBe("the next one\nhttps://gif.test/wave.gif");
+  });
+
+  it("saves an edit though nothing new can be sent", () => {
+    show({ sendBlocked: true, editingMessage: message });
+    type("as it should be");
+    fireEvent.click(screen.getByRole("button", { name: "" }));
+    expect(calls.onEditSubmit).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("opens one picker at a time, and Escape closes it and does nothing else", async () => {
     show();
     fireEvent.click(screen.getByTitle("Search GIFs"));
@@ -360,6 +384,14 @@ it("a space channel sends files as links, each with what is known about it", asy
     emojiTags: undefined,
   });
   expect(calls.onClearAttachments).toHaveBeenCalledTimes(1);
+});
+
+it("where I can't attach files, a GIF goes as the link it is", async () => {
+  render(chat.composer({ canAttachFiles: false }));
+  fireEvent.click(screen.getByTitle("Search GIFs"));
+  await pick("a GIF");
+  press("Enter");
+  expect(chat.sent()).toEqual({ content: "https://gif.test/wave.gif", mentions: [], files: undefined, emojiTags: undefined });
 });
 
 it("a DM never puts the address of an encrypted file into the text", () => {

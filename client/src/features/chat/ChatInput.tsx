@@ -29,8 +29,11 @@ export function ChatInput({ onSend, memberPubkeys, editingMessage, onEditSubmit,
           size: result!.size,
           ...(dim ? { dim } : {}),
         }));
-        if (gif) metas.push(gifAttachment(gif));
-        return onSend(withLinks(text, metas), mentionPubkeys, metas.length > 0 ? metas : undefined, emojiTags);
+        const content = withLinks(text, gif ? [...metas, gif] : metas);
+        // An imeta makes the GIF a file: without the right to attach one it goes
+        // as the link it is.
+        if (gif && box.canAttachFiles !== false) metas.push(gifAttachment(gif));
+        return onSend(content, mentionPubkeys, metas.length > 0 ? metas : undefined, emojiTags);
       }}
     />
   );

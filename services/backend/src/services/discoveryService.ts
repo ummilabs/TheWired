@@ -5,7 +5,8 @@ import { listingRequests, spaceCategories, scenes } from "../db/schema/discovery
 import { config } from "../config.js";
 import { suspensionService } from "./suspensionService.js";
 import { findSpaces } from "./spaceSearch.js";
-import { notBanned, notSuspended, readSpaceZaps } from "./engagement.js";
+import { notSuspended, readSpaceZaps } from "./engagement.js";
+import { notBanned } from "./spaceStanding.js";
 import { TRENDING_ALBUMS, TRENDING_TRACKS } from "./trendingLists.js";
 import { isListedPublicMusic } from "../lib/musicListing.js";
 import { roomForOthers } from "../lib/ranking/rail.js";

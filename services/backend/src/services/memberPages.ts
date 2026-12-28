@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { memberRoles } from "../db/schema/members.js";
 import { spaceRoles } from "../db/schema/permissions.js";
+import { notBanned } from "./spaceStanding.js";
 
 export interface MemberPage {
   members: Array<{ pubkey: string; roles: Array<typeof spaceRoles.$inferSelect>; joinedAt: number }>;
@@ -45,7 +46,7 @@ export async function memberPage(spaceId: string, limit: number, cursor?: string
            WHERE mr.space_id = ${spaceId}
            GROUP BY mr.pubkey
         ) held ON held.pubkey = m.pubkey
-       WHERE m.space_id = ${spaceId}
+       WHERE m.space_id = ${spaceId} AND ${notBanned(spaceId, sql`m.pubkey`)}
     )
     SELECT pubkey, joined::text AS joined, rank::text AS rank
       FROM roster

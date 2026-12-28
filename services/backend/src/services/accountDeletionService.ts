@@ -11,7 +11,9 @@ import { verifyEvent } from "../lib/nostr/eventVerifier.js";
 import { musicService } from "./musicService.js";
 import { dropClaim, lockBlob, removeUnclaimed } from "./blobStore.js";
 import { cloudflareTunnelService } from "./cloudflareTunnelService.js";
+import { notifySpaceChanged } from "./spaceSignalService.js";
 import { suspensionService } from "./suspensionService.js";
+import { voiceModeration } from "./voiceModeration.js";
 import { trimTrailing } from "../lib/trimTrailing.js";
 
 /**
@@ -270,18 +272,28 @@ const STEPS: Array<[string, StepFn]> = [
         .from(accountDeletions)
         .where(eq(accountDeletions.pubkey, pk));
       const owned = sql`s.creator_pubkey = ${pk} AND s.created_at <= ${until.ms}`;
-      return db.transaction(async (tx) => {
+      const deleted: string[] = [];
+      const changed = await db.transaction(async (tx) => {
         // Whoever is adding something to one of them holds a lock on it: wait
         // for that, and the next statement sees what it was.
         await tx.execute(sql`SELECT 1 FROM app.spaces s WHERE ${owned} ORDER BY s.id FOR UPDATE`);
         const unused = sql`${owned} AND NOT ${usedSince(pk, until)}`;
         if (row?.choice === "delete") {
           // Same as DELETE /spaces/:id: CASCADE clears channels, members, roles, invites, tags.
-          return affected(sql`DELETE FROM app.spaces s WHERE ${unused}`, tx);
+          const gone = (await tx.execute(
+            sql`DELETE FROM app.spaces s WHERE ${unused} RETURNING s.id`,
+          )) as unknown as Array<{ id: string }>;
+          deleted.push(...gone.map((s) => s.id));
+          return gone.length;
         }
         // Orphan: remaining MANAGE_SPACE holders keep it (authz's legacy fallback).
         return affected(sql`UPDATE app.spaces s SET creator_pubkey = NULL WHERE ${unused}`, tx);
       });
+      // Also as there, once it is done: the members hear of it, and nobody
+      // stays in a voice room of a space that is gone.
+      for (const id of deleted) notifySpaceChanged(id, "deleted");
+      if (deleted.length > 0) voiceModeration.spacesDeleted(deleted);
+      return changed;
     },
   ],
   // 5. Memberships.

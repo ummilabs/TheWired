@@ -35,8 +35,22 @@ pub enum ChannelRef {
     Unscoped,
     /// The target's `channel` tag (an `app.space_channels.id`).
     Tagged(String),
-    /// An untagged target lives in the space's default chat channel.
+    /// An untagged target lives in the space's default chat channel: its home
+    /// channel when that is a chat channel, its first chat channel otherwise
+    /// (by position, then id), which is where clients show it.
     DefaultChat,
+}
+
+impl ChannelRef {
+    /// `(channel id, resolve to the default chat channel)`, as the channel
+    /// queries in `db::` bind it.
+    pub fn bind_values(&self) -> (Option<&str>, bool) {
+        match self {
+            ChannelRef::Unscoped => (None, false),
+            ChannelRef::Tagged(id) => (Some(id.as_str()), false),
+            ChannelRef::DefaultChat => (None, true),
+        }
+    }
 }
 
 /// The channel a target message was posted in.
@@ -58,6 +72,8 @@ pub fn target_in_group(target: &Event, group_id: &str) -> bool {
 pub struct ManageMessagesFacts {
     /// An active space ban (permanent or not yet expired).
     pub banned: bool,
+    /// An active mute that covers the space or this channel.
+    pub muted: bool,
     /// `app.spaces.creator_pubkey` — the owner.
     pub creator: bool,
     /// Holds a role with `is_admin` (the backend's admin bypass).
@@ -72,15 +88,16 @@ pub struct ManageMessagesFacts {
     pub roles: LayerVote,
 }
 
-/// Mirrors `permissionService.check`: a ban denies everything, the owner and
-/// admin roles bypass, then the channel permission order of
-/// `nostr::channel_gate` (a role's allow beats an @everyone deny).
+/// Mirrors `permissionService.check`: a ban denies everything and a mute
+/// everything but reading, the owner and admin roles bypass, then the channel
+/// permission order of `nostr::channel_gate` (a role's allow beats an
+/// @everyone deny).
 ///
 /// The one deliberate difference: the backend only lets the creator through
 /// via their auto-assigned admin role; here the owner always passes, the same
 /// authority set both clients use (`spaceAuthoritySet`).
 pub fn may_manage_messages(facts: &ManageMessagesFacts) -> bool {
-    if facts.banned {
+    if facts.banned || facts.muted {
         return false;
     }
     if facts.creator || facts.admin {
@@ -189,6 +206,12 @@ mod tests {
         assert!(may_manage_messages(&admin));
         let owner = ManageMessagesFacts { creator: true, everyone: DENY, ..Default::default() };
         assert!(may_manage_messages(&owner));
+    }
+
+    #[test]
+    fn mute_takes_the_tools_away_too() {
+        let f = ManageMessagesFacts { muted: true, admin: true, holds_roles: true, base: true, ..Default::default() };
+        assert!(!may_manage_messages(&f));
     }
 
     #[test]

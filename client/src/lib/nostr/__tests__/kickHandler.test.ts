@@ -9,6 +9,7 @@ import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceMember } from "@/types/space";
 
 vi.mock("@/lib/api/spaces", () => ({ fetchMySpaces: vi.fn() }));
+vi.mock("@/lib/api/moderation", () => ({ fetchMyStanding: vi.fn() }));
 vi.mock("@/lib/nostr/groupSubscriptions", () => ({
   enterClientSpace: vi.fn(),
   leaveClientSpace: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock("@/lib/db/lastChannelCache", () => ({
 }));
 
 import * as spacesApi from "@/lib/api/spaces";
+import { fetchMyStanding } from "@/lib/api/moderation";
 import { handlePotentialKick } from "../kickHandler";
 
 const fetchMySpaces = vi.mocked(spacesApi.fetchMySpaces);
@@ -94,6 +96,8 @@ beforeEach(() => {
   store.dispatch(resetAll());
   fetchMySpaces.mockReset();
   serverSays();
+  // An older server, which has no such answer.
+  vi.mocked(fetchMyStanding).mockReset().mockRejectedValue(new Error("404"));
 });
 
 describe("handlePotentialKick", () => {
@@ -168,6 +172,20 @@ describe("handlePotentialKick", () => {
     expect(listed()).toEqual([]);
     expect(notices()).toHaveLength(1);
     expect(notices()[0].body).toContain("My Space");
+  });
+
+  it("says it was a ban, and until when, if the server tells", async () => {
+    store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+    store.dispatch(addEvent(makeEvent()));
+    store.dispatch(addSpace(makeSpace()));
+    vi.mocked(fetchMyStanding).mockResolvedValue({ member: false, ban: { expiresAt: Date.UTC(2031, 4, 6, 12) / 1000 } });
+
+    await handlePotentialKick(EVENT_ID, false, REFUSED, HOST);
+
+    expect(listed()).toEqual([]);
+    expect(notices().map((n) => n.body)).toEqual([
+      expect.stringMatching(/^You are banned from My Space until .*2031.*\.$/),
+    ]);
   });
 
   it("keeps the space while the server lists it, whichever relay refused the message", async () => {

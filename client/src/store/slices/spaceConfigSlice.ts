@@ -11,6 +11,7 @@ interface SpaceConfigState {
   members: Record<string, SpaceMember[]>;                // spaceId → members with roles
   overrides: Record<string, ChannelPermissionOverride[]>; // spaceId → overrides
   myPermissions: Record<string, string[]>;               // spaceId → current user's resolved permissions
+  myAdmin: Record<string, boolean>;                      // spaceId → creator or admin role (absent: an older server didn't say)
   myChannelOverrides: Record<string, MyChannelOverrides>; // spaceId → user's channel overrides
   bans: Record<string, Ban[]>;                           // spaceId → bans
   mutes: Record<string, Mute[]>;                         // spaceId → mutes
@@ -23,6 +24,7 @@ const initialState: SpaceConfigState = {
   members: {},
   overrides: {},
   myPermissions: {},
+  myAdmin: {},
   myChannelOverrides: {},
   bans: {},
   mutes: {},
@@ -81,8 +83,14 @@ export const spaceConfigSlice = createSlice({
     },
 
     // My permissions
-    setMyPermissions(state, action: PayloadAction<{ spaceId: string; permissions: string[] }>) {
-      state.myPermissions[action.payload.spaceId] = action.payload.permissions;
+    setMyPermissions(
+      state,
+      action: PayloadAction<{ spaceId: string; permissions: string[]; isAdmin?: boolean }>,
+    ) {
+      const { spaceId, permissions, isAdmin } = action.payload;
+      state.myPermissions[spaceId] = permissions;
+      if (isAdmin === undefined) delete state.myAdmin[spaceId];
+      else state.myAdmin[spaceId] = isAdmin;
     },
     setMyChannelOverrides(
       state,

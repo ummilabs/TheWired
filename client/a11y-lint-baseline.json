@@ -263,7 +263,7 @@
       "wired-a11y/icon-button-has-name": 2
     },
     "src/features/spaces/MemberList.tsx": {
-      "wired-a11y/icon-button-has-name": 2
+      "wired-a11y/icon-button-has-name": 1
     },
     "src/features/spaces/OnboardingBanner.tsx": {
       "wired-a11y/icon-button-has-name": 1

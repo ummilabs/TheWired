@@ -55,6 +55,16 @@ pub async fn handle_put_user(db: &Db, event: &Event) -> anyhow::Result<Vec<Strin
         .filter_map(|t| Some((t.get(1)?.clone(), MemberOp::Put(named_role(t)))))
         .collect();
 
+    // Adding someone does not lift their ban; that is its own decision.
+    for (pubkey, _) in &targets {
+        if db.is_banned(&group_id, pubkey).await? {
+            return Ok(vec![format!(
+                r#"["OK","{}",false,"restricted: that account is banned from this group"]"#,
+                event.id
+            )]);
+        }
+    }
+
     change_members(db, event, &group_id, &targets).await
 }
 

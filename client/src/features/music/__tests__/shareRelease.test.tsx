@@ -15,14 +15,22 @@ const h = vi.hoisted(() => ({
   signed: [] as { event: UnsignedEvent; to?: string[]; signer?: unknown }[],
   copied: [] as { event: NostrEvent; to?: string[] }[],
   fail: null as Error | null,
+  /** Why the space's relay refuses a post. */
+  refused: null as Error | null,
   projectSigner: null as unknown,
 }));
 vi.mock("@/lib/nostr/publish", () => ({
   signAndPublish: async (event: UnsignedEvent, to?: string[], opts?: { signer?: unknown }) => {
     if (h.fail) throw h.fail;
     h.signed.push({ event, to, signer: opts?.signer });
+    return { ...event, id: "signed", sig: "s" };
   },
   publishExisting: async (event: NostrEvent, to?: string[]) => void h.copied.push({ event, to }),
+}));
+vi.mock("@/lib/nostr/spaceVerdicts", () => ({
+  confirmSpacePost: async (id: string) => {
+    if (id === "signed" && h.refused) throw h.refused;
+  },
 }));
 vi.mock("../sharedKey/projectKeys", async (original) => ({
   ...(await original<typeof import("../sharedKey/projectKeys")>()),
@@ -67,6 +75,7 @@ beforeEach(() => {
   h.signed = [];
   h.copied = [];
   h.fail = null;
+  h.refused = null;
   h.projectSigner = null;
   vi.spyOn(relayManager, "subscribe").mockReturnValue("sub");
   vi.spyOn(relayManager, "connect").mockImplementation(() => undefined as never);
@@ -116,6 +125,16 @@ describe("posting a release in a space", () => {
     await expect(post(open, sealed, "music")).rejects.toThrow("Encrypted");
     expect([h.copied, h.signed]).toEqual([[], []]);
   });
+
+  it("puts it on the shelf once the space's relay has taken the post, and says why it hasn't", async () => {
+    const shelf = () => store.getState().events.spaceFeeds["lounge:music"] ?? [];
+    h.refused = new Error("Only admins can post in this channel.");
+    await expect(post(open, lounge, "chat")).rejects.toThrow("Only admins can post in this channel.");
+    expect(shelf()).toEqual([]);
+    h.refused = null;
+    await post(open, lounge, "chat");
+    expect(shelf()).toEqual([open.eventId]);
+  });
 });
 
 describe("the action panel", () => {
@@ -126,10 +145,15 @@ describe("the action panel", () => {
       { store },
     );
   const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
+  /** Its code is loaded when it is first asked for. */
+  const openPicker = async () => {
+    fireEvent.click(button("Share to Space"));
+    await screen.findByRole("button", { name: /Studio/ });
+  };
 
   it("lists every space, and says which can't have the release and why", async () => {
     panel(members);
-    fireEvent.click(button("Share to Space"));
+    await openPicker();
     expect(button(/Lounge/).disabled).toBe(true);
     expect(button(/Lounge/).textContent).toContain("Released to other spaces only");
     expect(button(/Sealed/).textContent).toContain("Encrypted: music can't be posted here yet");
@@ -140,10 +164,10 @@ describe("the action panel", () => {
     expect(h.copied).toEqual([]);
   });
 
-  it("does the same for a project, and offers no space for a private release", () => {
+  it("does the same for a project, and offers no space for a private release", async () => {
     const album = makeAlbum(ARTIST, "lp", { visibility: "space", spaceIds: ["studio"] });
     const view = renderWithProviders(<AlbumActionPanel album={album} open onClose={() => {}} onEdit={() => {}} />, { store });
-    fireEvent.click(button("Share to Space"));
+    await openPicker();
     expect(button(/Lounge/).disabled).toBe(true);
     expect(button(/Studio/).disabled).toBe(false);
     view.unmount();
@@ -154,7 +178,7 @@ describe("the action panel", () => {
   it("keeps the picker open and says so when a post fails", async () => {
     h.fail = new Error("Signing was cancelled");
     panel(open);
-    fireEvent.click(button("Share to Space"));
+    await openPicker();
     fireEvent.click(button(/Studio/));
     fireEvent.click(button(/The chat/));
     expect((await screen.findByRole("alert")).textContent).toBe("Signing was cancelled");

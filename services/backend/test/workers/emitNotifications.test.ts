@@ -26,6 +26,7 @@ import { processEvent, type IngestContext, type NostrEvent } from "../../src/wor
 import { profileCacheService } from "../../src/services/profileCacheService.js";
 import { pushService } from "../../src/services/pushService.js";
 import { getRedis } from "../../src/lib/redis.js";
+import { bans } from "../../src/db/schema/moderation.js";
 import { ensureRelayEventsTable, insertRelayEvent } from "../helpers/relayEvents.js";
 import { LUNA, MARCUS, SAGE, JAYDEE } from "../helpers/testUsers.js";
 import { invoiceForSats } from "../helpers/bolt11.js";
@@ -173,6 +174,28 @@ describe("kind 1 through processEvent (own relay)", () => {
     const rows = await rowsFor(LUNA.pubkey);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ type: "reply", url: `soot://note/${parentId}` });
+  });
+});
+
+describe("a post an operator took down and put back", () => {
+  it("isn't announced a second time", async () => {
+    await givePhone(LUNA.pubkey);
+    await ensureRelayEventsTable();
+    const mention = signed(MARCUS.secretKey, { kind: 1, tags: [["p", LUNA.pubkey]], content: "you should hear this" });
+    await processEvent(mention, own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+
+    // Removed, then restored: the relay serves the same event to the ingester again.
+    await db.execute(
+      sql`INSERT INTO relay.tombstones (event_id, pubkey, kind, event, removed_by, restored_at)
+          VALUES (${mention.id}, ${mention.pubkey}, 1, ${JSON.stringify(mention)}::jsonb, 'admin', NOW())`,
+    );
+    try {
+      await processEvent(mention, own);
+      expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+    } finally {
+      await db.execute(sql`DELETE FROM relay.tombstones WHERE event_id = ${mention.id}`);
+    }
   });
 });
 
@@ -382,6 +405,12 @@ describe("kind 9 @everyone through processEvent", () => {
     expect(JSON.parse(rows[0].data!)).toMatchObject({ spaceId: SPACE, everyone: true });
   });
 
+  it("leaves out someone who is banned, even while their member row is still there", async () => {
+    await db.insert(bans).values({ id: "everyone-ban", spaceId: SPACE, pubkey: LUNA.pubkey, bannedBy: MARCUS.pubkey });
+    await processEvent(ping(MARCUS), own);
+    expect((await allRows()).map((r) => r.pubkey)).toEqual([SAGE.pubkey]);
+  });
+
   it("skips a member who muted the author", async () => {
     await ensureRelayEventsTable();
     await insertRelayEvent(signed(LUNA.secretKey, { kind: 10000, tags: [["p", MARCUS.pubkey]] }));
@@ -518,6 +547,7 @@ describe("kind 9 space mention through processEvent", () => {
       hostRelay: "wss://relay.test",
       createdAt: Date.now(),
     });
+    await db.insert(spaceMembers).values({ spaceId: SPACE, pubkey: LUNA.pubkey });
     await profileCacheService.upsert({
       pubkey: MARCUS.pubkey,
       createdAt: Math.floor(Date.now() / 1000),
@@ -546,6 +576,26 @@ describe("kind 9 space mention through processEvent", () => {
     await db.delete(notificationQueue).where(eq(notificationQueue.pubkey, LUNA.pubkey));
     await processEvent(chat, ext);
     expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+  });
+
+  // People keep mentioning someone after a ban; it must not keep buzzing them.
+  it("queues nothing for someone who is not in the space, or is banned from it", async () => {
+    await db.insert(spaces).values({ id: SPACE, name: "neon dungeon", hostRelay: "wss://relay.test", createdAt: Date.now() });
+    const mention = (content: string) =>
+      signed(MARCUS.secretKey, { kind: 9, tags: [["h", SPACE], ["p", LUNA.pubkey]], content });
+    await processEvent(mention("left already"), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+
+    await db.insert(spaceMembers).values({ spaceId: SPACE, pubkey: LUNA.pubkey });
+    const nowS = Math.floor(Date.now() / 1000);
+    // A ban counts even beside a membership row it failed to clear.
+    await db.insert(bans).values({ id: "emit-ban", spaceId: SPACE, pubkey: LUNA.pubkey, bannedBy: MARCUS.pubkey, expiresAt: nowS + 3600 });
+    await processEvent(mention("banned"), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+
+    await db.update(bans).set({ expiresAt: nowS - 1 }).where(eq(bans.id, "emit-ban"));
+    await processEvent(mention("back again"), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
   });
 });
 

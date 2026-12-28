@@ -80,6 +80,7 @@ describe("preferencesAllow (pure)", () => {
     releases: true,
     friendRequests: true,
     musicUpdates: true,
+    spaceReports: true,
     everyone: true,
     everyoneMutedSpaces: [] as string[],
     spaceMuteUntil: {} as Record<string, number | null>,
@@ -124,6 +125,10 @@ describe("preferencesAllow (pure)", () => {
     expect(preferencesAllow({ ...base, musicUpdates: false }, "music_update", undefined)).toBe(false);
     expect(preferencesAllow({ ...base, releases: false }, "music_update", undefined)).toBe(true);
     expect(preferencesAllow(base, "chat", { spaceId: "s1" })).toBe(true);
+    expect(preferencesAllow({ ...base, spaceReports: false }, "space_report", { spaceId: "s1" })).toBe(false);
+    expect(preferencesAllow({ ...base, chatMessages: false }, "space_report", { spaceId: "s1" })).toBe(true);
+    // The platform admins' own reports have no switch.
+    expect(preferencesAllow({ ...base, spaceReports: false }, "report", undefined)).toBe(true);
   });
 
   it("reposts have their own switch, off until a client turns it on", () => {
@@ -178,6 +183,8 @@ describe("preferencesAllow (pure)", () => {
     expect(preferencesAllow({ ...base, spaceModes: { s1: "mentions" } }, "chat", { spaceId: "s1" })).toBe(true);
     expect(preferencesAllow({ ...base, mutedSpaces: ["s1"] }, "chat", { spaceId: "s1" })).toBe(false);
     expect(preferencesAllow({ ...base, spaceModes: { s1: "nothing" } }, "chat", { spaceId: "s2" })).toBe(true);
+    expect(preferencesAllow({ ...base, spaceModes: { s1: "nothing" } }, "space_report", { spaceId: "s1" })).toBe(false);
+    expect(preferencesAllow({ ...base, spaceModes: { s1: "mentions" } }, "space_report", { spaceId: "s1" })).toBe(true);
   });
 });
 

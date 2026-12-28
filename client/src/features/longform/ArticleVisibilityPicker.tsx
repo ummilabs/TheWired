@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Globe, Users } from "lucide-react";
 import { useAppSelector } from "../../store/hooks";
+import { offersPosting, type MyRights } from "../spaces/postingLimits";
 import type { ArticleVisibility } from "./useArticleDraft";
 
 interface ArticleVisibilityPickerProps {
@@ -13,6 +14,10 @@ interface ArticleVisibilityPickerProps {
   /** Audience the article is pinned to because it holds images uploaded for
    *  it; the other option is disabled until they're removed. */
   lockedTo?: ArticleVisibility | null;
+  /** What the chosen space's settings let me post; null while unknown. */
+  rights?: MyRights | null;
+  /** Why I can't publish in the chosen channel, when I can't. */
+  blocked?: string | null;
 }
 
 const OPTIONS: { value: ArticleVisibility; label: string; icon: typeof Globe }[] = [
@@ -34,6 +39,8 @@ export function ArticleVisibilityPicker({
   channelId,
   onChannelIdChange,
   lockedTo,
+  rights = null,
+  blocked = null,
 }: ArticleVisibilityPickerProps) {
   const spaces = useAppSelector((s) => s.spaces.list);
   const allChannels = useAppSelector((s) => s.spaces.channels);
@@ -41,18 +48,22 @@ export function ArticleVisibilityPicker({
   // Only spaces you can post to: writable mode + a relay to publish to.
   const writableSpaces = spaces.filter((s) => s.mode === "read-write" && !!s.hostRelay);
 
-  const articleChannels = spaceId
+  const allArticles = spaceId
     ? (allChannels[spaceId] ?? []).filter((c) => c.type === "articles")
     : [];
+  // Those I can post in, and the one the article is in: it is never moved to
+  // another channel by itself.
+  const articleChannels = allArticles.filter((c) => c.id === channelId || offersPosting(rights, c));
 
   // When a space is chosen, resolve to a concrete articles channel (its default,
   // else the first) instead of an empty "no channel" state — so a space article
   // always carries a real channel tag.
   const articleChannelIds = articleChannels.map((c) => c.id).join(",");
   useEffect(() => {
-    if (value !== "space" || articleChannels.length === 0) return;
-    if (articleChannels.some((c) => c.id === channelId)) return;
-    const def = articleChannels.find((c) => c.isDefault) ?? articleChannels[0];
+    if (value !== "space" || allArticles.length === 0) return;
+    if (allArticles.some((c) => c.id === channelId)) return;
+    const open = articleChannels.length > 0 ? articleChannels : allArticles;
+    const def = open.find((c) => c.isDefault) ?? open[0];
     onChannelIdChange(def.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, spaceId, channelId, articleChannelIds]);
@@ -131,6 +142,12 @@ export function ArticleVisibilityPicker({
                 </option>
               ))}
             </select>
+          )}
+
+          {blocked && (
+            <p role="status" className="text-xs text-muted">
+              {blocked}
+            </p>
           )}
 
           <p className="text-[11px] leading-relaxed text-muted">

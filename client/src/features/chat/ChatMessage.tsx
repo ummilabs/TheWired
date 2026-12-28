@@ -41,6 +41,10 @@ interface ChatMessageProps {
   onModDelete: (eventId: string) => void;
   onEdit: (event: NostrEvent) => void;
   onJumpToMessage?: (eventId: string) => void;
+  /** Why I can't add reactions here, when I can't. */
+  reactionsBlocked?: string | null;
+  /** Something I did with this message didn't go through, and why. */
+  onError?: (reason: string) => void;
 }
 
 /** One message of a channel, or the line in the place of a muted one. */
@@ -68,6 +72,8 @@ function MessageRow({
   onModDelete,
   onEdit,
   onJumpToMessage,
+  reactionsBlocked = null,
+  onError,
 }: ChatMessageProps) {
   const { profile } = useProfile(event.pubkey);
   const flagged = withEditTags(event, editTags);
@@ -106,9 +112,12 @@ function MessageRow({
         target: { eventId: event.id, pubkey: event.pubkey, kind: event.kind },
         content,
         space: activeSpace,
-      }).catch((err) => console.error("[reactions] toggle failed", err));
+      }).catch((err) => {
+        console.error("[reactions] toggle failed", err);
+        onError?.(err instanceof Error ? err.message : "Couldn't add that reaction.");
+      });
     },
-    [myPubkey, event.id, event.pubkey, event.kind, activeSpace],
+    [myPubkey, event.id, event.pubkey, event.kind, activeSpace, onError],
   );
 
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
@@ -155,14 +164,16 @@ function MessageRow({
             <span className="text-[10px] text-faint italic">(edited)</span>
           )}
           <div className="ml-auto flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-            <button
-              ref={reactionBtnRef}
-              onClick={() => setShowReactionPicker((prev) => !prev)}
-              className="text-xs text-muted hover:text-primary-soft"
-              title="React"
-            >
-              <SmilePlus size={14} />
-            </button>
+            {!reactionsBlocked && (
+              <button
+                ref={reactionBtnRef}
+                onClick={() => setShowReactionPicker((prev) => !prev)}
+                className="text-xs text-muted hover:text-primary-soft"
+                title="React"
+              >
+                <SmilePlus size={14} />
+              </button>
+            )}
             <button
               onClick={() => openZap({ recipientPubkey: event.pubkey, event })}
               className="text-xs text-muted hover:text-yellow-400"
@@ -170,12 +181,13 @@ function MessageRow({
             >
               <Zap size={14} />
             </button>
-            {showReactionPicker && (
+            {showReactionPicker && !reactionsBlocked && (
               <ReactionPicker
                 targetEventId={event.id}
                 targetPubkey={event.pubkey}
                 targetKind={event.kind}
                 anchorRef={reactionBtnRef}
+                onError={onError}
                 onClose={() => setShowReactionPicker(false)}
               />
             )}
@@ -203,6 +215,7 @@ function MessageRow({
         <ReactionPills
           pills={reactions}
           onToggle={myPubkey ? handlePillToggle : undefined}
+          addBlocked={reactionsBlocked}
           className="mt-1"
         />
       </div>

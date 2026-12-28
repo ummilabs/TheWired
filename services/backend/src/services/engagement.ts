@@ -15,6 +15,7 @@ import { SQL_NOT_MOVED, SQL_NOT_UNLISTED } from "../lib/musicListing.js";
 import { ESTABLISHED_AFTER_HOURS, TRENDING } from "../lib/ranking/params.js";
 import type { EngagedPost, NewPost } from "../lib/ranking/trending.js";
 import { parseZapClaim } from "../lib/ranking/zapClaim.js";
+import { notBanned } from "./spaceStanding.js";
 import { suspensionService } from "./suspensionService.js";
 
 export interface Window {
@@ -29,14 +30,6 @@ const textList = (values: string[]) => sql`jsonb_array_elements_text(${JSON.stri
 export async function notSuspended(pubkey: SQL): Promise<SQL> {
   const suspended = await suspensionService.suspendedSet();
   return sql`${pubkey} NOT IN (SELECT ${textList([...suspended])})`;
-}
-
-/** SQL: `pubkey` is not banned from the space. A ban that has run out is none. */
-export function notBanned(spaceId: SQL, pubkey: SQL): SQL {
-  return sql`NOT EXISTS (
-    SELECT 1 FROM app.bans ban
-    WHERE ban.space_id = ${spaceId} AND ban.pubkey = ${pubkey}
-      AND (ban.expires_at IS NULL OR ban.expires_at > EXTRACT(EPOCH FROM NOW())))`;
 }
 
 /**

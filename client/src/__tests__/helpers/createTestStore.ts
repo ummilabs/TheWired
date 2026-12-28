@@ -28,6 +28,7 @@ import { feedPrefsSlice } from "@/store/slices/feedPrefsSlice";
 import { aiSlice } from "@/store/slices/aiSlice";
 import { spaceE2eeSlice } from "../../store/slices/spaceE2eeSlice";
 import { mediaPrefsSlice } from "@/store/slices/mediaPrefsSlice";
+import { spacePostsSlice } from "@/store/slices/spacePostsSlice";
 import { onboardingSlice } from "@/features/onboarding/onboardingSlice";
 import type { RootState } from "@/store";
 
@@ -59,6 +60,7 @@ const appReducer = combineReducers({
   ai: aiSlice.reducer,
   mediaPrefs: mediaPrefsSlice.reducer,
   spaceE2ee: spaceE2eeSlice.reducer,
+  spacePosts: spacePostsSlice.reducer,
   onboarding: onboardingSlice.reducer,
 });
 

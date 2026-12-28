@@ -8,7 +8,7 @@ import type { Space } from "@/types/space";
 import { login } from "@/store/slices/identitySlice";
 import { setSpaces } from "@/store/slices/spacesSlice";
 
-const getSigner = vi.fn(() => null);
+const getSigner = vi.hoisted(() => vi.fn(() => null));
 vi.mock("@/lib/nostr/loginFlow", () => ({ getSigner }));
 const signed = (e: UnsignedEvent, id: string): NostrEvent => ({ ...e, id, sig: "0".repeat(128) });
 vi.mock("@/lib/nostr/publish", () => ({

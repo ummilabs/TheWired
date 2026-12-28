@@ -45,7 +45,7 @@ function makeState({
   hiddenPubkeys = [],
 }: StateOpts = {}): RootState {
   return {
-    spaces: { activeSpaceId: FRIENDS_FEED_ID },
+    spaces: { activeSpaceId: FRIENDS_FEED_ID, list: [] },
     events: {
       spaceFeeds: {
         [`${FRIENDS_FEED_ID}:notes`]: noteIds,

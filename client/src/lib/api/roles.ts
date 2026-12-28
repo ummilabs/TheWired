@@ -145,6 +145,9 @@ export async function fetchMyPermissions(spaceId: string): Promise<string[]> {
 }
 
 export interface ChannelPermissionsBatch {
+  /** The creator, or a holder of an admin role: no channel or role setting
+   *  limits them. An older server doesn't say. */
+  isAdmin?: boolean;
   spacePermissions: string[];
   channelOverrides: Record<string, { allow: string[]; deny: string[] }>;
 }

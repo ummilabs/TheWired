@@ -14,3 +14,7 @@ export function onRefusal(listener: RefusalListener): void {
 export const noteRefusal: RefusalListener = (eventId, reason, relayUrl) => {
   for (const listener of listeners) listener(eventId, reason, relayUrl);
 };
+
+/** The bell's entry about a release that no relay has taken: one of each per
+ *  version. Removed before it is there, it isn't added any more. */
+export const unpublishedId = (state: string, eventId: string): string => `unpublished-${state}-${eventId}`;

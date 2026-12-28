@@ -602,7 +602,7 @@ Custom channels, roles/permissions, moderation tools, Space Settings UI, encrypt
 - Channel CRUD: `spaceChannels` table + `channelService` (list, create, update, delete, reorder, seed defaults)
 - Role CRUD: `roleService` (list, create, update, delete, reorder, assign, remove, seed defaults, channel overrides, effective permissions)
 - Moderation CRUD: `moderationService` (ban, unban, mute, unmute, kick, list active bans/mutes)
-- `permissionService` updated: checks bans (auto-deny all) and mutes (auto-deny SEND_MESSAGES) before role permissions
+- `permissionService` updated: checks bans (auto-deny all) and mutes (auto-deny everything but viewing and listening) before role permissions
 - Routes registered under `/spaces/:spaceId/channels`, `/spaces/:spaceId/roles`, `/spaces/:spaceId/moderation`
 - Design constraint: feed-type channels (notes, media, articles, music) limited to one per space; chat channels allow multiples
 
@@ -824,7 +824,7 @@ Work that shipped after the phase plan above was written.
 - Space edits persist and admin changes sync across clients; space admins manage feed sources; moderator deletes (kind:9005) are offered only where peers apply them
 
 **Trust, safety & platform**
-- **User reports** (NIP-56 events + in-app), admin review queue, platform suspensions and restores, operator CLI (`pnpm reports:*`)
+- **User reports** (NIP-56 events + in-app), admin review queue, platform suspensions and restores, operator CLI (`pnpm reports:*`): [docs/MODERATION.md](./docs/MODERATION.md)
 - **Account deletion**
 - Open Graph share pages for music and profile links
 - Legal pages on the landing site (privacy, terms, DMCA, community guidelines)
@@ -838,14 +838,14 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 **Shipped**
 - **Right-panel preview:** clicking a space opens a preview with Join / Go to Space (the relay preview went away with the Relays tab)
 - **Listing request UI:** Space Settings → General → Discovery (category, submit, pending/listed state). The admin review UI is still missing.
-- **Audit log:** moderation actions in the Space Settings Moderation tab. Unmute and role changes are not logged yet.
+- **Limits on channels and roles:** admin-only channels, slow mode and the rights to send, attach files, react and read back are held by the relay, and the composer says why and until when ([docs/MODERATION.md](./docs/MODERATION.md#limits-on-channels-and-roles))
+- **Audit log:** moderation actions, moderator deletes, voice actions and role changes in the Space Settings Moderation tab ([docs/MODERATION.md](./docs/MODERATION.md))
 
 **Partial**
 - **Join from Discover:** only from the preview panel; list rows have no Join button or joined badge
 - **People segment:** NIP-05 browse, search and follow. No starter packs (kind:39089) or 2-hop follow suggestions.
 - **Trending / personalized feeds:** trending has UI for music and posts; the `/feeds/personalized` endpoint has none
 - **NIP-77 negentropy:** relay and client support it, but only the DM inbox uses it; channel and feed reconnects don't
-- **Announcement channels:** the `admin_only` flag, badge and read filter exist; posting is not enforced on the relay or in the composer
 - **Custom emoji per space:** the picker, emoji reactions and emoji tags on send work, but the emoji-set subscription and `EmojiSetManager` are not mounted
 - **NIP-53:** voice/video channels subscribe to live chat, but there's no UI for it; no live-stream channel or player UI either
 
@@ -856,7 +856,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 - **Command palette (Cmd+K):** global search overlay
 - **Pinned messages panel:** only a backend `POST /spaces/:id/pin` stub exists
 - **Auto-mod:** keyword filters, spam detection
-- **Anti-raid protection:** join-rate limits, lockdown. Slow mode is displayed but not enforced.
+- **Anti-raid protection:** join-rate limits, lockdown
 - **Forum-style threads**
 
 ### Phase 14: Monetization & Ecosystem -- TODO

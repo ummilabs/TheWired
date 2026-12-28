@@ -5,6 +5,7 @@ import { startLockedInterval } from "../lib/workerLock.js";
 import { channelService } from "../services/channelService.js";
 import { livekitService } from "../services/livekitService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
+import { voiceModeration } from "../services/voiceModeration.js";
 
 const INTERVAL_MS = 60_000;
 
@@ -76,6 +77,8 @@ export function createTemporaryChannelSweep(): (now?: number) => Promise<number>
       }
       emptySince.delete(id);
       removed++;
+      // One that was opened in this very moment ends with its channel.
+      voiceModeration.channelDeleted(spaceId, id);
       console.log(`[voice] removed temporary channel ${id} of space ${spaceId}`);
       notifySpaceChanged(spaceId, "channels");
     }

@@ -7,10 +7,12 @@ import { selectChatMessages } from "./chatSelectors";
 import { parseChannelIdPart } from "../spaces/spaceSelectors";
 import { buildChatMessage, buildDeletionEvent, buildModDeletionEvent, buildChatEditEvent, buildPollEvent, type AttachmentMeta } from "../../lib/nostr/eventBuilder";
 import { signAndPublish, signWithAccount } from "../../lib/nostr/publish";
+import { wasRefused } from "../../lib/nostr/spaceVerdicts";
 import { relayManager } from "../../lib/nostr/relayManager";
 import { deleteEvent, putEvent } from "../../lib/db/eventStore";
 import { hostVerdict, modDeleteRefusal } from "./modDelete";
 import { removePoll } from "../../store/slices/pollsSlice";
+import { addRefusedPost, dropRefusedPost, type RefusedPost } from "../../store/slices/spacePostsSlice";
 import { updateUserState } from "../../lib/db/userStateStore";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { PollDraft } from "../polls/PollComposer";
@@ -22,6 +24,8 @@ const sealForSpace: typeof import("../spaces/e2ee/sealedChat").sealForSpace = as
 
 /** 15 minutes in seconds */
 const EDIT_WINDOW_SECONDS = 15 * 60;
+
+const NO_REFUSED: RefusedPost[] = [];
 
 /** A message on its way out, shown in the conversation it was written in. */
 interface PendingMessage {
@@ -53,12 +57,15 @@ export function useChat() {
 
   // One view shows every channel in turn. What is being sent, answered or
   // edited belongs to the channel it was started in, and waits there.
-  const conversation = `chat:${activeChannelId ?? activeSpaceId}`;
+  const channelKey = activeChannelId ?? activeSpaceId;
+  const conversation = `chat:${channelKey}`;
   const [allPending, setPendingMessages] = useState<PendingMessage[]>([]);
   const pendingMessages = useMemo(
     () => allPending.filter((m) => m.conversation === conversation),
     [allPending, conversation],
   );
+  // What the space's relay refused here (lib/nostr/spaceVerdicts.ts).
+  const refusedPosts = useAppSelector((s) => (channelKey ? s.spacePosts.refused[channelKey] : undefined) ?? NO_REFUSED);
   const [replyTo, setReplyTo] = useRetainedState<{
     eventId: string;
     pubkey: string;
@@ -141,10 +148,12 @@ export function useChat() {
           );
 
           // Add to store — index by channel composite key for per-channel scoping
-          dispatch(addEvent(signed));
-          dispatch(
-            indexChatMessage({ groupId: activeChannelId ?? activeSpaceId, eventId: signed.id }),
-          );
+          if (!wasRefused(signed.id)) {
+            dispatch(addEvent(signed));
+            dispatch(
+              indexChatMessage({ groupId: activeChannelId ?? activeSpaceId, eventId: signed.id }),
+            );
+          }
         }
       } catch (err) {
         console.error("[chat] sendMessage failed", err);
@@ -189,6 +198,31 @@ export function useChat() {
     },
     [pubkey, activeSpaceId, activeChannelId, relayTargets],
   );
+
+  /** Send something the relay refused once more: the same words, tags and
+   *  files, dated now. It may be refused again, and then it is back. */
+  const resendRefused = useCallback(
+    async (post: RefusedPost) => {
+      if (!pubkey || !activeSpaceId || !channelKey) return;
+      const { id, kind, tags, content } = post.event;
+      const unsigned = { pubkey, kind, tags, content, created_at: Math.floor(Date.now() / 1000) };
+      dispatch(dropRefusedPost(id));
+      try {
+        for (const url of relayTargets) relayManager.connect(url, "read+write");
+        await signAndPublish(
+          encrypted ? await sealForSpace(unsigned, activeSpaceId) : unsigned,
+          relayTargets.length ? relayTargets : undefined,
+        );
+      } catch (err) {
+        // Not signed, so not sent either: nothing written may get lost.
+        dispatch(addRefusedPost({ channelKey, post }));
+        throw err;
+      }
+    },
+    [pubkey, activeSpaceId, channelKey, relayTargets, encrypted, dispatch],
+  );
+
+  const discardRefused = useCallback((eventId: string) => dispatch(dropRefusedPost(eventId)), [dispatch]);
 
   /** Hide a message locally (delete for me) */
   const deleteMessageForMe = useCallback(
@@ -281,8 +315,10 @@ export function useChat() {
           return;
         }
         const signed = await signAndPublish(unsigned, relayTargets.length ? relayTargets : undefined);
-        dispatch(addEvent(signed));
-        dispatch(indexEditedMessage({ originalId: originalEvent.id, editEventId: signed.id }));
+        if (!wasRefused(signed.id)) {
+          dispatch(addEvent(signed));
+          dispatch(indexEditedMessage({ originalId: originalEvent.id, editEventId: signed.id }));
+        }
       } catch (err) {
         setEditingMessage((now) => now ?? editingMessage);
         throw err;
@@ -320,6 +356,9 @@ export function useChat() {
     conversation,
     messages,
     pendingMessages,
+    refusedPosts,
+    resendRefused,
+    discardRefused,
     replyTo,
     setReplyTo,
     sendMessage,

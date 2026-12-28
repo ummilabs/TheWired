@@ -177,7 +177,9 @@ async fn prepare_test_pool() -> Result<PgPool, String> {
                 type TEXT NOT NULL,
                 label TEXT NOT NULL DEFAULT '',
                 position INTEGER NOT NULL DEFAULT 0,
-                is_default BOOLEAN NOT NULL DEFAULT false
+                is_default BOOLEAN NOT NULL DEFAULT false,
+                admin_only BOOLEAN NOT NULL DEFAULT false,
+                slow_mode_seconds INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE app.space_roles (
                 id TEXT PRIMARY KEY,
@@ -211,6 +213,14 @@ async fn prepare_test_pool() -> Result<PgPool, String> {
                 pubkey TEXT NOT NULL,
                 banned_by TEXT NOT NULL,
                 expires_at BIGINT
+            );
+            CREATE TABLE app.timed_mutes (
+                id TEXT PRIMARY KEY,
+                space_id TEXT NOT NULL REFERENCES app.spaces(id) ON DELETE CASCADE,
+                pubkey TEXT NOT NULL,
+                channel_id TEXT,
+                muted_by TEXT NOT NULL,
+                expires_at BIGINT NOT NULL
             );
             -- The account tables the community author set reads (db/community.rs).
             CREATE TABLE app.nip05_identities (
@@ -279,6 +289,7 @@ async fn truncate_all(pool: &PgPool) -> sqlx::Result<()> {
             relay.deleted_addresses,
             relay.vanished,
             relay.community_authors,
+            relay.slow_mode_posts,
             app.nip05_identities,
             app.push_devices,
             app.retired_space_ids,
@@ -289,6 +300,7 @@ async fn truncate_all(pool: &PgPool) -> sqlx::Result<()> {
             app.space_roles,
             app.space_channels,
             app.bans,
+            app.timed_mutes,
             app.spaces
         RESTART IDENTITY CASCADE;
         "#,
@@ -597,6 +609,7 @@ pub fn make_app_state_on(db: Db, tweak: impl FnOnce(&mut Config)) -> (Arc<AppSta
         ip_last_connect: std::sync::Mutex::new(Default::default()),
         metrics: Default::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
+        dropped_wraps: Default::default(),
         community: std::sync::RwLock::new(None),
         runtime: Default::default(),
     };
