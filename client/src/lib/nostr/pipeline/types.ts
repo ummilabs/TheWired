@@ -20,7 +20,7 @@ export interface EventPipelineDeps {
   decryptQueue: {
     submit(event: NostrEvent): boolean;
     clear(): void;
-    setHandler(handler: (event: NostrEvent) => Promise<void> | void): void;
+    setHandler(handler: (event: NostrEvent) => Promise<false | void> | void): void;
   };
 }
 

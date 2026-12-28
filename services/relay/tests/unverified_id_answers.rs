@@ -15,9 +15,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::Mutex;
 
 /// The kind the test relay lists in `RELAY_BLOCKED_KINDS`.
 const BLOCKED_KIND: i32 = 20000;
@@ -90,12 +91,12 @@ impl Answer {
     }
 }
 
-async fn relay() -> (Arc<AppState>, broadcast::Sender<Event>) {
+async fn relay() -> (Arc<AppState>, LiveSender) {
     make_app_state_with(unreachable_pool().await, |c| c.blocked_kinds = [BLOCKED_KIND].into())
 }
 
 /// The raw frames the relay answers `msg` with, exactly as they go on the wire.
-async fn answer(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, msg: &str) -> Vec<String> {
+async fn answer(state: &Arc<AppState>, tx: &LiveSender, msg: &str) -> Vec<String> {
     let subs = Arc::new(Mutex::new(SubscriptionManager::new()));
     let mut authed: Option<String> = None;
     let mut memberships = HashSet::new();

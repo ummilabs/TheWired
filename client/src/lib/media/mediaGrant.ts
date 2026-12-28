@@ -9,8 +9,11 @@ import { getApiBaseUrl } from "@/lib/api/client";
 import { buildAuthHeaders } from "@/lib/api/nip98";
 
 const WEEK_SEC = 604_800;
-/** A failed mint isn't retried from render paths for this long. */
+/** A failed mint isn't retried from render paths for this long. While a view
+ *  uses the grant, a timer retries: a view on screen may not render again. The
+ *  wait doubles with each failure in a row, up to the maximum. */
 const FAILURE_BACKOFF_MS = 30_000;
+const FAILURE_BACKOFF_MAX_MS = 480_000;
 /** `forceRefresh` after a load error re-mints at most this often. */
 const FORCE_REFRESH_MIN_MS = 30_000;
 
@@ -23,6 +26,8 @@ let grant: Grant | null = null;
 let inflight: Promise<string | null> | null = null;
 let lastMintAt = 0;
 let failedAt = 0;
+let failures = 0;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
 /** Bumped on clear: a mint started for a previous account is discarded. */
 let generation = 0;
 let version = 0;
@@ -48,6 +53,22 @@ export function grantNeedsRefresh(exp: number, now: number = nowSec()): boolean 
   return exp < currentGrantExp(now);
 }
 
+function stopRetrying(): void {
+  failures = 0;
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = null;
+}
+
+function retryLater(): void {
+  if (retryTimer) clearTimeout(retryTimer);
+  const wait = Math.min(FAILURE_BACKOFF_MS * 2 ** failures, FAILURE_BACKOFF_MAX_MS);
+  failures++;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (listeners.size > 0) void startMint();
+  }, wait);
+}
+
 async function mint(): Promise<string | null> {
   const gen = generation;
   const url = `${getApiBaseUrl()}/media-grant`;
@@ -62,10 +83,14 @@ async function mint(): Promise<string | null> {
     grant = { token: body.token, exp: body.exp };
     lastMintAt = Date.now();
     failedAt = 0;
+    stopRetrying();
     notify();
     return grant.token;
   } catch {
-    if (gen === generation) failedAt = Date.now();
+    if (gen === generation) {
+      failedAt = Date.now();
+      retryLater();
+    }
     return null;
   }
 }
@@ -120,6 +145,7 @@ export function clearMediaGrant(): void {
   inflight = null;
   lastMintAt = 0;
   failedAt = 0;
+  stopRetrying();
   notify();
 }
 

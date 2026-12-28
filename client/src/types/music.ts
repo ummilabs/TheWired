@@ -29,6 +29,9 @@ export interface MusicTrack {
   /** Holders of the shared project key (`owner` p-tags); the first started it.
    *  Empty on a personal release. */
   owners?: string[];
+  /** Pubkeys on p-tags without a role (events older than roles). Shown as
+   *  featured; unlike a `featured` credit they may open the release. */
+  legacyGrants?: string[];
   albumRef?: string; // addressable ID of parent album
   duration?: number; // seconds
   genre?: string;
@@ -53,6 +56,10 @@ export interface MusicTrack {
    * `/music/access` instead of trusting `visibility`.
    */
   accessUnknown?: boolean;
+  /** Private, with its details NIP-44 encrypted in the event. A private
+   *  release without this has clear tags, and only the relays keep it private.
+   *  An edit keeps the form (sharedKey/releaseEdit.ts). */
+  encrypted?: boolean;
   sharingDisabled?: boolean;
   /**
    * False when the event carries `["catalog","none"]`: a real, playable, public
@@ -82,6 +89,8 @@ export interface MusicAlbum {
   /** Holders of the shared project key (`owner` p-tags); the first started it.
    *  Empty on a personal release. */
   owners?: string[];
+  /** See MusicTrack.legacyGrants. */
+  legacyGrants?: string[];
   projectType: ProjectType;
   imageUrl?: string;
   blurhash?: string;
@@ -99,6 +108,8 @@ export interface MusicAlbum {
   /** Every `h` tag on the event — an album may be shared into several spaces. */
   spaceIds: string[];
   channelId?: string;
+  /** See MusicTrack.encrypted. */
+  encrypted?: boolean;
   sharingDisabled?: boolean;
   revisionSummary?: string;
 }
@@ -196,12 +207,17 @@ export interface MusicAnnotation {
   label?: AnnotationLabel;
   /** Custom label text when label is "custom" */
   customLabel?: string;
-  /** Whether this annotation is private (only visible to the author) */
+  /** Kept from the public (a `visibility` tag): only the author and `viewers`
+   *  see it. */
   isPrivate: boolean;
+  /** Who else a private annotation is for (its `p` tags). */
+  viewers?: string[];
   /** Whether this annotation is pinned to the top */
   isPinned: boolean;
-  /** Space ID if this annotation is space-scoped */
-  spaceId?: string;
+  /** The spaces a space-scoped annotation is for (its `h` tags). */
+  spaceIds?: string[];
+  /** The channel it belongs to: members who can't open that one don't get it. */
+  channelId?: string;
   createdAt: number;
 }
 

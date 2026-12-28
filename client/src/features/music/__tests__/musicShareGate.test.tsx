@@ -4,8 +4,9 @@
  * it is for public releases only; the modal refuses gated ones too.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, screen, fireEvent, waitFor } from "@testing-library/react";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
+import { setUserEmojis } from "@/store/slices/emojiSlice";
 import { login } from "@/store/slices/identitySlice";
 import { lunaVega } from "@/__tests__/fixtures/testUsers";
 import type { MusicTrack, MusicVisibility } from "@/types/music";
@@ -86,9 +87,14 @@ describe("player-bar Share", () => {
 });
 
 describe("MusicPostModal backstop", () => {
+  const onClose = vi.fn();
   function open(visibility: MusicVisibility) {
-    const view = renderWithProviders(<MusicPostModal open onClose={vi.fn()} target={target(visibility)} />);
-    view.store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
+    onClose.mockClear();
+    const view = renderWithProviders(<MusicPostModal open onClose={onClose} target={target(visibility)} />);
+    act(() => {
+      view.store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
+      view.store.dispatch(setUserEmojis([{ shortcode: "parrot", url: "https://emoji.test/parrot.gif" }]));
+    });
     const box = screen.getByPlaceholderText("Say something about this track...");
     fireEvent.change(box, { target: { value: "listen to this" } });
     return box;
@@ -101,6 +107,26 @@ describe("MusicPostModal backstop", () => {
     const note = signAndPublish.mock.calls[0][0] as { kind: number; content: string };
     expect(note.kind).toBe(1);
     expect(note.content).toContain("nostr:naddr1");
+  });
+
+  it("posts words that only look like they name someone", async () => {
+    const box = open("public");
+    fireEvent.change(box, { target: { value: "out @noon" } });
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(signAndPublish).toHaveBeenCalledTimes(1));
+    expect((signAndPublish.mock.calls[0][0] as { content: string }).content).toMatch(/^out @noon\n/);
+  });
+
+  it("closes a list of emojis with Escape, and not the dialog", () => {
+    const box = open("public");
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value: "so :par" } });
+    fireEvent.keyUp(box, { key: "r" });
+    expect(screen.getByText(":parrot:")).toBeInTheDocument();
+    fireEvent.keyDown(box, { key: "Escape" });
+    fireEvent.keyUp(box, { key: "Escape" });
+    expect(screen.queryByText(":parrot:")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it.each(["private", "space"] as const)("refuses to post a %s release, even from the keyboard", async (visibility) => {

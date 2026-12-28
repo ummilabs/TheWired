@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import { X, GripVertical } from "lucide-react";
 import { useAppSelector, useAppDispatch } from "@/store/hooks";
 import { removeFromQueue, reorderQueue, setCurrentTrack } from "@/store/slices/musicSlice";
+import { CoverImage } from "./CoverImage";
 import { getTrackImage } from "./trackImage";
 import { useResolvedArtist } from "./useResolvedArtist";
 import type { MusicTrack } from "@/types/music";
@@ -139,7 +140,7 @@ export function QueueContent() {
               onMouseDown={(e) => handleGripMouseDown(e, idx)}
             />
             {imageUrl ? (
-              <img
+              <CoverImage
                 src={imageUrl}
                 alt=""
                 className="h-8 w-8 shrink-0 rounded object-cover"

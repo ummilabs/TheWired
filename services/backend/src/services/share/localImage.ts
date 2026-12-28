@@ -26,9 +26,10 @@ import { eq } from "drizzle-orm";
 import { config } from "../../config.js";
 import { db } from "../../db/connection.js";
 import { blobs } from "../../db/schema/blobs.js";
-import { decodeBytes, inspectRaster } from "../../lib/rasterGuard.js";
+import { decodeBytes, inspectRaster, pixelStreamFits } from "../../lib/rasterGuard.js";
 import { authorizeBlobRead } from "../blobReadAccess.js";
 
+const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 const BLOB_PATH = /^\/([0-9a-f]{64})(?:\.[a-z0-9]{1,5})?$/;
 /** Larger originals are skipped rather than read into memory. */
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -73,7 +74,7 @@ export function ownBlobSha(url: string | null | undefined): string | null {
 
 /** Would `GET /<sha>` with no token and no viewer serve this blob, cacheably?
  *  Rejects when the database can't be asked. */
-async function servedToAnyone(sha: string, original: string): Promise<boolean> {
+async function servedToAnyone(sha: string): Promise<boolean> {
   const [row] = await db.select({ sha256: blobs.sha256 }).from(blobs).where(eq(blobs.sha256, sha)).limit(1);
   if (!row) return false;
   const access = await authorizeBlobRead(sha, {});
@@ -81,7 +82,7 @@ async function servedToAnyone(sha: string, original: string): Promise<boolean> {
   // shared cache, and a card is one.
   if (!access.ok || access.gated) return false;
   // The route answers 404 without the original, whatever variants are left.
-  return stat(original).then((s) => s.isFile(), () => false);
+  return stat(join(BLOB_DIR, sha)).then((s) => s.isFile(), () => false);
 }
 
 async function readCapped(path: string): Promise<Buffer | null> {
@@ -105,6 +106,7 @@ async function fitted(buf: Buffer, box: PictureBox): Promise<Buffer | null> {
   if (width * height > MAX_INPUT_PIXELS) return null;
   if (Math.max(width, height) > MAX_ASPECT * Math.min(width, height)) return null;
   if (decodeBytes(info, size) > MAX_DECODE_BYTES) return null;
+  if (!(await pixelStreamFits(info))) return null;
   // rasterGuard has left the colour profile out. `ignoreIcc` is the second
   // lock: should one ever get past it, the colour engine still isn't run.
   return sharp(info.data, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", sequentialRead: true, ignoreIcc: true })
@@ -118,18 +120,23 @@ async function fitted(buf: Buffer, box: PictureBox): Promise<Buffer | null> {
 }
 
 /**
- * A data: URI for one of our blob URLs, sized for `box`, or null: not ours,
- * not public, missing, too big (bytes or pixels), or not a JPEG/PNG. Prefers
- * the 1024 px JPEG a music cover gets on upload. Rejects only when the
- * database can't be asked whether the blob is public.
+ * The sha256 of the picture `url` names, if it is one of our own blobs and the
+ * blob route would serve it to anyone; otherwise null. Rejects when the
+ * database can't be asked.
  */
-export async function localImage(url: string | null | undefined, box: PictureBox): Promise<string | null> {
+export async function publicPicture(url: string | null | undefined): Promise<string | null> {
   const sha = ownBlobSha(url);
-  if (!sha) return null;
-  const dir = resolve(process.cwd(), config.blobDir);
-  const original = join(dir, sha);
-  if (!(await servedToAnyone(sha, original))) return null;
-  for (const path of [join(dir, "covers", sha, "1024.jpg"), original]) {
+  return sha && (await servedToAnyone(sha)) ? sha : null;
+}
+
+/**
+ * The blob `sha` as a data: URI sized for `box`, or null: missing, too big
+ * (bytes or pixels), or not a JPEG/PNG. Prefers the 1024 px JPEG a music cover
+ * gets on upload. Draws whatever it is given, so only a sha that
+ * `publicPicture` has just answered belongs here.
+ */
+export async function drawPicture(sha: string, box: PictureBox): Promise<string | null> {
+  for (const path of [join(BLOB_DIR, "covers", sha, "1024.jpg"), join(BLOB_DIR, sha)]) {
     const buf = await readCapped(path);
     if (!buf) continue;
     // A copy that fails to decode is skipped; the other one may be drawn.

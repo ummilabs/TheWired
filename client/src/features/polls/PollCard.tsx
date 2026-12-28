@@ -2,7 +2,9 @@ import { useMemo, useState, useCallback } from "react";
 import { BarChart3, Check, Clock, Loader2 } from "lucide-react";
 import { useAppSelector } from "../../store/hooks";
 import { tallyPoll } from "../../store/slices/pollsSlice";
+import { useWrittenRelease } from "../../components/content/MutedRelease";
 import { Avatar } from "../../components/ui/Avatar";
+import { useMutedBy } from "../../hooks/useMutedBy";
 import { useProfile } from "../profile/useProfile";
 import { parsePollEvent, type PollOption } from "./pollParser";
 import { useVote, usePollRelays } from "./useVote";
@@ -285,6 +287,9 @@ function PollOptionRow({
   onClick,
 }: PollOptionRowProps) {
   const pct = totalVoters > 0 ? Math.round((count / totalVoters) * 100) : 0;
+  // For a track the reader muted, the option keeps the poll's own words.
+  const { trackRef: ref } = option;
+  const muted = useMutedBy(useWrittenRelease(ref ? `${ref.kind}:${ref.pubkey}:${ref.identifier}` : ""));
 
   // div-with-role instead of <button>: track chips nest their own play button
   return (
@@ -341,7 +346,7 @@ function PollOptionRow({
         )}
 
         {/* Label / track chip */}
-        {option.trackRef ? (
+        {option.trackRef && !muted ? (
           <PollTrackChip trackRef={option.trackRef} fallbackLabel={option.label} />
         ) : (
           <span

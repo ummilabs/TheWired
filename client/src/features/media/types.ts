@@ -2,8 +2,11 @@ import type { TileSource, TileFit, VoiceLayoutState } from "@/types/calling";
 
 /** One tile on the stage: a participant's camera or screen share. */
 export interface MediaTileModel {
-  /** `${pubkey}:${source}` */
+  /** `${identity}:${source}` */
   id: string;
+  /** LiveKit identity of the participant (one device of the person). */
+  identity: string;
+  /** The person: whose name, picture and volume this is. */
   pubkey: string;
   source: TileSource;
   isLocal: boolean;
@@ -23,6 +26,6 @@ export interface MediaTileModel {
   encrypted?: boolean;
 }
 
-export const tileId = (pubkey: string, source: TileSource): string => `${pubkey}:${source}`;
+export const tileId = (identity: string, source: TileSource): string => `${identity}:${source}`;
 
 export type { TileSource, TileFit, VoiceLayoutState };

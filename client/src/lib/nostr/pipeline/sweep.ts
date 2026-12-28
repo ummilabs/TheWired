@@ -1,13 +1,15 @@
-/** Pure: pick the ids to evict. `ids` MUST be oldest-first (the entity adapter
- *  keeps them sorted by created_at asc). Returns the oldest ids NOT referenced by
- *  any secondary index (or the editedMessages map), capped at the amount needed to
- *  reach `target`. Exported for tests. Returns [] when at/under `softCap`. */
+/** Pure: pick the ids to evict. Returns the oldest ids (by `createdAt`, oldest
+ *  first) NOT referenced by any secondary index (or the editedMessages map),
+ *  capped at the amount needed to reach `target`. `ids` may be in any order: the
+ *  entity store keeps arrival order, and only the unreferenced ids are sorted.
+ *  Exported for tests. Returns [] when at/under `softCap`. */
 export function computeSweep(
   ids: readonly string[],
   indices: ReadonlyArray<Record<string, string[]>>,
   editedMessages: Record<string, string>,
   softCap: number,
   target: number,
+  createdAt: (id: string) => number,
 ): string[] {
   if (ids.length <= softCap) return [];
   const referenced = new Set<string>();
@@ -23,9 +25,8 @@ export function computeSweep(
     referenced.add(editedMessages[originalId]);
   }
   const need = ids.length - target;
-  const evict: string[] = [];
-  for (let i = 0; i < ids.length && evict.length < need; i++) {
-    if (!referenced.has(ids[i])) evict.push(ids[i]);
-  }
-  return evict;
+  return ids
+    .filter((id) => !referenced.has(id))
+    .sort((a, b) => createdAt(a) - createdAt(b))
+    .slice(0, need);
 }

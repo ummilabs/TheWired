@@ -36,7 +36,7 @@ export function LoginScreen() {
   };
 
   return (
-    <div className="relative flex h-screen items-center justify-center overflow-hidden bg-grid">
+    <main className="relative flex h-screen items-center justify-center overflow-hidden bg-grid">
       {/* Ambient glow */}
       <div className="pointer-events-none absolute inset-0 bg-ambient opacity-60" />
 
@@ -47,9 +47,9 @@ export function LoginScreen() {
           </div>
         </div>
 
-        <h2 className="mb-2 text-xl font-semibold text-heading">
+        <h1 className="mb-2 text-xl font-semibold text-heading">
           Welcome to The Wired
-        </h2>
+        </h1>
         <p className="mb-6 text-sm text-soft">
           Connect with your Nostr identity to get started
         </p>
@@ -166,6 +166,6 @@ export function LoginScreen() {
                 : "No signer detected. Install a NIP-07 extension or use the desktop app."}
         </p>
       </div>
-    </div>
+    </main>
   );
 }

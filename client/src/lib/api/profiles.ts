@@ -2,6 +2,10 @@ import { httpUrl, websiteUrl } from "@ishtarservices/core";
 import { api } from "./client";
 import type { Kind0Profile } from "../../types/profile";
 
+/** What the server knows about a profile's NIP-05 address: the domain names
+ *  this person, it does not, or there is no answer (yet). */
+export type Nip05State = "confirmed" | "mismatch" | "unknown";
+
 /** Shape returned by the backend profile cache (app.cached_profiles). */
 export interface CachedProfile {
   pubkey: string;
@@ -10,6 +14,11 @@ export interface CachedProfile {
   picture: string | null;
   about: string | null;
   nip05: string | null;
+  /** About `nip05`. Never put it on a Kind0Profile: what is stored there is
+   *  published again with the person's next edit. */
+  nip05State?: Nip05State | null;
+  /** It is time to check `nip05` (again): see `requestNip05Checks`. */
+  nip05Due?: boolean;
   banner: string | null;
   lud16: string | null;
   lud06: string | null;

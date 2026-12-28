@@ -14,6 +14,10 @@ const signAndPublish = vi.fn();
 vi.mock("@/lib/nostr/publish", () => ({
   signAndPublish: (...args: unknown[]) => signAndPublish(...args),
 }));
+vi.mock("@/lib/nostr/ownListRelays", async () =>
+  (await import("@/features/profile/__tests__/nip05SaveHarness")).ownListRelaysOver((event) => signAndPublish(event)),
+);
+vi.mock("@/lib/nostr/loginFlow", () => ({ takeOwnProfile: vi.fn() }));
 
 // Uploads and the display preferences are not part of the address flow.
 vi.mock("@/components/ui/ImageUpload", () => ({ ImageUpload: () => null }));

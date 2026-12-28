@@ -112,7 +112,7 @@ let keyGeneration = 0;
 export async function loadWebSearchKey(pubkey: string): Promise<void> {
   const generation = ++keyGeneration;
   const { getSecret, webSearchKeySecret } = await import("@/lib/nostr/secretStore");
-  const key = (await getSecret(webSearchKeySecret(pubkey))) || null;
+  const key = (await getSecret(webSearchKeySecret(pubkey)).catch(() => null)) || null;
   if (generation !== keyGeneration) return; // superseded while in flight
   apiKey = key;
 }

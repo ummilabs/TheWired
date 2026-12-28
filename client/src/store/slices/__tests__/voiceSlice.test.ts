@@ -14,10 +14,44 @@ import {
   setAudioPlaybackBlocked,
   setConnectedRoom,
   disconnectRoom,
+  addParticipant,
+  removeParticipant,
+  setActiveSpeakers,
+  pinTile,
+  setTileFit,
 } from "../voiceSlice";
+import type { VoiceParticipant } from "@/types/calling";
 
 const reducer = voiceSlice.reducer;
 const initial = () => reducer(undefined, { type: "@@INIT" });
+
+describe("one device of a person leaving", () => {
+  const A = "a".repeat(64);
+  const PHONE = `${A}:phone`;
+  const participant = (identity: string) => ({ identity, pubkey: A, displayName: "a" }) as VoiceParticipant;
+
+  it("takes its own record, speaking ring and layout with it, not those of the other device", () => {
+    let s = initial();
+    for (const action of [
+      addParticipant(participant(A)),
+      addParticipant(participant(PHONE)),
+      setActiveSpeakers([A, PHONE]),
+      pinTile(`${PHONE}:camera`),
+      setTileFit({ id: `${PHONE}:camera`, fit: "contain" }),
+      setTileFit({ id: `${A}:camera`, fit: "contain" }),
+      removeParticipant(A),
+    ]) s = reducer(s, action);
+    expect(Object.keys(s.participants)).toEqual([PHONE]);
+    expect(s.activeSpeakers).toEqual([PHONE]);
+    expect(s.layout.pinnedTileId).toBe(`${PHONE}:camera`);
+    expect(s.layout.fitOverrides).toEqual({ [`${PHONE}:camera`]: "contain" });
+
+    s = reducer(s, removeParticipant(PHONE));
+    expect(s.participants).toEqual({});
+    expect(s.layout.pinnedTileId).toBeNull();
+    expect(s.layout.fitOverrides).toEqual({});
+  });
+});
 
 describe("voiceSlice deafen/mute semantics", () => {
   it("deafening also mutes", () => {

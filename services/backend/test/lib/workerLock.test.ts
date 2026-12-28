@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { sql } from "drizzle-orm";
+import { db } from "../../src/db/connection.js";
 import { getRedis } from "../../src/lib/redis.js";
 import { runWithWorkerLock, startLockedInterval } from "../../src/lib/workerLock.js";
 
@@ -126,6 +128,23 @@ describe("startLockedInterval", () => {
     await new Promise((r) => setTimeout(r, 20));
     job.stop();
     expect(runs).toBe(0);
+  });
+
+  it("goes on after a run that fails, and logs why without the data of a failed query", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let runs = 0;
+    const job = startLockedInterval({
+      name: "failing-job",
+      intervalMs: 20,
+      task: async () => {
+        runs += 1;
+        await db.execute(sql`SELECT * FROM app.no_such_table WHERE pubkey = ${"somebody"}`);
+      },
+    });
+    await vi.waitFor(() => expect(runs).toBeGreaterThan(1), 5000);
+    job.stop();
+    expect(error.mock.calls[0]).toEqual(["[workerLock] failing-job failed:", 'relation "app.no_such_table" does not exist']);
+    error.mockRestore();
   });
 
   it("stops ticking after stop()", async () => {

@@ -23,7 +23,10 @@ import {
 import { feedWindowFor, type FeedWindow } from "./feedWindow";
 import { displayNameOf, previewText } from "./preview";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
-import { verifyZapToMe, type VerifiedZap } from "./zapGate";
+import { loadSettings } from "@/features/settings/appSettingsStore";
+import { mutedBy, selectMuteRules } from "@/lib/content/muted";
+import { coveredText } from "@/lib/content/contentWarning";
+import { verifyZap, type VerifiedZap } from "@/lib/lightning/verifiedZap";
 import {
   firstPublishedAt,
   isNotNews,
@@ -98,9 +101,10 @@ function allowed(kind: Kind, prefs: NotificationPreferences): boolean {
 }
 
 /** An event's text for an entry; none for an encrypted space's, which must
- *  not reach the saved bell or a system banner. */
+ *  not reach the saved bell or a system banner. A content warning's reason
+ *  stands in for the words it covers. */
 function textOf(event: NostrEvent, max?: number): string {
-  return namesEncryptedSpace(event.tags) ? "" : previewText(event.content, max);
+  return namesEncryptedSpace(event.tags) ? "" : (coveredText(event, loadSettings().alwaysShowSensitive) ?? previewText(event.content, max));
 }
 
 /** The text of a note of mine this device holds, for "reacted to …". */
@@ -123,10 +127,6 @@ function raise(n: InAppNotification, event: NostrEvent, win: FeedWindow): void {
   if (win.caughtUp && event.created_at >= win.liveFrom) {
     store.dispatch(setActivitySeenAt(Math.min(event.created_at, nowSec())));
   }
-}
-
-function isMuted(pubkey: string): boolean {
-  return store.getState().identity.muteList.some((m) => m.type === "pubkey" && m.value === pubkey);
 }
 
 function baseEntry(event: NostrEvent, win: FeedWindow): Pick<
@@ -234,7 +234,7 @@ export function zapNotification(event: NostrEvent, zap: VerifiedZap, win: FeedWi
     // The zapper is the signer of the request, never the receipt's author.
     actorPubkey: zap.zapper,
     noteId: zap.noteId,
-    detail: zap.sats.toLocaleString("en-US"),
+    detail: Math.floor(zap.msat / 1000).toLocaleString("en-US"),
     body: previewText(zap.comment, 80),
   };
 }
@@ -338,6 +338,8 @@ export function spacePostNotification(
   address: string | null,
   win: FeedWindow,
 ): InAppNotification {
+  const title =
+    coveredText(event, loadSettings().alwaysShowSensitive) ?? event.tags.find((t) => t[0] === "title")?.[1] ?? "";
   return {
     ...baseEntry(event, win),
     // Known by its address: a version met again is not a second post.
@@ -348,7 +350,7 @@ export function spacePostNotification(
     // One entry per channel while unread.
     groupKey: `space:${place.channelId}`,
     detail: place.place,
-    body: place.encrypted ? "" : previewText(event.tags.find((t) => t[0] === "title")?.[1] ?? "", 80),
+    body: place.encrypted ? "" : previewText(title, 80),
   };
 }
 
@@ -360,7 +362,7 @@ export function replayEarly(pubkey: string): void {
 }
 
 async function judgeZap(event: NostrEvent, me: string, firstSeen: number): Promise<void> {
-  const verdict = await verifyZapToMe(event, me);
+  const verdict = await verifyZap(event, me);
   // The account may have changed while the provider was asked.
   const win = feedWindowFor(me);
   if (!win || store.getState().identity.pubkey !== me) return;
@@ -368,9 +370,11 @@ async function judgeZap(event: NostrEvent, me: string, firstSeen: number): Promi
     hold(event, firstSeen);
     return;
   }
-  // The receipt is my provider's; the person behind the zap is the zapper
-  // (a key may be written in either case; the mute list holds lowercase).
-  if (!verdict || isMuted(verdict.zapper.toLowerCase())) return;
+  if (!verdict || verdict.zapper === me) return;
+  // The receipt is my provider's; the person behind the zap is the zapper, and
+  // the comment is the zapper's words.
+  const said = { id: event.id, pubkey: verdict.zapper, tags: event.tags, content: verdict.comment };
+  if (mutedBy(said, selectMuteRules(store.getState()))) return;
   if (allowed("zap", store.getState().notifications.preferences)) {
     raise(zapNotification(event, verdict, win), event, win);
   }

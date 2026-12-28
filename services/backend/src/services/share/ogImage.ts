@@ -20,12 +20,19 @@
  * blob store (localImage.ts): no request is ever made to draw a card, so a
  * remote avatar becomes the letter avatar. So does one that isn't public, and
  * every picture is shrunk to the box it is drawn in before it is embedded.
+ *
+ * Rendered cards are cached; pages aren't. For every request the page is built
+ * again, through the public gate, and whether the card's picture is public is
+ * asked again. A card is found by what it says and which picture it draws, so
+ * one that must no longer be shown is never asked for again.
  */
 import satori from "satori";
 import { renderAsync } from "@resvg/resvg-js";
+import { createByteCache } from "../../lib/byteCache.js";
+import { noteStopgap } from "../../lib/stopgap.js";
 import { OG_FONTS, WIRED_OG_FONTS, drawable, shareAsset } from "./assets.js";
-import { localImage } from "./localImage.js";
-import type { AuthorView, Page } from "./model.js";
+import { drawPicture, publicPicture } from "./localImage.js";
+import { shortNpub, type AuthorView, type Page } from "./model.js";
 import type { ShareBrand } from "./site.js";
 
 const W = 1200;
@@ -391,39 +398,48 @@ type CardInput =
   | { kind: "profile"; label: string; author: CardAuthor; about: string | null }
   | { kind: "space"; label: string; name: string; meta: string; about: string | null; channel: string | null; picture: string | null };
 
-/** The pictures a card draws, already read from the blob store. */
-interface Pictures {
-  author: string | null;
-  cover: string | null;
-}
-
 /** The side localImage sizes each picture to: the largest box cardTree draws
  *  it in. */
 const AVATAR_PX = 150;
 const MUSIC_COVER_PX = H - TOP - BOTTOM;
 const SPACE_ICON_PX = 150;
 
-function cardTree(L: Look, c: CardInput, pics: Pictures): Node {
+/** The one picture a card has: where it is, and the side it is sized to. */
+function pictureOf(c: CardInput): { url: string | null; size: number } {
+  switch (c.kind) {
+    case "note":
+    case "article":
+    case "profile":
+      return { url: c.author.picture, size: AVATAR_PX };
+    case "music":
+      return { url: c.cover, size: MUSIC_COVER_PX };
+    case "space":
+      return { url: c.picture, size: SPACE_ICON_PX };
+  }
+}
+
+/** `image` is that picture, already read from the blob store. */
+function cardTree(L: Look, c: CardInput, image: string | null): Node {
   switch (c.kind) {
     case "note":
     case "article": {
       const words_ = c.kind === "note" ? c.text : c.title;
       if (!words_) {
         // The words can't be drawn (another script, emoji only): the author.
-        const art = avatar(L, c.author, 132, pics.author);
+        const art = avatar(L, c.author, 132, image);
         return frame(L, [label(L, c.label), middle([hero(L, art, c.author.name, c.author.domain)]), footer(L, null)]);
       }
       const body =
         c.kind === "note"
           ? [words(L, words_)]
           : [headline(L, words_, [76, 60], 3), ...(c.summary ? [quiet(L, c.summary, 30, 2, 22)] : [])];
-      return frame(L, [label(L, c.label), middle(body), footer(L, authorRow(L, c.author, pics.author))]);
+      return frame(L, [label(L, c.label), middle(body), footer(L, authorRow(L, c.author, image))]);
     }
     case "music": {
       const side = MUSIC_COVER_PX;
       return frame(L, [
         el("div", { display: "flex", gap: 56, height: side }, [
-          tile(L, side, 22, pics.cover, null),
+          tile(L, side, 22, image, null),
           el("div", { display: "flex", flexDirection: "column", flexGrow: 1, minWidth: 0, paddingTop: 10 }, [
             label(L, c.label),
             ...(c.title ? [headline(L, c.title, [68, 54], 3, 26)] : []),
@@ -434,7 +450,7 @@ function cardTree(L: Look, c: CardInput, pics: Pictures): Node {
       ]);
     }
     case "profile": {
-      const art = avatar(L, c.author, AVATAR_PX, pics.author);
+      const art = avatar(L, c.author, AVATAR_PX, image);
       return frame(L, [
         label(L, c.label),
         middle([hero(L, art, c.author.name, c.author.domain), ...(c.about ? [quiet(L, c.about, 30, 2, 34)] : [])]),
@@ -442,7 +458,7 @@ function cardTree(L: Look, c: CardInput, pics: Pictures): Node {
       ]);
     }
     case "space": {
-      const art = tile(L, SPACE_ICON_PX, 38, pics.cover, pics.cover ? null : c.name);
+      const art = tile(L, SPACE_ICON_PX, 38, image, image ? null : c.name);
       const chip = c.channel
         ? el("div", { display: "flex", flexGrow: 1 }, [
             el(
@@ -540,7 +556,10 @@ function inputFor(page: Page, L: Look): CardInput | null {
           .filter(Boolean)
           .join(" · ");
       }
-      return { kind: "profile", label: what, author: cardAuthor(page.author), about: drawable(page.aboutPlain) };
+      const { author, aboutPlain: about } = page;
+      // Nothing to show but the key: a made-up one gets no card of its own.
+      if (author.name === shortNpub(author.npub) && !author.picture && !author.nip05Domain && !about && !page.catalog?.length) return null;
+      return { kind: "profile", label: what, author: cardAuthor(author), about: drawable(about) };
     }
     case "space": {
       const labels = { invite: "you're invited", message: "members only", channel: "channel", space: "space" } as const;
@@ -561,34 +580,6 @@ function inputFor(page: Page, L: Look): CardInput | null {
   }
 }
 
-/** The card's pictures, and whether each could be checked. When the database
- *  couldn't say whether one is public, the card goes without it and `checked`
- *  is false, so that card isn't kept. */
-async function picturesFor(L: Look, c: CardInput): Promise<{ pics: Pictures; checked: boolean }> {
-  let checked = true;
-  const load = (url: string | null, size: number) =>
-    localImage(url, { size, background: L.bg }).catch((err: unknown) => {
-      checked = false;
-      console.warn("[share] card picture left out, the blob gate failed:", (err as Error).message);
-      return null;
-    });
-  let pics: Pictures;
-  switch (c.kind) {
-    case "note":
-    case "article":
-    case "profile":
-      pics = { author: await load(c.author.picture, AVATAR_PX), cover: null };
-      break;
-    case "music":
-      pics = { author: null, cover: await load(c.cover, MUSIC_COVER_PX) };
-      break;
-    case "space":
-      pics = { author: null, cover: await load(c.picture, SPACE_ICON_PX) };
-      break;
-  }
-  return { pics, checked };
-}
-
 async function render(L: Look, tree: Node): Promise<Buffer> {
   const svg = await satori(tree as unknown as Parameters<typeof satori>[0], { width: W, height: H, fonts: L.fonts() });
   // Rasterised off the event loop (libuv's thread pool); satori's layout above
@@ -599,13 +590,12 @@ async function render(L: Look, tree: Node): Promise<Buffer> {
 
 // ── Cache and concurrency ───────────────────────────────────────────────────
 
-const CACHE_MAX = 200;
-/** A rendered card is reused for this long. Its key holds what the card says,
- *  not whether its picture is still public or still stored, so a card must not
- *  outlive that for long: a picture made private or deleted drops out of new
- *  renders after this, and out of downstream caches an hour later. */
+/** Cards are 30 KB to 1 MB each, mostly by how busy their picture is. */
+const CACHE_BYTES = 32 * 1024 * 1024;
+/** A picture that couldn't be drawn this time (a decode that took too long)
+ *  isn't left out of its card for longer than this. */
 const CACHE_TTL_MS = 10 * 60_000;
-const cache = new Map<string, { png: Buffer; at: number }>();
+const cache = createByteCache<Buffer>(CACHE_BYTES);
 /** Renders under way, by cache key: requests for the same card share one. */
 const rendering = new Map<string, Promise<Buffer>>();
 const generic = new Map<ShareBrand, Promise<Buffer>>();
@@ -652,27 +642,25 @@ export async function renderOgImage(page: Page, brand: ShareBrand = "soot"): Pro
   const L = LOOKS[brand];
   const input = inputFor(page, L);
   if (!input) return genericOgImage(brand);
-  const key = JSON.stringify([brand, input]);
+  const { url, size } = pictureOf(input);
+  // Asked for every request, before the cache and outside the slots, which
+  // are for work that takes the processor.
+  const sha = await publicPicture(url).catch((err: unknown) => {
+    console.warn("[share] card picture left out, the blob gate failed:", (err as Error).message);
+    noteStopgap();
+    return null;
+  });
+  const key = JSON.stringify([brand, input, sha]);
   const hit = cache.get(key);
-  if (hit) {
-    if (Date.now() - hit.at < CACHE_TTL_MS) return hit.png;
-    cache.delete(key);
-  }
+  if (hit) return hit;
   let job = rendering.get(key);
   if (!job) {
-    // The pictures are decoded inside the slot too: that is the other half of
+    // The picture is decoded inside the slot too: that is the other half of
     // a render's memory, and the cap is what bounds it.
     job = withSlot(async () => {
-      const { pics, checked } = await picturesFor(L, input);
-      const png = await render(L, cardTree(L, input, pics));
-      if (checked) {
-        cache.set(key, { png, at: Date.now() });
-        while (cache.size > CACHE_MAX) {
-          const oldest = cache.keys().next().value;
-          if (oldest === undefined) break;
-          cache.delete(oldest);
-        }
-      }
+      const image = sha ? await drawPicture(sha, { size, background: L.bg }) : null;
+      const png = await render(L, cardTree(L, input, image));
+      cache.set(key, png, png.length, CACHE_TTL_MS);
       return png;
     }).finally(() => rendering.delete(key));
     rendering.set(key, job);
@@ -680,6 +668,7 @@ export async function renderOgImage(page: Page, brand: ShareBrand = "soot"): Pro
   try {
     return await job;
   } catch {
+    noteStopgap();
     return genericOgImage(brand);
   }
 }

@@ -37,6 +37,19 @@
 	request_header -X-Client-Ip
 	request_header -X-Gateway-Auth
 
+	# The matchers below see a path decoded and with its dot segments resolved;
+	# the backend gets it as it was typed. With an encoded slash or backslash,
+	# or a dot segment in any spelling, the two name different places, so such
+	# a path is answered here. This block stays first: handles are tried in the
+	# order they are written. The query is left alone, since /oembed and
+	# /og/page.png take an encoded address in theirs. No page links to such a
+	# path (musicPath in the backend's share/model.ts), and the backend's
+	# shareEdge.test.ts checks these patterns against its routes.
+	@typed_path vars_regexp {http.request.uri} (?i)^[^?]*(?:%2f|%5c|/(?:\.|%2e){1,2}(?:[/?]|$))
+	handle @typed_path {
+		respond 404
+	}
+
 	# Universal links (iOS) / App Links (Android) for the soot mobile app.
 	# Apple fetches the AASA with no redirect allowed; both are JSON from backend.
 	handle /.well-known/apple-app-site-association {
@@ -65,6 +78,7 @@
 		path_regexp share ^/(?:music/(?:track|album|playlist)/[0-9a-f]{64}/[^/]+|profile/[0-9a-f]{64}|space/[A-Za-z0-9_-]+(?:/.*)?|(?:note|article|dm|invite)/.+)$
 	}
 	handle @share {
+		encode zstd gzip
 		reverse_proxy backend:3002
 	}
 	# Bare nostr entities at the root (soot.win/nevent1…): rewritten to the
@@ -74,6 +88,7 @@
 		method GET HEAD
 	}
 	handle @entity {
+		encode zstd gzip
 		rewrite * /e/{re.entity.1}
 		reverse_proxy backend:3002
 	}
@@ -116,6 +131,10 @@ api.thewired.app {
 		request_body {
 			max_size 2MB
 		}
+		# Only the JSON API: blobs and HLS come through here too, and a
+		# compressed answer cannot serve byte ranges.
+		@api path /api/*
+		encode @api zstd gzip
 		reverse_proxy gateway:9080
 	}
 }

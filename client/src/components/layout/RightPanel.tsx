@@ -124,7 +124,8 @@ function RightPanelInner() {
     tabs.find((t) => t.id === activeTab)?.label ?? CONTEXT_TITLES[context];
 
   return (
-    <div
+    <aside
+      aria-label="Details"
       className={cn(
         "flex shrink-0 flex-col glass relative",
         !visible && "w-0 overflow-hidden",
@@ -238,7 +239,7 @@ function RightPanelInner() {
           </div>
         )}
       </div>
-    </div>
+    </aside>
   );
 }
 

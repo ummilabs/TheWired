@@ -261,3 +261,27 @@ updates:
         update-types: ["version-update:semver-major"]
     commit-message:
       prefix: chore(docker)
+
+  # ── Images named in the compose files ────────────────────────────────────
+  # Our own are left alone: a tag that comes from a variable is not read.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    groups:
+      compose-minor-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      # Majors are opt-in (see the top of the file); for Postgres one means
+      # converting the data directory.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # A newer minor does not open an older one's database: it needs a dump
+      # and an import, so it is a planned migration.
+      - dependency-name: "getmeili/meilisearch"
+    commit-message:
+      prefix: chore(docker)

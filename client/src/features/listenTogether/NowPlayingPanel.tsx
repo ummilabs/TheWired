@@ -23,6 +23,7 @@ function ResolvedTrackArtist({ track }: { track: MusicTrack }) {
   const resolved = useResolvedArtist(track.artist, track.artistPubkeys);
   return <>{resolved}</>;
 }
+import { CoverImage } from "@/features/music/CoverImage";
 import { getTrackImage } from "@/features/music/trackImage";
 import { ProgressBar } from "@/features/music/playbackBar/ProgressBar";
 import { ReactionOverlay } from "./ReactionOverlay";
@@ -103,7 +104,7 @@ export function NowPlayingPanel({ onClose }: NowPlayingPanelProps) {
           {/* Album art */}
           <div className="shrink-0">
             {imageUrl ? (
-              <img
+              <CoverImage
                 src={imageUrl}
                 alt={currentTrack.title}
                 className="h-20 w-20 rounded-xl object-cover shadow-lg"

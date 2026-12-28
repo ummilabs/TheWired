@@ -4,6 +4,7 @@ import { Users, ArrowRight, Loader2, AlertCircle } from "lucide-react";
 import { Avatar } from "../ui/Avatar";
 import { getInviteWithPreview, type InviteWithPreview } from "@/lib/api/invites";
 import { useAppSelector } from "@/store/hooks";
+import { useAppSetting } from "@/features/settings/useAppSetting";
 
 interface InviteCardProps {
   code: string;
@@ -13,6 +14,7 @@ interface InviteCardProps {
 
 export function InviteCard({ code, spaceId }: InviteCardProps) {
   const navigate = useNavigate();
+  const autoLoad = useAppSetting("autoLoadMedia");
   const spaces = useAppSelector((s) => s.spaces.list);
 
   const [invite, setInvite] = useState<InviteWithPreview | null>(null);
@@ -77,7 +79,7 @@ export function InviteCard({ code, spaceId }: InviteCardProps) {
       className="mt-1 flex w-full max-w-xs items-center gap-3 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 text-left transition-all hover:bg-primary/10 hover:border-primary/30 group"
     >
       <Avatar
-        src={invite.space.picture}
+        src={autoLoad ? invite.space.picture : undefined}
         alt={invite.space.name}
         size="md"
         className="shrink-0"

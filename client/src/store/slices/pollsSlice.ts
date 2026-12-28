@@ -1,5 +1,6 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import type { ParsedPoll } from "../../features/polls/pollParser";
+import { recordOf } from "../recordOf";
 
 /** A voter's current (latest) vote on a poll. NIP-88: one vote per pubkey —
  *  the event with the largest created_at wins. */
@@ -19,7 +20,7 @@ interface PollsState {
   byEventId: Record<string, { pollId: string; voter: string }>;
 }
 
-const initialState: PollsState = { byPoll: {}, byEventId: {} };
+const initialState: PollsState = { byPoll: recordOf(), byEventId: {} };
 
 export interface PollVoteInput {
   pollId: string;

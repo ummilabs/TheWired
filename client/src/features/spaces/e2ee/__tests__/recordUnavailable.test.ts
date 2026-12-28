@@ -140,7 +140,7 @@ describe("posting while local storage doesn't answer", () => {
 
   it("still lets the kinds that stay in the clear through, in an encrypted space", async () => {
     h.read = "hang";
-    for (const kind of [5, 9021, 9022, 1984, 9000, 9001, 9005, 9007, 30078, 10312, 30312]) {
+    for (const kind of [5, 9021, 9022, 1984, 9000, 9001, 9005, 9007, 30078]) {
       await expect(signAndPublish(inSpace(ENCRYPTED, kind), [HOST])).resolves.toMatchObject({ kind });
     }
     expect(h.signed.every((u) => (u as UnsignedEvent).kind !== 9)).toBe(true);

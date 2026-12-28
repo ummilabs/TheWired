@@ -5,7 +5,7 @@
  * be dialled. The resolver is injected so the cases are deterministic.
  */
 import { describe, it, expect, vi } from "vitest";
-import { checkDialTarget, type AddressLookup } from "../../src/lib/relayUrlGuard.js";
+import { checkDialTarget, pinnedLookup, type AddressLookup } from "../../src/lib/relayUrlGuard.js";
 
 const resolving =
   (addresses: string[]): AddressLookup =>
@@ -16,6 +16,11 @@ describe("checkDialTarget", () => {
   it("accepts a name that resolves only to public addresses", async () => {
     const r = await checkDialTarget("wss://relay.example.com", resolving(["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"]));
     expect(r.ok).toBe(true);
+    // What the socket is opened to: exactly these, all of them.
+    expect(r.addresses).toEqual([
+      { address: "93.184.216.34", family: 4 },
+      { address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 },
+    ]);
   });
 
   it("refuses when ANY resolved address is private, loopback, link-local, CGNAT, ULA or metadata", async () => {
@@ -48,5 +53,29 @@ describe("checkDialTarget", () => {
       expect((await checkDialTarget(u, lookup)).ok, u).toBe(false);
     }
     expect(lookup).not.toHaveBeenCalled();
+  });
+});
+
+describe("pinnedLookup", () => {
+  const vetted = [
+    { address: "93.184.216.34", family: 4 },
+    { address: "2606:2800:220:1::1", family: 6 },
+  ];
+  const ask = (addresses: typeof vetted, options: { all?: boolean; family?: number | "IPv4" | "IPv6" }) =>
+    new Promise<unknown[]>((resolve) =>
+      pinnedLookup(addresses)("whatever.example", options, (...answer: unknown[]) => resolve(answer)),
+    );
+
+  it("answers in both shapes Node asks for, and by family", async () => {
+    expect(await ask(vetted, { all: true })).toEqual([null, vetted]);
+    expect(await ask(vetted, {})).toEqual([null, "93.184.216.34", 4]);
+    expect(await ask(vetted, { family: 6 })).toEqual([null, "2606:2800:220:1::1", 6]);
+    expect(await ask(vetted, { family: "IPv4", all: true })).toEqual([null, [vetted[0]]]);
+  });
+
+  it("fails when there is no vetted address to give", async () => {
+    const [err] = await ask([], { all: true });
+    expect((err as NodeJS.ErrnoException).code).toBe("ENOTFOUND");
+    expect(((await ask([vetted[0]], { family: 6 }))[0] as NodeJS.ErrnoException).code).toBe("ENOTFOUND");
   });
 });

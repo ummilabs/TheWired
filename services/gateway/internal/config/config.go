@@ -10,8 +10,6 @@ type Config struct {
 	Port       int
 	BackendURL string
 	RedisURL   string
-	RelayURL   string
-	LogLevel   string
 	// GATEWAY_ENV=production (or NODE_ENV=production) flips the safe defaults
 	// below: TrustedProxies empty and AllowedOrigins deny-by-default.
 	IsProduction   bool
@@ -25,10 +23,19 @@ type Config struct {
 	// a queue of tracks fires these in bursts, so they get their own bucket
 	// instead of competing with the /spaces/* refetches in the read budget.
 	RateLimitMedia int
-	// Per-client-IP ceiling on EVERY /api request per minute, on top of the
-	// per-pubkey buckets: a fresh keypair per request used to multiply the
-	// budget (and each costs a schnorr verify). 0 disables.
+	// Per-client-IP ceiling per minute on every /api request and on every
+	// request elsewhere that carries an Authorization header, counted before
+	// the signature is verified: a bad signature or a fresh keypair per request
+	// costs the sender, not our CPU. IPv6 counts by /64, here and in every other
+	// per-IP bucket. 0 disables.
 	RateLimitIP int
+	// Public downloads (blobs, HLS playlists and segments) per IP per minute.
+	// They need no signature and are what a page full of images or an audio
+	// player bursts, so this only stops a scraper. 0 disables.
+	RateLimitBlobRead int
+	// Blossom uploads, deletes and lists per IP per minute. The backend has the
+	// tighter per-pubkey upload quota. 0 disables.
+	RateLimitBlossom int
 	// POST /api/reports, per hour: guests by IP, signed-in callers by pubkey.
 	RateLimitReportAnon int
 	RateLimitReport     int
@@ -62,7 +69,7 @@ type Config struct {
 
 // devTrustedProxies is the non-production default: Docker bridge networks and
 // loopback, so a local Caddy or compose stack can set X-Forwarded-*.
-const devTrustedProxies = "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16,127.0.0.0/8"
+const devTrustedProxies = "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16,127.0.0.0/8,::1/128"
 
 func Load() *Config {
 	port, _ := strconv.Atoi(getEnv("GATEWAY_PORT", "9080"))
@@ -90,8 +97,6 @@ func Load() *Config {
 		Port:           port,
 		BackendURL:     getEnv("BACKEND_URL", "http://localhost:3002"),
 		RedisURL:       getEnv("REDIS_URL", "redis://localhost:6380"),
-		RelayURL:       getEnv("RELAY_URL", "ws://localhost:7777"),
-		LogLevel:       getEnv("LOG_LEVEL", "info"),
 		IsProduction:   isProduction,
 		AllowedOrigins: origins,
 		TrustedProxies: proxies,
@@ -101,6 +106,9 @@ func Load() *Config {
 		RateLimitSearch: getEnvInt("RATE_LIMIT_SEARCH_PER_MIN", 10),
 		RateLimitMedia:  getEnvInt("RATE_LIMIT_MEDIA_PER_MIN", 300),
 		RateLimitIP:     getEnvInt("RATE_LIMIT_IP_PER_MIN", 1200),
+
+		RateLimitBlobRead: getEnvInt("RATE_LIMIT_BLOB_READ_PER_MIN", 6000),
+		RateLimitBlossom:  getEnvInt("RATE_LIMIT_BLOSSOM_PER_MIN", 300),
 
 		RateLimitReportAnon: getEnvInt("RATE_LIMIT_REPORT_ANON_PER_HOUR", 5),
 		RateLimitReport:     getEnvInt("RATE_LIMIT_REPORT_PER_HOUR", 30),

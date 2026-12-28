@@ -123,7 +123,8 @@ export interface SpaceChannel {
   isDefault: boolean;
   adminOnly: boolean;
   slowModeSeconds: number;
-  /** If true, channel is deleted when all participants leave */
+  /** Voice and video: the server removes it once nobody has been in it for a
+   *  while (docs/VOICE_CONTRACT.md, "Temporary channels") */
   temporary?: boolean;
   /** Feed mode: "all" shows all members' content, "curated" shows only explicitly shared content */
   feedMode: ChannelFeedMode;
@@ -194,6 +195,9 @@ export interface ChannelRoute {
 export interface SpaceChannelRoute {
   kinds: number[];
   filterMode: "htag" | "authors";
+  /** For "authors": these can also be posted for the space only (an `h` tag),
+   *  so its own relays are asked for them as well. */
+  spaceOnly?: boolean;
   pageSize: number;
   sortOrder: "asc" | "desc";
 }

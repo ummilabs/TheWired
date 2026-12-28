@@ -6,15 +6,13 @@ import { lunaVega, marcusCole, sageNakamura } from "@/__tests__/fixtures/testUse
 
 const {
   addFriendRequest,
-  acceptFriendRequest,
   declineFriendRequest,
-  markOutgoingAccepted,
   applyAcceptWrap,
   applyRemoveWrap,
   cancelFriendRequest,
   removeFriend,
   clearRemovedPubkey,
-  addProcessedWrapId,
+  clearFriendDue,
   restoreFriendRequestState,
 } = friendRequestSlice.actions;
 
@@ -27,12 +25,21 @@ function makeRequest(
   return {
     id: `wrap-${overrides.pubkey}-${overrides.direction ?? "incoming"}-${Date.now()}`,
     message: "",
-    createdAt: Math.floor(Date.now() / 1000),
+    createdAt: Math.round(Date.now() / 1000),
     status: "pending",
     direction: "incoming",
     ...overrides,
   };
 }
+
+let wraps = 0;
+const yes = (direction: FriendRequest["direction"]) => (pubkey: string, createdAt = Math.round(Date.now() / 1000)) =>
+  applyAcceptWrap({ pubkey, direction, wrapId: `yes-${++wraps}`, rumorId: `rumor-${wraps}`, createdAt });
+/** I say yes to them, here or on another device. */
+const iAccept = yes("incoming");
+/** They say yes to me. */
+const theyAccept = yes("outgoing");
+const removal = (pubkey: string, createdAt: number) => applyRemoveWrap({ pubkey, createdAt, wrapId: `gone-${++wraps}` });
 
 describe("friendRequestSlice", () => {
   // ─── addFriendRequest ──────────────────────────
@@ -93,32 +100,29 @@ describe("friendRequestSlice", () => {
     expect(store.getState().friendRequests.requests).toHaveLength(2);
   });
 
-  it("replaces a resolved request with a fresh pending one (re-friend cycle)", () => {
+  it("a newer request replaces one I said no to, and waits for me", () => {
     const store = createTestStore();
-    // First cycle: request accepted
-    const accepted = makeRequest({
-      id: "wrap-1", pubkey: marcusCole.pubkey, direction: "incoming",
-      status: "accepted", createdAt: 100,
-    });
-    store.dispatch(addFriendRequest(accepted));
+    store.dispatch(addFriendRequest(makeRequest({ id: "wrap-1", pubkey: marcusCole.pubkey, createdAt: 100 })));
+    store.dispatch(declineFriendRequest(marcusCole.pubkey));
+    store.dispatch(addFriendRequest(makeRequest({ id: "wrap-2", pubkey: marcusCole.pubkey, createdAt: 150 })));
+    expect(store.getState().friendRequests.requests).toMatchObject([{ id: "wrap-2", status: "pending" }]);
+  });
 
-    // New cycle: a NEWER pending request replaces the resolved row
-    const fresh = makeRequest({
-      id: "wrap-2", pubkey: marcusCole.pubkey, direction: "incoming",
-      status: "pending", createdAt: 150,
-    });
-    store.dispatch(addFriendRequest(fresh));
-    const reqs = store.getState().friendRequests.requests;
-    expect(reqs).toHaveLength(1);
-    expect(reqs[0].status).toBe("pending");
+  it("a friend who asks again stays a friend, and the app owes them an answer", () => {
+    const store = createTestStore();
+    store.dispatch(addFriendRequest(makeRequest({ id: "wrap-1", pubkey: marcusCole.pubkey, createdAt: 100 })));
+    store.dispatch(iAccept(marcusCole.pubkey, 110));
+    store.dispatch(clearFriendDue(marcusCole.pubkey));
+    store.dispatch(addFriendRequest(makeRequest({ id: "wrap-2", pubkey: marcusCole.pubkey, createdAt: 150 })));
+    expect(store.getState().friendRequests.requests).toMatchObject([
+      { id: "wrap-2", status: "accepted", createdAt: 150, acceptedAt: 110, due: true },
+    ]);
   });
 
   it("does not let an OLDER replayed request reopen a resolved row", () => {
     const store = createTestStore();
     // The accept echo arrived first (newest-first replay) and created the accepted row at t=100
-    store.dispatch(applyAcceptWrap({
-      pubkey: marcusCole.pubkey, direction: "incoming", wrapId: "acc-echo", createdAt: 100,
-    }));
+    store.dispatch(iAccept(marcusCole.pubkey, 100));
     // The original request (t=50) arrives afterwards
     store.dispatch(addFriendRequest(makeRequest({
       id: "wrap-orig", pubkey: marcusCole.pubkey, direction: "incoming",
@@ -129,12 +133,12 @@ describe("friendRequestSlice", () => {
     expect(reqs[0].status).toBe("accepted");
   });
 
-  // ─── acceptFriendRequest ───────────────────────
+  // ─── my accept ─────────────────────────────────
 
   it("accepts an incoming pending request", () => {
     const store = createTestStore();
     store.dispatch(addFriendRequest(makeRequest({ id: "w1", pubkey: marcusCole.pubkey, direction: "incoming" })));
-    store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+    store.dispatch(iAccept(marcusCole.pubkey));
     expect(store.getState().friendRequests.requests[0].status).toBe("accepted");
   });
 
@@ -142,20 +146,12 @@ describe("friendRequestSlice", () => {
     const store = createTestStore();
     const req = makeRequest({ id: "w1", pubkey: marcusCole.pubkey, direction: "incoming" });
     store.dispatch(addFriendRequest(req));
-    store.dispatch(acceptFriendRequest(marcusCole.pubkey));
-    store.dispatch(acceptFriendRequest(marcusCole.pubkey)); // second call
+    store.dispatch(iAccept(marcusCole.pubkey));
+    store.dispatch(iAccept(marcusCole.pubkey)); // second call
     // Still just one request, still accepted
     const reqs = store.getState().friendRequests.requests;
     expect(reqs).toHaveLength(1);
     expect(reqs[0].status).toBe("accepted");
-  });
-
-  it("does not accept outgoing requests (only incoming)", () => {
-    const store = createTestStore();
-    store.dispatch(addFriendRequest(makeRequest({ id: "w1", pubkey: marcusCole.pubkey, direction: "outgoing" })));
-    store.dispatch(acceptFriendRequest(marcusCole.pubkey));
-    // Outgoing request should still be pending
-    expect(store.getState().friendRequests.requests[0].status).toBe("pending");
   });
 
   // ─── declineFriendRequest ──────────────────────
@@ -174,19 +170,19 @@ describe("friendRequestSlice", () => {
     expect(store.getState().friendRequests.requests[0].status).toBe("pending");
   });
 
-  // ─── markOutgoingAccepted ──────────────────────
+  // ─── their accept ──────────────────────────────
 
   it("marks an outgoing pending request as accepted", () => {
     const store = createTestStore();
     store.dispatch(addFriendRequest(makeRequest({ id: "w1", pubkey: marcusCole.pubkey, direction: "outgoing" })));
-    store.dispatch(markOutgoingAccepted(marcusCole.pubkey));
+    store.dispatch(theyAccept(marcusCole.pubkey));
     expect(store.getState().friendRequests.requests[0].status).toBe("accepted");
   });
 
   it("does not affect incoming requests", () => {
     const store = createTestStore();
     store.dispatch(addFriendRequest(makeRequest({ id: "w1", pubkey: marcusCole.pubkey, direction: "incoming" })));
-    store.dispatch(markOutgoingAccepted(marcusCole.pubkey));
+    store.dispatch(theyAccept(marcusCole.pubkey));
     expect(store.getState().friendRequests.requests[0].status).toBe("pending");
   });
 
@@ -242,11 +238,18 @@ describe("friendRequestSlice", () => {
 
   // ─── processedWrapIds ──────────────────────────
 
-  it("tracks processed wrap IDs independently", () => {
+  it("takes each wrap in once, whatever is in it", () => {
     const store = createTestStore();
-    store.dispatch(addProcessedWrapId("wrap-abc"));
-    store.dispatch(addProcessedWrapId("wrap-abc")); // dedup
-    expect(store.getState().friendRequests.processedWrapIds).toEqual(["wrap-abc"]);
+    const wraps = [
+      addFriendRequest(makeRequest({ id: "wrap-request", pubkey: marcusCole.pubkey, createdAt: 10 })),
+      applyAcceptWrap({ pubkey: marcusCole.pubkey, direction: "outgoing", wrapId: "wrap-accept", rumorId: "r", createdAt: 20 }),
+      applyRemoveWrap({ pubkey: marcusCole.pubkey, wrapId: "wrap-removal", createdAt: 30 }),
+    ];
+    for (const wrap of wraps) store.dispatch(wrap);
+    const before = store.getState().friendRequests;
+    expect(before.processedWrapIds).toEqual(["wrap-request", "wrap-accept", "wrap-removal"]);
+    for (const wrap of wraps) store.dispatch(wrap);
+    expect(store.getState().friendRequests).toBe(before);
   });
 
   it("trims processedWrapIds when exceeding 3000", () => {
@@ -254,7 +257,7 @@ describe("friendRequestSlice", () => {
     const ids = Array.from({ length: 3001 }, (_, i) => `wrap-${i}`);
     store.dispatch(restoreFriendRequestState({ processedWrapIds: ids }));
     // Adding one more should trigger trim
-    store.dispatch(addProcessedWrapId("wrap-overflow"));
+    store.dispatch(addFriendRequest(makeRequest({ id: "wrap-overflow", pubkey: marcusCole.pubkey })));
     const { processedWrapIds } = store.getState().friendRequests;
     expect(processedWrapIds.length).toBeLessThanOrEqual(3001);
     // Most recent IDs should survive
@@ -286,14 +289,14 @@ describe("friendRequestSlice", () => {
       })));
 
       // Luna accepts
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
 
       const reqs = store.getState().friendRequests.requests;
       const incoming = reqs.find((r) => r.direction === "incoming");
       expect(incoming?.status).toBe("accepted");
     });
 
-    it("outgoing request accepted by recipient: markOutgoingAccepted updates status", () => {
+    it("outgoing request accepted by recipient updates status", () => {
       const store = createTestStore();
 
       // Luna sends Marcus a friend request (outgoing)
@@ -301,8 +304,8 @@ describe("friendRequestSlice", () => {
         id: "w-out", pubkey: marcusCole.pubkey, direction: "outgoing",
       })));
 
-      // Marcus accepts (we receive the accept wrap → markOutgoingAccepted)
-      store.dispatch(markOutgoingAccepted(marcusCole.pubkey));
+      // Marcus accepts
+      store.dispatch(theyAccept(marcusCole.pubkey));
 
       expect(store.getState().friendRequests.requests[0].status).toBe("accepted");
     });
@@ -329,7 +332,7 @@ describe("friendRequestSlice", () => {
       store.dispatch(addFriendRequest(makeRequest({
         id: "w-in", pubkey: marcusCole.pubkey, direction: "incoming",
       })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
       expect(store.getState().friendRequests.requests[0].status).toBe("accepted");
 
       // Unfriend
@@ -345,7 +348,7 @@ describe("friendRequestSlice", () => {
       store.dispatch(addFriendRequest(makeRequest({
         id: "w1", pubkey: marcusCole.pubkey, direction: "incoming",
       })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
       store.dispatch(removeFriend(marcusCole.pubkey));
 
       // removedPubkeys prevents resurrection via addFriendRequest
@@ -363,7 +366,7 @@ describe("friendRequestSlice", () => {
       store.dispatch(addFriendRequest(makeRequest({
         id: "w1", pubkey: marcusCole.pubkey, direction: "incoming",
       })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
 
       // Unfriend
       store.dispatch(removeFriend(marcusCole.pubkey));
@@ -421,7 +424,7 @@ describe("friendRequestSlice", () => {
       store.dispatch(addFriendRequest(makeRequest({
         id: "w1", pubkey: marcusCole.pubkey, direction: "incoming",
       })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
 
       // Follow them (as auto-follow does)
       store.dispatch(setFollowList({ follows: [marcusCole.pubkey], createdAt: 100 }));
@@ -443,7 +446,7 @@ describe("friendRequestSlice", () => {
       store.dispatch(addFriendRequest(makeRequest({
         id: "w1", pubkey: marcusCole.pubkey, direction: "incoming",
       })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
       store.dispatch(setFollowList({ follows: [], createdAt: 100 }));
 
       // Accepted but not in follow list — useFriends() would exclude them
@@ -470,7 +473,7 @@ describe("friendRequestSlice", () => {
       store.dispatch(addFriendRequest(makeRequest({
         id: "w1", pubkey: marcusCole.pubkey, direction: "incoming",
       })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
       store.dispatch(setFollowList({ follows: [marcusCole.pubkey], createdAt: 100 }));
 
       // Unfollow — remove from follow list
@@ -490,7 +493,7 @@ describe("friendRequestSlice", () => {
       store.dispatch(addFriendRequest(makeRequest({
         id: "w1", pubkey: marcusCole.pubkey, direction: "incoming",
       })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
       store.dispatch(setFollowList({
         follows: [marcusCole.pubkey, sageNakamura.pubkey],
         createdAt: 100,
@@ -518,7 +521,7 @@ describe("friendRequestSlice", () => {
       store.dispatch(addFriendRequest(makeRequest({
         id: "w1", pubkey: marcusCole.pubkey, direction: "incoming",
       })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
 
       const hasAccepted = store.getState().friendRequests.requests.some(
         (r) => r.pubkey === marcusCole.pubkey && r.status === "accepted",
@@ -543,7 +546,7 @@ describe("friendRequestSlice", () => {
       store.dispatch(addFriendRequest(makeRequest({
         id: "w1", pubkey: marcusCole.pubkey, direction: "incoming",
       })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
       store.dispatch(removeFriend(marcusCole.pubkey));
 
       const hasAccepted = store.getState().friendRequests.requests.some(
@@ -565,7 +568,7 @@ describe("friendRequestSlice", () => {
       })));
 
       // Accept Marcus, decline Sage
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
       store.dispatch(declineFriendRequest(sageNakamura.pubkey));
 
       const reqs = store.getState().friendRequests.requests;
@@ -582,8 +585,8 @@ describe("friendRequestSlice", () => {
       store.dispatch(addFriendRequest(makeRequest({
         id: "w2", pubkey: sageNakamura.pubkey, direction: "incoming",
       })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
-      store.dispatch(acceptFriendRequest(sageNakamura.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
+      store.dispatch(iAccept(sageNakamura.pubkey));
 
       // Remove Marcus only
       store.dispatch(removeFriend(marcusCole.pubkey));
@@ -613,49 +616,6 @@ describe("friendRequestSlice", () => {
     });
   });
 
-  describe("follow list safety guard interplay", () => {
-    /**
-     * follow.ts guards: if followList.length === 0 && followListCreatedAt === 0, throws.
-     * These tests verify the Redux state conditions that would trigger or avoid that guard,
-     * particularly around friend actions that call followUser/unfollowUser.
-     */
-
-    it("follow list loaded from cache (createdAt 0) allows follow actions", () => {
-      const store = createTestStore();
-      store.dispatch(login({ pubkey: lunaVega.pubkey, signerType: "nip07" }));
-
-      // Cache load: follows exist, createdAt is 0
-      store.dispatch(setFollowList({ follows: [sageNakamura.pubkey], createdAt: 0 }));
-
-      // Guard condition: length > 0, so it passes regardless of createdAt
-      const state = store.getState().identity;
-      expect(state.followList.length).toBeGreaterThan(0);
-    });
-
-    it("follow list loaded from relay (createdAt > 0) allows follow actions even if empty", () => {
-      const store = createTestStore();
-      store.dispatch(login({ pubkey: lunaVega.pubkey, signerType: "nip07" }));
-
-      // Relay confirms empty list (new user)
-      store.dispatch(setFollowList({ follows: [], createdAt: 1 }));
-
-      // Guard condition: createdAt > 0, so it passes even with empty list
-      const state = store.getState().identity;
-      expect(state.followListCreatedAt).toBeGreaterThan(0);
-    });
-
-    it("completely unloaded follow list blocks follow actions", () => {
-      const store = createTestStore();
-      store.dispatch(login({ pubkey: lunaVega.pubkey, signerType: "nip07" }));
-
-      // No cache, no relay response yet
-      const state = store.getState().identity;
-      expect(state.followList).toEqual([]);
-      expect(state.followListCreatedAt).toBe(0);
-      // This is the guard condition: length === 0 && createdAt === 0
-    });
-  });
-
   // ═══════════════════════════════════════════════
   // Cross-device sync: self-wrap echoes + sibling guard + removal ordering
   // ═══════════════════════════════════════════════
@@ -665,7 +625,7 @@ describe("friendRequestSlice", () => {
       const store = createTestStore();
       store.dispatch(addFriendRequest(makeRequest({ id: "out", pubkey: marcusCole.pubkey, direction: "outgoing" })));
       store.dispatch(addFriendRequest(makeRequest({ id: "in", pubkey: marcusCole.pubkey, direction: "incoming" })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
       const reqs = store.getState().friendRequests.requests;
       expect(reqs).toHaveLength(2);
       expect(reqs.every((r) => r.status === "accepted")).toBe(true);
@@ -675,7 +635,7 @@ describe("friendRequestSlice", () => {
       const store = createTestStore();
       store.dispatch(addFriendRequest(makeRequest({ id: "out", pubkey: marcusCole.pubkey, direction: "outgoing" })));
       store.dispatch(addFriendRequest(makeRequest({ id: "in", pubkey: marcusCole.pubkey, direction: "incoming" })));
-      store.dispatch(markOutgoingAccepted(marcusCole.pubkey));
+      store.dispatch(theyAccept(marcusCole.pubkey));
       const reqs = store.getState().friendRequests.requests;
       expect(reqs.filter((r) => r.status === "pending")).toHaveLength(0);
     });
@@ -684,7 +644,7 @@ describe("friendRequestSlice", () => {
       const store = createTestStore();
       store.dispatch(addFriendRequest(makeRequest({ id: "in-m", pubkey: marcusCole.pubkey, direction: "incoming" })));
       store.dispatch(addFriendRequest(makeRequest({ id: "in-s", pubkey: sageNakamura.pubkey, direction: "incoming" })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
+      store.dispatch(iAccept(marcusCole.pubkey));
       const sage = store.getState().friendRequests.requests.find((r) => r.pubkey === sageNakamura.pubkey);
       expect(sage?.status).toBe("pending");
     });
@@ -694,7 +654,7 @@ describe("friendRequestSlice", () => {
     it("own echo marks the incoming pending row accepted (accepted on another device)", () => {
       const store = createTestStore();
       store.dispatch(addFriendRequest(makeRequest({ id: "in", pubkey: marcusCole.pubkey, direction: "incoming", createdAt: 10 })));
-      store.dispatch(applyAcceptWrap({ pubkey: marcusCole.pubkey, direction: "incoming", wrapId: "acc", createdAt: 20 }));
+      store.dispatch(iAccept(marcusCole.pubkey, 20));
       const reqs = store.getState().friendRequests.requests;
       expect(reqs).toHaveLength(1);
       expect(reqs[0].status).toBe("accepted");
@@ -705,23 +665,51 @@ describe("friendRequestSlice", () => {
       const store = createTestStore();
       store.dispatch(addFriendRequest(makeRequest({ id: "in", pubkey: marcusCole.pubkey, direction: "incoming" })));
       store.dispatch(declineFriendRequest(marcusCole.pubkey));
-      store.dispatch(applyAcceptWrap({ pubkey: marcusCole.pubkey, direction: "incoming", wrapId: "acc", createdAt: 20 }));
+      store.dispatch(iAccept(marcusCole.pubkey, 20));
       expect(store.getState().friendRequests.requests[0].status).toBe("accepted");
     });
 
-    it("creates the row already accepted when the accept arrives before the request", () => {
+    it("own echo makes the row already accepted when it arrives before their request", () => {
       const store = createTestStore();
-      store.dispatch(applyAcceptWrap({ pubkey: marcusCole.pubkey, direction: "outgoing", wrapId: "acc", createdAt: 100 }));
-      const reqs = store.getState().friendRequests.requests;
-      expect(reqs).toHaveLength(1);
-      expect(reqs[0]).toMatchObject({ pubkey: marcusCole.pubkey, direction: "outgoing", status: "accepted", createdAt: 100 });
+      store.dispatch(iAccept(marcusCole.pubkey, 100));
+      expect(store.getState().friendRequests.requests).toMatchObject([
+        { pubkey: marcusCole.pubkey, direction: "incoming", status: "accepted", createdAt: 100 },
+      ]);
+    });
+
+    it("their accept without a request of mine is only a claim", () => {
+      const store = createTestStore();
+      store.dispatch(theyAccept(marcusCole.pubkey, 100));
+      expect(store.getState().friendRequests).toMatchObject({
+        requests: [],
+        claims: [{ pubkey: marcusCole.pubkey, createdAt: 100 }],
+      });
+    });
+
+    it("the claims of 1,000 people are kept: one that has been used makes room first, then the oldest", () => {
+      const store = createTestStore();
+      const key = (i: number) => i.toString(16).padStart(64, "0");
+      const kept = () => store.getState().friendRequests.claims.map((c) => c.pubkey);
+      const iAsk = (i: number) => store.dispatch(addFriendRequest(makeRequest({ id: `ask-${i}`, pubkey: key(i), direction: "outgoing", createdAt: 60 })));
+      for (let i = 0; i < 1000; i++) store.dispatch(theyAccept(key(i), 100));
+      iAsk(500);
+      expect(kept()).toHaveLength(1000);
+      store.dispatch(theyAccept(key(1000), 100));
+      expect(kept()).toHaveLength(1000);
+      expect(kept()).not.toContain(key(500));
+      store.dispatch(theyAccept(key(1001), 100));
+      expect(kept()).toHaveLength(1000);
+      expect([kept()[0], kept()[999]]).toEqual([key(1), key(1001)]);
+      // The oldest that is left still counts, and the one that was used does too.
+      iAsk(1);
+      expect(store.getState().friendRequests.requests.map((r) => [r.pubkey, r.status])).toEqual([[key(500), "accepted"], [key(1), "accepted"]]);
     });
 
     it("peer accept resolves the outgoing row and any sibling pending incoming", () => {
       const store = createTestStore();
       store.dispatch(addFriendRequest(makeRequest({ id: "out", pubkey: marcusCole.pubkey, direction: "outgoing" })));
       store.dispatch(addFriendRequest(makeRequest({ id: "in", pubkey: marcusCole.pubkey, direction: "incoming" })));
-      store.dispatch(applyAcceptWrap({ pubkey: marcusCole.pubkey, direction: "outgoing", wrapId: "acc", createdAt: 100 }));
+      store.dispatch(theyAccept(marcusCole.pubkey, 100));
       expect(store.getState().friendRequests.requests.every((r) => r.status === "accepted")).toBe(true);
     });
   });
@@ -730,8 +718,8 @@ describe("friendRequestSlice", () => {
     it("clears rows older than the removal and records the removal time", () => {
       const store = createTestStore();
       store.dispatch(addFriendRequest(makeRequest({ id: "in", pubkey: marcusCole.pubkey, direction: "incoming", createdAt: 10 })));
-      store.dispatch(acceptFriendRequest(marcusCole.pubkey));
-      store.dispatch(applyRemoveWrap({ pubkey: marcusCole.pubkey, createdAt: 50 }));
+      store.dispatch(iAccept(marcusCole.pubkey, 20));
+      store.dispatch(removal(marcusCole.pubkey, 50));
       const st = store.getState().friendRequests;
       expect(st.requests).toHaveLength(0);
       expect(st.removedPubkeys).toContain(marcusCole.pubkey);
@@ -743,7 +731,7 @@ describe("friendRequestSlice", () => {
       // New cycle row at t=200 already present (newest-first replay)
       store.dispatch(addFriendRequest(makeRequest({ id: "new", pubkey: marcusCole.pubkey, direction: "outgoing", createdAt: 200 })));
       // Old removal at t=100 arrives afterwards
-      store.dispatch(applyRemoveWrap({ pubkey: marcusCole.pubkey, createdAt: 100 }));
+      store.dispatch(removal(marcusCole.pubkey, 100));
       const st = store.getState().friendRequests;
       expect(st.requests).toHaveLength(1);
       expect(st.requests[0].id).toBe("new");
@@ -752,7 +740,7 @@ describe("friendRequestSlice", () => {
 
     it("isStaleAfterRemoval: older wraps are stale, newer ones are a new cycle", () => {
       const store = createTestStore();
-      store.dispatch(applyRemoveWrap({ pubkey: marcusCole.pubkey, createdAt: 100 }));
+      store.dispatch(removal(marcusCole.pubkey, 100));
       const st = store.getState().friendRequests;
       expect(isStaleAfterRemoval(st, marcusCole.pubkey, 90)).toBe(true);
       expect(isStaleAfterRemoval(st, marcusCole.pubkey, 100)).toBe(true);
@@ -766,13 +754,24 @@ describe("friendRequestSlice", () => {
       expect(isStaleAfterRemoval(store.getState().friendRequests, marcusCole.pubkey, 10 ** 12)).toBe(true);
     });
 
-    it("clearRemovedPubkey also drops the removal timestamp", () => {
+    it("asking again lets a new request in, and what was said before the removal stays stale", () => {
       const store = createTestStore();
-      store.dispatch(applyRemoveWrap({ pubkey: marcusCole.pubkey, createdAt: 100 }));
+      store.dispatch(removal(marcusCole.pubkey, 100));
       store.dispatch(clearRemovedPubkey(marcusCole.pubkey));
       const st = store.getState().friendRequests;
       expect(st.removedPubkeys).not.toContain(marcusCole.pubkey);
-      expect(st.removedAt[marcusCole.pubkey]).toBeUndefined();
+      expect(isStaleAfterRemoval(st, marcusCole.pubkey, 100)).toBe(true);
+      expect(isStaleAfterRemoval(st, marcusCole.pubkey, 101)).toBe(false);
+    });
+
+    it("asking again in the second of the removal is a new request", () => {
+      const store = createTestStore();
+      store.dispatch(removeFriend(marcusCole.pubkey));
+      store.dispatch(clearRemovedPubkey(marcusCole.pubkey));
+      store.dispatch(addFriendRequest(makeRequest({
+        id: "again", pubkey: marcusCole.pubkey, direction: "outgoing", createdAt: Math.floor(Date.now() / 1000),
+      })));
+      expect(store.getState().friendRequests.requests).toMatchObject([{ id: "again", status: "pending" }]);
     });
 
     it("local removeFriend / cancel record a removal time too", () => {

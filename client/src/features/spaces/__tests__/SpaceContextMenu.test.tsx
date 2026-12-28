@@ -13,7 +13,7 @@ vi.mock("@/lib/api/spaces", () => ({
 const mockDeleteLocal = vi.fn();
 vi.mock("@/features/spaces/useSpace", () => ({ useSpace: () => ({ deleteSpace: mockDeleteLocal }) }));
 vi.mock("@/features/spaces/usePermissions", () => ({ usePermissions: () => ({ can: () => true }) }));
-vi.mock("@/features/ai/context/useAskAI", () => ({ useAskAI: () => vi.fn() }));
+vi.mock("@/features/ai/context/useAskAI", () => ({ useAskAI: () => vi.fn(), useCanAskAI: () => false }));
 vi.mock("@/features/spaces/InviteGenerateModal", () => ({ InviteGenerateModal: () => null }));
 
 import { store, resetAll } from "@/store";

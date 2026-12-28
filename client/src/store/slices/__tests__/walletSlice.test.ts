@@ -6,7 +6,6 @@ import {
   removeWalletEntry,
   setDefaultWalletId,
   clearWallets,
-  setZapTotal,
   type WalletEntry,
 } from "../walletSlice";
 
@@ -30,7 +29,6 @@ describe("walletSlice", () => {
     const state = reducer(undefined, { type: "@@INIT" });
     expect(state.wallets).toEqual({});
     expect(state.defaultWalletId).toBeNull();
-    expect(state.zapTotals).toEqual({});
   });
 
   it("addWalletEntry stores by id", () => {
@@ -126,26 +124,5 @@ describe("walletSlice", () => {
     s = reducer(s, clearWallets());
     expect(s.wallets).toEqual({});
     expect(s.defaultWalletId).toBeNull();
-  });
-
-  it("clearWallets preserves zap totals (per-event, not per-wallet)", () => {
-    let s = reducer(
-      undefined,
-      setZapTotal({ eventId: "e1", msat: 1000, count: 1 }),
-    );
-    s = reducer(s, addWalletEntry(entry()));
-    s = reducer(s, clearWallets());
-    expect(s.zapTotals["e1"]).toEqual({ msat: 1000, count: 1 });
-  });
-
-  it("setZapTotal stores per-event totals (overwrite on repeat)", () => {
-    let s = reducer(
-      undefined,
-      setZapTotal({ eventId: "e1", msat: 1000, count: 1 }),
-    );
-    s = reducer(s, setZapTotal({ eventId: "e1", msat: 2000, count: 2 }));
-    s = reducer(s, setZapTotal({ eventId: "e2", msat: 500, count: 1 }));
-    expect(s.zapTotals["e1"]).toEqual({ msat: 2000, count: 2 });
-    expect(s.zapTotals["e2"]).toEqual({ msat: 500, count: 1 });
   });
 });

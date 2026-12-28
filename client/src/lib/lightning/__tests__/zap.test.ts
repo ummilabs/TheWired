@@ -1,8 +1,10 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+const login = vi.hoisted(() => ({ signer: null as unknown }));
 
 // Isolate zap.ts from its heavy / side-effecting imports.
 vi.mock("../../nostr/loginFlow", () => ({
-  getSigner: () => null,
+  getSigner: () => login.signer,
   getSignerTimeoutMs: () => 12_000,
 }));
 vi.mock("../../nostr/relayManager", () => ({
@@ -12,79 +14,16 @@ vi.mock("../../nostr/relayManager", () => ({
     getWriteRelays: () => [],
   },
 }));
-vi.mock("../../nostr/nip65", () => ({ fetchRelayList: vi.fn(() => "sub") }));
+// Resolve recipient relays immediately (no timeout wait).
+vi.mock("../../nostr/nip65", () => ({
+  fetchRelayList: (_pk: string, cb: (entries: unknown[]) => void) => { cb([]); return "sub"; },
+}));
 
-import { getSatoshisAmountFromBolt11 } from "nostr-tools/nip57";
-import {
-  validateZapReceipt,
-  validateReceiptShape,
-  fetchZapTotals,
-  buildAndSignZapRequest,
-  type ZapValidation,
-} from "../zap";
-import { relayManager } from "../../nostr/relayManager";
+import { makeZapRequest } from "nostr-tools/nip57";
+import type { Event } from "nostr-tools/pure";
+import { signingQueue } from "../../nostr/signingQueue";
+import { buildAndSignZapRequest, prepareZap } from "../zap";
 import type { NostrEvent } from "../../../types/nostr";
-
-// 10 micro-BTC = 1000 sats; padded past the 50-char HRP window the parser reads.
-const BOLT11 = "lnbc10u1p3unwfusp5t9r3yymhpfqculx78u027lxspgxcr2n2987";
-const SATS = getSatoshisAmountFromBolt11(BOLT11);
-const MSAT = SATS * 1000;
-const SERVER_PK = "5".repeat(64);
-
-function receipt(over: Partial<NostrEvent> = {}): NostrEvent {
-  return {
-    id: "r",
-    pubkey: SERVER_PK,
-    created_at: 1,
-    kind: 9735,
-    content: "",
-    sig: "x",
-    tags: [
-      ["bolt11", BOLT11],
-      ["lnurl", "LNURL1ABC"],
-    ],
-    ...over,
-  };
-}
-
-describe("validateZapReceipt (NIP-57 Appendix F)", () => {
-  // Guard: the bolt11 vector must parse, or the amount checks below are meaningless.
-  it("uses a bolt11 vector that parses to a positive amount", () => {
-    expect(SATS).toBeGreaterThan(0);
-  });
-
-  const v: ZapValidation = {
-    nostrPubkey: SERVER_PK,
-    lnurlBech32: "LNURL1ABC",
-    expectedMsat: MSAT,
-  };
-
-  it("accepts a valid receipt", () => {
-    expect(validateZapReceipt(receipt(), v)).toBe(true);
-  });
-
-  it("rejects a spoofed receipt pubkey", () => {
-    expect(validateZapReceipt(receipt({ pubkey: "e".repeat(64) }), v)).toBe(false);
-  });
-
-  it("rejects an amount mismatch (the msats x1000 guard)", () => {
-    expect(validateZapReceipt(receipt(), { ...v, expectedMsat: MSAT + 1000 })).toBe(
-      false,
-    );
-  });
-
-  it("rejects an lnurl-tag mismatch", () => {
-    expect(validateZapReceipt(receipt(), { ...v, lnurlBech32: "LNURL1ZZZ" })).toBe(
-      false,
-    );
-  });
-
-  it("rejects a receipt with no bolt11 tag", () => {
-    expect(validateZapReceipt(receipt({ tags: [["lnurl", "LNURL1ABC"]] }), v)).toBe(
-      false,
-    );
-  });
-});
 
 describe("buildAndSignZapRequest (anonymous)", () => {
   it("builds a signed kind:9734 with amount/p/relays/lnurl tags", async () => {
@@ -129,117 +68,154 @@ describe("buildAndSignZapRequest (anonymous)", () => {
     expect(ev.tags.find((t) => t[0] === "e")?.[1]).toBe(target.id);
     expect(ev.tags.find((t) => t[0] === "k")?.[1]).toBe("1");
   });
+
+  it.each([
+    ["a note", 1, []],
+    ["an article", 30023, [["d", "my-article"], ["title", "Mine"]]],
+    ["a list there is one of", 10003, [["d", "ignored"]]],
+  ])("asks for the same as nostr-tools for %s", async (_name, kind, tags) => {
+    const event: NostrEvent = {
+      id: "f".repeat(64),
+      pubkey: "b".repeat(64),
+      created_at: 1,
+      kind,
+      tags,
+      content: "zap me",
+      sig: "s",
+    };
+    const relays = ["wss://r1.example", "wss://r2.example"];
+    const ev = await buildAndSignZapRequest({
+      recipientPubkey: event.pubkey,
+      amountMsat: 21_000,
+      relays,
+      comment: "gm",
+      event,
+      lnurlBech32: "LNURL1ABC",
+      anonymous: true,
+    });
+    const theirs = makeZapRequest({ event: event as unknown as Event, amount: 21_000, relays, comment: "gm" });
+    expect(ev).toMatchObject({ kind: theirs.kind, content: theirs.content });
+    expect([...ev.tags].sort()).toEqual([...theirs.tags, ["lnurl", "LNURL1ABC"]].sort());
+  });
 });
 
-// --- Receipt plausibility (any zap, not just ours) -------------------------
-// A kind:9735 is published by the recipient's LNURL server, but anyone can
-// publish a 9735 with an `e` tag. Totals must only count receipts whose
-// embedded kind:9734 request is consistent with the receipt and the target.
+// 10 micro-BTC = 1000 sats.
+const INVOICE = "lnbc10u1p3unwfusp5t9r3yymhpfqculx78u027lxspgxcr2n2987";
 
-const RECIP = "b".repeat(64);
-const ZAPPER = "c".repeat(64);
-const TARGET = "f".repeat(64);
+describe("prepareZap: whose zap it is", () => {
+  const ALICE = "a".repeat(64);
+  const CAROL = "c".repeat(64);
+  /** The key a signer uses is the one that is active when it is asked. */
+  let active: string;
+  const signEvent = vi.fn(async (event: object) => ({ ...event, id: "1".repeat(64), sig: "s" }));
+  let asked: URL[];
 
-function request9734(over: Partial<Record<string, unknown>> = {}, tags?: string[][]) {
-  return JSON.stringify({
-    id: "q".repeat(64),
-    pubkey: ZAPPER,
-    created_at: 1,
-    kind: 9734,
-    content: "gm",
-    sig: "s".repeat(128),
-    tags: tags ?? [["p", RECIP], ["e", TARGET], ["amount", String(MSAT)], ["relays", "wss://r"]],
-    ...over,
-  });
-}
+  const zap = (account?: string) =>
+    prepareZap({ account, recipientPubkey: "b".repeat(64), amountSats: 1000, lud16: "bo@wallet.example", comment: "for Bo" });
 
-function fullReceipt(over: Partial<NostrEvent> = {}, description: string | null = request9734()): NostrEvent {
-  const tags: string[][] = [["p", RECIP], ["e", TARGET], ["bolt11", BOLT11]];
-  if (description !== null) tags.push(["description", description]);
-  return { id: "r1", pubkey: SERVER_PK, created_at: 1, kind: 9735, content: "", sig: "x", tags, ...over };
-}
-
-describe("validateReceiptShape", () => {
-  it("accepts a consistent receipt and surfaces amount, zapper and comment", () => {
-    expect(validateReceiptShape(fullReceipt(), { targetEventId: TARGET })).toEqual({
-      msat: MSAT,
-      zapper: ZAPPER,
-      comment: "gm",
+  beforeEach(() => {
+    active = ALICE;
+    asked = [];
+    signEvent.mockClear();
+    login.signer = { getPublicKey: async () => active, signEvent };
+    vi.stubGlobal("fetch", async (url: string) => {
+      asked.push(new URL(url));
+      return Response.json(
+        url.includes(".well-known")
+          ? { tag: "payRequest", callback: "https://wallet.example/cb", allowsNostr: true, nostrPubkey: "5".repeat(64) }
+          : { pr: INVOICE },
+      );
     });
   });
-
-  it("rejects a receipt without a description (no embedded 9734)", () => {
-    expect(validateReceiptShape(fullReceipt({}, null), { targetEventId: TARGET })).toBeNull();
+  afterEach(() => {
+    login.signer = null;
+    vi.unstubAllGlobals();
   });
 
-  it("rejects a description that is not a kind:9734 or is malformed", () => {
-    expect(validateReceiptShape(fullReceipt({}, request9734({ kind: 1 })), { targetEventId: TARGET })).toBeNull();
-    expect(validateReceiptShape(fullReceipt({}, "not json"), { targetEventId: TARGET })).toBeNull();
-    expect(validateReceiptShape(fullReceipt({}, request9734({ pubkey: "nope" })), { targetEventId: TARGET })).toBeNull();
+  it("is signed by the account that sends it", async () => {
+    await zap(ALICE);
+    expect(JSON.parse(asked[1].searchParams.get("nostr")!)).toMatchObject({ pubkey: ALICE, content: "for Bo" });
   });
 
-  it("rejects when the embedded request targets a different event", () => {
-    const desc = request9734({}, [["p", RECIP], ["e", "e".repeat(64)], ["amount", String(MSAT)]]);
-    expect(validateReceiptShape(fullReceipt({}, desc), { targetEventId: TARGET })).toBeNull();
+  it.each([
+    ["another account is active", CAROL],
+    ["nobody said whose it is", undefined],
+  ])("is not signed when %s", async (_name, account) => {
+    await expect(zap(account)).rejects.toThrow("The account changed. Nothing was paid.");
+    expect(signEvent).not.toHaveBeenCalled();
+    expect(asked).toHaveLength(1);
   });
 
-  it("rejects when the receipt's p tag disagrees with the embedded request", () => {
-    const tags: string[][] = [["p", "d".repeat(64)], ["e", TARGET], ["bolt11", BOLT11], ["description", request9734()]];
-    expect(validateReceiptShape(fullReceipt({ tags }), { targetEventId: TARGET })).toBeNull();
+  it("is not signed by an account that was switched to while it waited for its turn", async () => {
+    let next = () => {};
+    const before = signingQueue.enqueue(() => new Promise<void>((resolve) => (next = resolve)), 12_000);
+    const zapping = zap(ALICE);
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve));
+    active = CAROL;
+    next();
+    await before;
+    await expect(zapping).rejects.toThrow("The account changed");
+    expect(signEvent).not.toHaveBeenCalled();
   });
 
-  it("rejects when the recipient is known and the receipt names someone else", () => {
-    expect(validateReceiptShape(fullReceipt(), { targetEventId: TARGET, recipientPubkey: "d".repeat(64) })).toBeNull();
-    expect(validateReceiptShape(fullReceipt(), { targetEventId: TARGET, recipientPubkey: RECIP })).not.toBeNull();
-  });
-
-  it("rejects an amount tag that disagrees with the bolt11, tolerates a missing one", () => {
-    const wrong = request9734({}, [["p", RECIP], ["e", TARGET], ["amount", String(MSAT + 1000)]]);
-    expect(validateReceiptShape(fullReceipt({}, wrong), { targetEventId: TARGET })).toBeNull();
-    const none = request9734({}, [["p", RECIP], ["e", TARGET]]);
-    expect(validateReceiptShape(fullReceipt({}, none), { targetEventId: TARGET })?.msat).toBe(MSAT);
-  });
-
-  it("pins the receipt author to the LNURL server key when known", () => {
-    expect(validateReceiptShape(fullReceipt(), { targetEventId: TARGET, zapperPubkey: SERVER_PK })).not.toBeNull();
-    expect(validateReceiptShape(fullReceipt({ pubkey: "e".repeat(64) }), { targetEventId: TARGET, zapperPubkey: SERVER_PK })).toBeNull();
-  });
-
-  it("rejects a missing or zero-amount bolt11", () => {
-    const tags: string[][] = [["p", RECIP], ["e", TARGET], ["description", request9734()]];
-    expect(validateReceiptShape(fullReceipt({ tags }), { targetEventId: TARGET })).toBeNull();
+  it("goes nowhere when the signer used another key", async () => {
+    signEvent.mockImplementationOnce(async (event) => ({ ...event, pubkey: CAROL, id: "1".repeat(64), sig: "s" }));
+    await expect(zap(ALICE)).rejects.toThrow("The account changed");
+    expect(asked).toHaveLength(1);
   });
 });
 
-describe("fetchZapTotals", () => {
-  it("only sums receipts that pass validateReceiptShape and pins authors when the zapper key is known", () => {
-    const subscribe = vi.mocked(relayManager.subscribe);
-    subscribe.mockClear();
-    const totals: { msat: number; count: number }[] = [];
-    fetchZapTotals(TARGET, [], (t) => totals.push(t), { recipientPubkey: RECIP, zapperPubkey: SERVER_PK });
+describe("prepareZap: comments", () => {
+  let asked: URL[];
 
-    const params = subscribe.mock.calls[0][0] as { filters: { authors?: string[] }[]; onEvent: (e: NostrEvent) => void };
-    expect(params.filters[0].authors).toEqual([SERVER_PK]);
+  /** A provider at wallet.example, answering what it is given. */
+  function provider(params: { allowsNostr?: boolean; commentAllowed?: number }): void {
+    vi.stubGlobal("fetch", async (url: string) => {
+      asked.push(new URL(url));
+      const body = url.includes(".well-known")
+        ? { tag: "payRequest", callback: "https://wallet.example/cb", nostrPubkey: "5".repeat(64), ...params }
+        : { pr: INVOICE };
+      return new Response(JSON.stringify(body));
+    });
+  }
+  const prepare = (comment?: string) =>
+    prepareZap({ recipientPubkey: "b".repeat(64), amountSats: 1000, lud16: "bo@wallet.example", comment, anonymous: true });
 
-    params.onEvent(fullReceipt({ id: "forged-1" }, null)); // no description
-    params.onEvent(fullReceipt({ id: "forged-2", pubkey: "e".repeat(64) })); // wrong author
-    params.onEvent(fullReceipt({ id: "forged-3", tags: [["p", "d".repeat(64)], ["e", TARGET], ["bolt11", BOLT11], ["description", request9734()]] }));
-    expect(totals).toEqual([]);
-
-    params.onEvent(fullReceipt({ id: "real-1" }));
-    params.onEvent(fullReceipt({ id: "real-1" })); // duplicate delivery
-    params.onEvent(fullReceipt({ id: "real-2" }));
-    expect(totals).toEqual([
-      { msat: MSAT, count: 1 },
-      { msat: MSAT * 2, count: 2 },
-    ]);
+  beforeEach(() => {
+    asked = [];
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
-  it("does not pin authors when the zapper key is unknown", () => {
-    const subscribe = vi.mocked(relayManager.subscribe);
-    subscribe.mockClear();
-    fetchZapTotals(TARGET, [], () => {});
-    const params = subscribe.mock.calls[0][0] as { filters: { authors?: string[] }[] };
-    expect(params.filters[0].authors).toBeUndefined();
+  it("refuses a comment the provider would refuse, before anything is signed or asked for", async () => {
+    provider({ allowsNostr: true, commentAllowed: 10 });
+    await expect(prepare("eleven char")).rejects.toThrow("up to 10 characters");
+    expect(asked).toHaveLength(1);
+    await expect(prepare("ten chars!")).resolves.toMatchObject({ bolt11: INVOICE });
+  });
+
+  it("says so when an address takes no comments", async () => {
+    provider({ allowsNostr: false });
+    await expect(prepare("hello")).rejects.toThrow("doesn't take comments");
+    expect(asked).toHaveLength(1);
+    await expect(prepare()).resolves.toMatchObject({ bolt11: INVOICE });
+  });
+
+  it("puts the whole comment in the signed request of a zap", async () => {
+    provider({ allowsNostr: true });
+    const comment = "gm ".repeat(100);
+    await prepare(comment);
+    const request = JSON.parse(asked[1].searchParams.get("nostr")!);
+    expect(request).toMatchObject({ kind: 9734, content: comment });
+    expect(asked[1].searchParams.has("comment")).toBe(false);
+  });
+
+  it("sends it as a plain comment to an address that takes no zaps", async () => {
+    provider({ allowsNostr: false, commentAllowed: 100 });
+    await prepare("thanks & see you");
+    expect(asked[1].searchParams.get("comment")).toBe("thanks & see you");
+    expect(asked[1].searchParams.has("nostr")).toBe(false);
   });
 });

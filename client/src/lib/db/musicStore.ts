@@ -1,10 +1,9 @@
 import type { MusicFolderDocs, MusicLibraryRecord } from "@ishtarservices/core";
-import { saveUserState, getUserState, getUserStateWithTime } from "./userStateStore";
+import { saveUserState, getUserState, getUserStateWithTime, updateUserState, LOCAL_ONLY_KEY } from "./userStateStore";
 import type { RootState } from "@/store";
 
 const LIBRARY_KEY = "music_library";
 const FOLDERS_KEY = "music_folders";
-const LOCAL_IDS_KEY = "music_local_ids";
 
 export interface MusicLibraryState {
   savedTrackIds: string[];
@@ -78,22 +77,35 @@ export async function persistMusicFoldersFrom(state: RootState): Promise<void> {
   await saveUserState(FOLDERS_KEY, { v: 1, docs: sync.folderDocs } satisfies MusicFoldersRow);
 }
 
+const ADDRESS = /^\d+:[0-9a-f]{64}:/;
+
+/** Every `kind:pubkey:d` in stored rows, wherever in them: keys count too. What
+ *  the library, the folders and the downloads name stays in the event cache
+ *  (`eviction.ts`) and is loaded at login, however old it is. */
+export function addressesIn(value: unknown, found = new Set<string>()): Set<string> {
+  if (typeof value === "string") {
+    if (ADDRESS.test(value)) found.add(value);
+  } else if (value && typeof value === "object") {
+    for (const [key, inner] of Object.entries(value)) {
+      addressesIn(key, found);
+      addressesIn(inner, found);
+    }
+  }
+  return found;
+}
+
 /** Get the set of locally-stored event IDs (not published to relays) */
 export async function getLocalEventIds(): Promise<Set<string>> {
-  const ids = await getUserState<string[]>(LOCAL_IDS_KEY);
+  const ids = await getUserState<string[]>(LOCAL_ONLY_KEY);
   return new Set(ids ?? []);
 }
 
 /** Add an event ID to the local-only set */
-export async function addLocalEventId(id: string): Promise<void> {
-  const ids = await getLocalEventIds();
-  ids.add(id);
-  await saveUserState(LOCAL_IDS_KEY, [...ids]);
+export function addLocalEventId(id: string): Promise<void> {
+  return updateUserState<string[]>(LOCAL_ONLY_KEY, (ids = []) => [...new Set([...ids, id])]);
 }
 
 /** Remove an event ID from the local-only set (e.g. after publishing) */
-export async function removeLocalEventId(id: string): Promise<void> {
-  const ids = await getLocalEventIds();
-  ids.delete(id);
-  await saveUserState(LOCAL_IDS_KEY, [...ids]);
+export function removeLocalEventId(id: string): Promise<void> {
+  return updateUserState<string[]>(LOCAL_ONLY_KEY, (ids = []) => ids.filter((i) => i !== id));
 }

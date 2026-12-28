@@ -29,8 +29,16 @@ vi.mock("../librarySync", () => ({
 
 import { store } from "@/store";
 import { login } from "@/store/slices/identitySlice";
-import { musicLibraryHydrated } from "@/store/slices/musicSlice";
-import { createFolder, deleteFolderById, folderById, publishFolderById, unpublishFolderById } from "../folderActions";
+import { addAlbum, addPlaylist, addTrack, musicLibraryHydrated } from "@/store/slices/musicSlice";
+import { makeAlbum, makeTrack } from "@/__tests__/fixtures/music";
+import {
+  createFolder,
+  deleteFolderById,
+  folderById,
+  publishFolderById,
+  publishableTracks,
+  unpublishFolderById,
+} from "../folderActions";
 
 const ME = "e".repeat(64);
 const ARTIST = "c".repeat(64);
@@ -45,6 +53,7 @@ beforeEach(() => {
   store.dispatch(
     musicLibraryHydrated({ arrays: {}, record: null, rowUpdatedAt: 100, folderDocs: {}, recentlyPlayedIds: [], readFailed: false }),
   );
+  store.dispatch(addTrack(makeTrack(ARTIST, "song")));
 });
 
 const playlists = () => h.published.filter((e) => e.kind === 30119);
@@ -110,5 +119,71 @@ describe("deleting a published folder", () => {
     h.publishError = "relay unreachable";
     await expect(unpublishFolderById(id)).rejects.toThrow();
     expect(folderById(id)?.publishedAs).toBe(`30119:${ME}:${id}`);
+  });
+});
+
+describe("releases that aren't public", () => {
+  const last = () => playlists()[playlists().length - 1];
+  const listed = () => last().tags.filter((t) => t[0] === "a").map((t) => t[1]);
+  const open = makeTrack(ARTIST, "open");
+  const secret = makeTrack(ME, "secret", { visibility: "private" });
+  const members = makeTrack(ME, "members", { visibility: "space", spaceIds: ["one"] });
+
+  beforeEach(() => {
+    for (const t of [open, secret, members]) store.dispatch(addTrack(t));
+  });
+
+  it("stay out of a published folder, those of a project in it too", async () => {
+    const album = makeAlbum(ME, "lp", { trackRefs: [members.addressableId, open.addressableId] });
+    store.dispatch(addAlbum(album));
+    const id = createFolder("road trip", [secret.addressableId, album.addressableId])!;
+    expect(publishableTracks(folderById(id)!)).toEqual({ refs: [open.addressableId], leftOut: 2 });
+    await publishFolderById(id);
+    expect(listed()).toEqual([open.addressableId]);
+  });
+
+  it("leave nothing to publish when there is nothing else", async () => {
+    const id = createFolder("drafts", [secret.addressableId])!;
+    await expect(publishFolderById(id)).resolves.toBe(false);
+    expect(playlists()).toHaveLength(0);
+    expect(folderById(id)?.publishedAs).toBeUndefined();
+  });
+
+  it("count as such when they aren't loaded, unless the copy or an open project lists them already", async () => {
+    const [direct, ofSecret, ofOpen] = ["direct", "of-secret", "of-open"].map((d) => `31683:${ARTIST}:${d}`);
+    const projects = [
+      makeAlbum(ARTIST, "secret-lp", { visibility: "private", trackRefs: [ofSecret, open.addressableId] }),
+      makeAlbum(ARTIST, "open-lp", { trackRefs: [ofOpen] }),
+    ];
+    for (const project of projects) store.dispatch(addAlbum(project));
+    const id = createFolder("road trip", [direct, ...projects.map((p) => p.addressableId)])!;
+    expect(publishableTracks(folderById(id)!)).toEqual({ refs: [open.addressableId, ofOpen], leftOut: 2 });
+
+    // Published with it when it was loaded
+    await publishFolderById(id);
+    const copy = { ...makeAlbum(ME, id), addressableId: folderById(id)!.publishedAs!, trackRefs: [direct] };
+    store.dispatch(addPlaylist(copy));
+    expect(publishableTracks(folderById(id)!)).toEqual({ refs: [direct, open.addressableId, ofOpen], leftOut: 1 });
+  });
+
+  it("may be in a copy for their own space, whose retraction stays there too", async () => {
+    const id = createFolder("road trip", [members.addressableId, secret.addressableId, open.addressableId])!;
+    await publishFolderById(id);
+    // Another app gave the published copy to a space.
+    store.dispatch(addPlaylist({
+      addressableId: `30119:${ME}:${id}`,
+      eventId: "x",
+      pubkey: ME,
+      title: "road trip",
+      trackRefs: [],
+      createdAt: folderById(id)!.publishedAt! + 1,
+      visibility: "space",
+      spaceIds: ["one"],
+      channelId: "music",
+    }));
+    await publishFolderById(id);
+    expect(listed()).toEqual([members.addressableId, open.addressableId]);
+    await unpublishFolderById(id);
+    expect(last().tags).toEqual(expect.arrayContaining([["deleted", "true"], ["h", "one"], ["channel", "music"]]));
   });
 });

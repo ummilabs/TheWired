@@ -223,9 +223,10 @@ async fn migration_010_rekeys_the_ledger_and_restores_swallowed_deletions() {
     let bob = TestIdentity::from_seed(86);
     let mallory = TestIdentity::from_seed(87);
 
-    // The table as migration 007 left it.
+    // The table as migration 007 left it, and 010 not yet recorded.
     sqlx::raw_sql(
-        "ALTER TABLE relay.deleted_events DROP CONSTRAINT deleted_events_pkey; \
+        "DELETE FROM relay.schema_migrations WHERE version = 10; \
+         ALTER TABLE relay.deleted_events DROP CONSTRAINT deleted_events_pkey; \
          ALTER TABLE relay.deleted_events ADD CONSTRAINT deleted_events_pkey PRIMARY KEY (event_id);",
     )
     .execute(&pool)

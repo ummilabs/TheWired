@@ -1,3 +1,4 @@
+import { TimeAgo } from "@/components/ui/TimeAgo";
 import { useProfile } from "@/features/profile/useProfile";
 import type { ShelfAttribution as Attribution } from "./shelf";
 
@@ -34,7 +35,7 @@ export function ShelfAttributionLine({ postedBy, className = "" }: ShelfAttribut
       <p className="truncate">
         Posted by <PosterName pubkey={latest.pubkey} />
         {others > 0 && <span> +{others} more</span>}
-        <span> · {relative(latest.at)}</span>
+        <span> · <TimeAgo at={latest.at} format={relative} /></span>
       </p>
       {latest.note && (
         <p className="mt-0.5 line-clamp-2 text-soft" title={latest.note}>

@@ -14,9 +14,10 @@ use std::sync::Arc;
 use thewired_relay::config::Config;
 use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::Mutex;
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -43,7 +44,7 @@ impl Conn {
     async fn send(
         &mut self,
         state: &Arc<AppState>,
-        tx: &broadcast::Sender<Event>,
+        tx: &LiveSender,
         msg: &str,
     ) -> Vec<serde_json::Value> {
         handle_message(msg, state, &self.subs, &mut self.authed, &mut self.memberships, "c", tx)
@@ -66,7 +67,7 @@ fn event_ids(frames: &[serde_json::Value]) -> Vec<String> {
         .collect()
 }
 
-async fn publish(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, conn: &mut Conn, ev: &Event) -> serde_json::Value {
+async fn publish(state: &Arc<AppState>, tx: &LiveSender, conn: &mut Conn, ev: &Event) -> serde_json::Value {
     let msg = format!(r#"["EVENT",{}]"#, serde_json::to_string(ev).unwrap());
     conn.send(state, tx, &msg).await.into_iter().next().expect("OK frame")
 }

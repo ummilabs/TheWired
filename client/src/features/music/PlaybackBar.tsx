@@ -17,6 +17,7 @@ import { useAudioPlayer } from "./useAudioPlayer";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { openRightPanelToTab, toggleRightPanel } from "@/store/slices/uiSlice";
 import { useLibrary } from "./useLibrary";
+import { CoverImage } from "./CoverImage";
 import { getTrackImage } from "./trackImage";
 import { MusicPostModal } from "./MusicPostModal";
 import { useResolvedArtist } from "./useResolvedArtist";
@@ -84,7 +85,7 @@ export function PlaybackBar() {
       {/* Left: Track info */}
       <div className="flex w-56 items-center gap-3 shrink-0">
         {imageUrl ? (
-          <img
+          <CoverImage
             src={imageUrl}
             alt={currentTrack.title}
             className="h-10 w-10 rounded object-cover"

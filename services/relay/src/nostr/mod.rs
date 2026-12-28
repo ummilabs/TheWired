@@ -8,5 +8,7 @@ pub mod mod_delete;
 pub mod moderation_gate;
 pub mod nip29;
 pub mod report_gate;
+pub mod space_nudge;
+pub mod vanish;
 pub mod verify;
 pub mod wrap_gate;

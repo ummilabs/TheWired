@@ -8,6 +8,7 @@ const B = "b".repeat(64);
 
 function participant(pubkey: string, over: Partial<VoiceParticipant> = {}): VoiceParticipant {
   return {
+    identity: pubkey,
     pubkey,
     displayName: pubkey.slice(0, 4),
     isSpeaking: false,
@@ -51,6 +52,43 @@ describe("buildTiles — encryption flag", () => {
       activeSpeakers: [],
     });
     expect(tiles.every((t) => t.encrypted === undefined)).toBe(true);
+  });
+});
+
+describe("buildTiles — a person with two devices", () => {
+  const A_PHONE = `${A}:phone`;
+
+  it("shows each device as a tile of its own, both as that person", () => {
+    const tiles = buildTiles({
+      myPubkey: ME,
+      local: { muted: false, videoEnabled: false, screenSharing: false },
+      participants: {
+        [A]: participant(A, { isScreenSharing: true }),
+        [A_PHONE]: participant(A, { identity: A_PHONE, hasVideo: true }),
+      },
+      order: [A, A_PHONE],
+      activeSpeakers: [A_PHONE],
+    });
+    const remote = tiles.filter((t) => !t.isLocal);
+    expect(remote.map((t) => [t.id, t.identity, t.pubkey, t.hasVideo, t.isSpeaking])).toEqual([
+      [`${A}:camera`, A, A, false, false],
+      [`${A_PHONE}:camera`, A_PHONE, A, true, true],
+      [`${A}:screenshare`, A, A, true, false],
+    ]);
+  });
+
+  it("our own phone is another tile next to our own", () => {
+    const tiles = buildTiles({
+      myPubkey: ME,
+      local: { muted: false, videoEnabled: false, screenSharing: false },
+      participants: { [`${ME}:phone`]: participant(ME, { identity: `${ME}:phone` }) },
+      order: [`${ME}:phone`],
+      activeSpeakers: [`${ME}:phone`],
+    });
+    expect(tiles.map((t) => [t.id, t.isLocal, t.isSpeaking])).toEqual([
+      [`${ME}:camera`, true, false],
+      [`${ME}:phone:camera`, false, true],
+    ]);
   });
 });
 

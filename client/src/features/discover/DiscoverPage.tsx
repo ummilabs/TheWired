@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { Search, X } from "lucide-react";
 import { useAppDispatch } from "@/store/hooks";
 import { clearDiscoverPreview } from "@/store/slices/uiSlice";
+import { useRetainedState } from "@/hooks/useRetainedState";
 import { ChipRow } from "./components/ChipRow";
 import {
   PLACEHOLDERS,
@@ -14,6 +15,7 @@ import {
 } from "./discoverSegment";
 import { SpacesSegment } from "./SpacesSegment";
 import { MusicSegment } from "./MusicSegment";
+import { PostsSegment } from "./PostsSegment";
 import { PeopleSegment } from "./PeopleSegment";
 
 /**
@@ -29,8 +31,14 @@ export function DiscoverPage() {
   const [segment, setSegment] = useState<DiscoverSegment>(() =>
     resolveInitialSegment(routeSegment),
   );
-  const [query, setQuery] = useState("");
-  const scrollRef = useRef<HTMLDivElement>(null);
+  // Still there when the reader comes back from a result.
+  const [query, setQuery] = useRetainedState("discover:query", "");
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const attachScroller = useCallback((node: HTMLDivElement | null) => {
+    scrollRef.current = node;
+    setScrollEl(node);
+  }, []);
 
   // A deep link wins over storage and becomes the remembered segment.
   useEffect(() => {
@@ -51,9 +59,9 @@ export function DiscoverPage() {
   );
 
   // Each segment is a different page of content; don't inherit the previous
-  // one's scroll offset.
+  // one's scroll offset. Posts sets its own: it opens where the reader left it.
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: 0 });
+    if (segment !== "posts") scrollRef.current?.scrollTo({ top: 0 });
   }, [segment]);
 
   // The preview snapshot is a directory row; don't let a stale one (or the
@@ -67,7 +75,7 @@ export function DiscoverPage() {
 
   return (
     <div data-tour="discover-page" className="flex flex-1 flex-col overflow-hidden">
-      {/* One line: the page, its three scopes, and the search they share.
+      {/* One line: the page, its scopes, and the search they share.
           Scopes read before search, the same order as Explore's header. */}
       <header className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b border-border-light px-8 pb-5 pt-7">
         <h1 className="text-2xl font-semibold tracking-[-0.02em] text-heading">Discover</h1>
@@ -103,9 +111,10 @@ export function DiscoverPage() {
       </header>
 
       {/* Content */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-8 py-7">
+      <div ref={attachScroller} className="flex-1 overflow-y-auto px-8 py-7">
         {segment === "spaces" && <SpacesSegment query={query} scrollRef={scrollRef} />}
         {segment === "music" && <MusicSegment query={query} />}
+        {segment === "posts" && <PostsSegment query={query} scrollEl={scrollEl} />}
         {segment === "people" && <PeopleSegment query={query} />}
       </div>
     </div>

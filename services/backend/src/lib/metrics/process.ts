@@ -76,7 +76,9 @@ export function registerProcessMetrics(registry: Registry, clock?: SamplerClock)
     labelNames: ["version"] as const,
   });
 
-  const startedAt = Math.round(Date.now() / 1000 - process.uptime());
+  // Rounded down: rounding to nearest puts the start up to half a second in
+  // the future.
+  const startedAt = Math.floor(Date.now() / 1000 - process.uptime());
 
   // cpuUsage() is cumulative since process start; the counters advance by the
   // difference from the previous scrape.

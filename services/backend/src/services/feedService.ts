@@ -1,8 +1,37 @@
 import { db } from "../db/connection.js";
 import { trendingSnapshots } from "../db/schema/feeds.js";
-import { eq, and, desc, sql } from "drizzle-orm";
+import { desc, inArray, sql } from "drizzle-orm";
 import { getRedis } from "../lib/redis.js";
+import { publicEventsById } from "./eventSearchIndex.js";
+import type { PublicEvent } from "./publicEvents.js";
 import { suspensionService } from "./suspensionService.js";
+import { listed, readTrendingList, trendingTracksOf, type Listed } from "./trendingLists.js";
+
+/** A viewer's cached feed: a sorted set of event ids, kept for an hour. */
+const personalizedFeedKey = (pubkey: string) => `personalized:${pubkey}:feed`;
+
+/** Keys looked at per SCAN step when an event has to leave every cached feed. */
+const FEED_SCAN_COUNT = 500;
+
+/** Ids the next pass over the cached feeds will remove, and that pass. */
+const waitingIds = new Set<string>();
+let waitingPass: Promise<void> | null = null;
+let lastPass: Promise<void> = Promise.resolve();
+
+/** One pass: nothing indexes the caches by event, so they are found with SCAN
+ *  (cursor steps of FEED_SCAN_COUNT keys, never KEYS). */
+async function clearCachedFeeds(eventIds: string[]): Promise<void> {
+  const redis = getRedis();
+  let cursor = "0";
+  do {
+    const [next, keys] = await redis.scan(cursor, "MATCH", personalizedFeedKey("*"), "COUNT", FEED_SCAN_COUNT);
+    cursor = next;
+    if (keys.length === 0) continue;
+    const pipeline = redis.pipeline();
+    for (const key of keys) pipeline.zrem(key, ...eventIds);
+    await pipeline.exec();
+  } while (cursor !== "0");
+}
 
 /** Drop trending entries authored by a suspended account (one lookup, and
  *  none at all while nobody is suspended). */
@@ -16,41 +45,42 @@ async function withoutSuspendedEvents<T extends { eventId: string }>(items: T[])
   return hidden.size === 0 ? items : items.filter((i) => !hidden.has(i.eventId));
 }
 
+export interface TrendingItem extends Listed {
+  kind: number;
+  event: PublicEvent;
+}
+
 export const feedService = {
-  async getTrending(params: { period: string; kind?: number; limit: number; genre?: string }) {
-    // If genre filter is specified for music tracks, use per-genre Redis sorted sets
-    if (params.genre && (!params.kind || params.kind === 31683)) {
-      const redis = getRedis();
-      const key = `trending:music:tracks:genre:${params.genre.toLowerCase()}`;
-      const ids = await redis.zrevrange(key, 0, params.limit - 1, "WITHSCORES");
-      const results: { eventId: string; score: number }[] = [];
-      for (let i = 0; i < ids.length; i += 2) {
-        results.push({ eventId: ids[i], score: parseFloat(ids[i + 1]) });
-      }
-      return withoutSuspendedEvents(results);
-    }
-
-    // Honour `kind` — the route accepts it, and snapshots are stored per kind,
-    // so an unfiltered read hands a caller asking for one kind a feed of all of
-    // them. (The genre branch above already narrows to 31683 on its own.)
-    const conditions = [eq(trendingSnapshots.period, params.period)];
-    if (params.kind !== undefined) {
-      conditions.push(eq(trendingSnapshots.kind, params.kind));
-    }
-
-    return withoutSuspendedEvents(
-      await db
-        .select()
+  /**
+   * What trends now (workers/trendingComputer.ts), best first, each with its
+   * event. The lists are up to half an hour old, so every event is read again
+   * through the public gate: one that was deleted, replaced or made private
+   * since, or whose author is suspended, is left out.
+   */
+  async getTrending(params: { kinds?: readonly number[]; limit: number; genre?: string }): Promise<TrendingItem[]> {
+    const { kinds, limit, genre } = params;
+    let items: Listed[];
+    if (genre && (!kinds || kinds.includes(31683))) {
+      items = await readTrendingList(trendingTracksOf(genre), 0, limit);
+    } else {
+      const rows = await db
+        .select({ eventId: trendingSnapshots.eventId, score: trendingSnapshots.score })
         .from(trendingSnapshots)
-        .where(and(...conditions))
+        .where(kinds && inArray(trendingSnapshots.kind, [...kinds]))
         .orderBy(desc(trendingSnapshots.score))
-        .limit(params.limit),
-    );
+        .limit(limit);
+      items = rows.map((row) => listed(row.eventId, row.score));
+    }
+    const events = await publicEventsById(items.map((item) => item.eventId));
+    return items.flatMap((item) => {
+      const event = events.get(item.eventId);
+      return event ? [{ ...item, kind: event.kind, event }] : [];
+    });
   },
 
   async getPersonalized(pubkey: string, params: { page: number; pageSize: number }) {
     const redis = getRedis();
-    const cacheKey = `personalized:${pubkey}:feed`;
+    const cacheKey = personalizedFeedKey(pubkey);
 
     // Check Redis cache
     const cached = await redis.zrevrange(cacheKey, 0, -1, "WITHSCORES");
@@ -93,13 +123,7 @@ export const feedService = {
       // ignore
     }
 
-    // Get trending events from last 24h
-    const trending = await db
-      .select()
-      .from(trendingSnapshots)
-      .where(eq(trendingSnapshots.period, "24h"))
-      .orderBy(desc(trendingSnapshots.score))
-      .limit(200);
+    const trending = await db.select().from(trendingSnapshots).orderBy(desc(trendingSnapshots.score)).limit(200);
 
     // Batch fetch all pubkeys in one query instead of N individual queries
     const trendingIds = trending.map((t) => t.eventId);
@@ -144,5 +168,38 @@ export const feedService = {
     // Paginate
     const start = (params.page - 1) * params.pageSize;
     return scored.slice(start, start + params.pageSize);
+  },
+
+  /**
+   * Take events out of the trending snapshots now, without waiting for the
+   * next recompute (trendingComputer rewrites them every 30 minutes).
+   */
+  async removeFromTrending(eventIds: string[]): Promise<void> {
+    if (eventIds.length === 0) return;
+    await db.delete(trendingSnapshots).where(inArray(trendingSnapshots.eventId, eventIds));
+  },
+
+  /**
+   * Take events out of every viewer's cached feed now, without waiting for the
+   * caches to run out (an hour). Resolves once a pass that covers `eventIds`
+   * is through. At most one pass runs at a time: deletions that arrive during
+   * it share the next one, so a burst of them costs two walks of the keyspace,
+   * not one each.
+   */
+  removeFromPersonalizedFeeds(eventIds: string[]): Promise<void> {
+    if (eventIds.length === 0) return Promise.resolve();
+    for (const id of eventIds) waitingIds.add(id);
+    if (!waitingPass) {
+      waitingPass = lastPass
+        .catch(() => undefined)
+        .then(() => {
+          const ids = [...waitingIds];
+          waitingIds.clear();
+          waitingPass = null;
+          return clearCachedFeeds(ids);
+        });
+      lastPass = waitingPass;
+    }
+    return waitingPass;
   },
 };

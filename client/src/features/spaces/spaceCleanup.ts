@@ -2,6 +2,7 @@ import type { AppDispatch } from "../../store";
 import { store } from "../../store";
 import { removeSpace } from "../../store/slices/spacesSlice";
 import { leaveClientSpace, closeBgChatSub } from "../../lib/nostr/groupSubscriptions";
+import { forgetFeeds } from "../../lib/nostr/feedPager";
 import { removeSpaceFromStore } from "../../lib/db/spaceStore";
 import { clearSpaceUnread } from "../../store/slices/notificationSlice";
 import { clearFeedMeta } from "../../store/slices/feedSlice";
@@ -10,6 +11,7 @@ import { removeMembers as removeMembersFromIDB } from "../../lib/db/spaceMembers
 import { removeLastChannel } from "../../lib/db/lastChannelCache";
 import { forgetNativeLayout } from "./nip29SpaceSync";
 import { purgeSpaceOnlyMusic } from "../music/spaceMusic";
+import { draftKey, forgetDrafts } from "../drafts/messageDrafts";
 
 /**
  * Unified cleanup for all slices + IDB stores when a space is gone — used by
@@ -21,12 +23,7 @@ export function cleanupSpaceState(spaceId: string, dispatch: AppDispatch): void 
   leaveClientSpace(spaceId);
   closeBgChatSub(spaceId);
 
-  const spaceChannels = store.getState().spaces.channels[spaceId];
-  if (spaceChannels) {
-    for (const ch of spaceChannels) {
-      dispatch(clearFeedMeta(`${spaceId}:${ch.id}`));
-    }
-  }
+  forgetFeeds(`${spaceId}:`);
   dispatch(clearFeedMeta(`${spaceId}:notes`));
   dispatch(clearFeedMeta(`${spaceId}:media`));
   dispatch(clearFeedMeta(`${spaceId}:articles`));
@@ -42,4 +39,5 @@ export function cleanupSpaceState(spaceId: string, dispatch: AppDispatch): void 
   removeMembersFromIDB(spaceId).catch(() => {/* best-effort */});
   removeLastChannel(spaceId);
   forgetNativeLayout(spaceId);
+  forgetDrafts(draftKey(store.getState().identity.pubkey, `chat:${spaceId}`));
 }

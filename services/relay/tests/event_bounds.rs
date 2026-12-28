@@ -9,10 +9,11 @@
 
 mod common;
 
-use common::{make_app_state, send_event, setup_test_pool, sign_event, TestIdentity};
+use common::{make_app_state, send_event, setup_test_pool, sign_event, unreachable_pool, TestIdentity};
 use thewired_relay::nostr::event::{
     MAX_CONTENT_LENGTH, MAX_EVENT_TAGS, MAX_FUTURE_CREATED_AT_SECS,
 };
+use thewired_relay::nostr::membership_gate::MAX_H_TAGS;
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -52,6 +53,37 @@ async fn far_future_and_negative_created_at_are_refused() {
         let (ok, msg) = parse_ok(&send_event(&state, &tx, &ev).await);
         assert!(ok, "{label}: must be accepted, got {msg}");
     }
+}
+
+/// How many spaces an event may name does not depend on its kind, and a music
+/// proposal or note says which release it is about. Both are read from the
+/// event alone: a lookup in this store, which nothing reaches, would answer
+/// `error:`.
+#[tokio::test]
+async fn what_an_event_names_is_checked_before_any_lookup() {
+    let (state, tx) = make_app_state(unreachable_pool().await);
+    let alice = TestIdentity::from_seed(93);
+    let answer = |kind: i32, tags: Vec<Vec<String>>| {
+        let (state, tx, event) = (state.clone(), tx.clone(), sign_event(&alice, kind, tags, "", now()));
+        async move { parse_ok(&send_event(&state, &tx, &event).await) }
+    };
+    let spaces = |n: usize| (0..n).map(|i| vec!["h".to_string(), format!("s{i}")]).collect::<Vec<_>>();
+    for kind in [1, 5, 9, 1984, 9000, 9005, 9021, 31683] {
+        let (ok, msg) = answer(kind, spaces(MAX_H_TAGS + 1)).await;
+        assert_eq!((ok, msg.as_str()), (false, "invalid: too many h tags"), "kind {kind}");
+        let (_, msg) = answer(kind, spaces(MAX_H_TAGS)).await;
+        assert!(msg.starts_with("error:"), "kind {kind} at the cap gets as far as a lookup: {msg}");
+    }
+
+    let tags = |names: &[&str]| names.iter().map(|n| vec![n.to_string(), "33123:pk:album".to_string()]).collect();
+    for (kind, names, want) in [
+        (31685, vec!["d", "p"], "invalid: kind 31685 needs a a tag"),
+        (31686, vec!["a"], "invalid: kind 31686 needs a d tag"),
+    ] {
+        let (ok, msg) = answer(kind, tags(&names)).await;
+        assert_eq!((ok, msg.as_str()), (false, want));
+    }
+    assert!(answer(31686, tags(&["d", "a"])).await.1.starts_with("error:"));
 }
 
 /// NIP-11 advertises `max_event_tags` and `max_content_length`; a published

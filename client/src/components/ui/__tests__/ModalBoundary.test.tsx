@@ -1,10 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { useState, type ReactElement } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { MediaLightbox } from "../MediaLightbox";
 import { Modal } from "../Modal";
 import { ModalBoundary } from "../ModalBoundary";
 import { withModalBoundary } from "../withModalBoundary";
 import { getCrashRecords, resetCrashLogForTests } from "@/lib/crash/crashLog";
+import { armDevCrash } from "@/lib/crash/devCrashProbe";
 
 const bomb = { explode: true };
 
@@ -129,6 +132,47 @@ describe("ModalBoundary", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    [
+      "modal:confirm",
+      (onClose: () => void) => (
+        <ConfirmDialog open title="Delete it?" body="" confirmLabel="Delete" onConfirm={() => {}} onClose={onClose} />
+      ),
+    ],
+    ["modal:media-lightbox", (onClose: () => void) => <MediaLightbox src="https://example.com/a.jpg" onClose={onClose} />],
+  ])("%s brings its own: the page it was opened from stays", (target, dialog) => {
+    armDevCrash(target);
+    try {
+      const onClose = vi.fn();
+      render(
+        <>
+          <p>the page</p>
+          {dialog(onClose)}
+        </>,
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent("This dialog hit a problem");
+      expect(screen.getByText("the page")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      armDevCrash();
+    }
+  });
+
+  it("every dialog of the app has one", () => {
+    const sources = import.meta.glob<string>(["../../../**/*.tsx", "!../../../**/__tests__/**"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const without = Object.entries(sources)
+      .filter(([, text]) => /<Modal\b/.test(text) && !text.includes("ModalBoundary"))
+      .map(([path]) => path.split("/").pop())
+      .sort();
+    // `Modal` itself, and the spinner shown while a dialog loads.
+    expect(without).toEqual(["LazyFallbacks.tsx", "Modal.tsx"]);
   });
 
   it("contained mode renders the card without opening a second dialog", () => {

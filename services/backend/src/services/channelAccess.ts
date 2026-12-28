@@ -344,6 +344,38 @@ export function channelTagOf(tags: string[][]): string | undefined {
 }
 
 /**
+ * Is this event of `spaceId` one that {@link mayViewEvent} answers yes to for
+ * every member? True when it belongs to no channel, or to a current channel
+ * that no override hides from anyone. False only means "ask per person".
+ */
+export async function openToAllMembers(
+  spaceId: string,
+  event: { kind: number; tags: string[][] },
+): Promise<boolean> {
+  const tagged = channelTagOf(event.tags);
+  const channelId = tagged ?? (UNTAGGED_CHAT_KINDS.has(event.kind) ? await defaultChatChannelId(spaceId) : undefined);
+  if (!channelId) return true;
+  const [channel] = await db
+    .select({ id: spaceChannels.id })
+    .from(spaceChannels)
+    .where(and(eq(spaceChannels.id, channelId), eq(spaceChannels.spaceId, spaceId)))
+    .limit(1);
+  if (!channel) return false;
+  const [hidden] = await db
+    .select({ roleId: channelOverrides.roleId })
+    .from(channelOverrides)
+    .where(
+      and(
+        eq(channelOverrides.channelId, channelId),
+        eq(channelOverrides.permission, VIEW_CHANNEL),
+        eq(channelOverrides.effect, "deny"),
+      ),
+    )
+    .limit(1);
+  return !hidden;
+}
+
+/**
  * May `pubkey` be shown this event of `spaceId`? The relay's read gate
  * (services/relay/src/nostr/channel_gate.rs), for pushes and anything else
  * that tells people about a space event:

@@ -25,6 +25,8 @@ export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Executor = Tx | typeof db;
 
 export const MAX_CATEGORIES = 50;
+/** As many as one list of a saved layout takes. */
+export const MAX_CHANNELS = 500;
 /** Server-side cap. Legacy free-text categories allowed 128; the UI caps at 50. */
 export const MAX_CATEGORY_NAME = 128;
 const MAX_DERIVED_ID = 64;
@@ -700,6 +702,9 @@ export const channelLayoutService = {
         .select({ count: sql<number>`count(*)::int` })
         .from(spaceChannels)
         .where(eq(spaceChannels.spaceId, spaceId));
+      if (count >= MAX_CHANNELS) {
+        throw new LayoutError(400, "CHANNEL_LIMIT", `A space can have at most ${MAX_CHANNELS} channels`);
+      }
 
       const categoryId =
         typeof params.categoryId === "string" ? await resolveCategoryRef(tx, spaceId, params.categoryId) : null;

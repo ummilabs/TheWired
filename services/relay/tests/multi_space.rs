@@ -16,9 +16,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use common::{
-    add_member, insert_space, make_app_state, remove_member, send_event, setup_test_pool,
-    sign_event, sign_multi_h, sign_music_track, TestIdentity,
+    add_member, insert_platform_space, insert_space, make_app_state, remove_member, send_event,
+    setup_test_pool, sign_event, sign_multi_h, sign_music_track, TestIdentity,
 };
+use thewired_relay::db::MemberOp;
 use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::handle_message;
 use thewired_relay::protocol::subscription::SubscriptionManager;
@@ -149,6 +150,45 @@ async fn unknown_space_id_ignored_when_member_of_another() {
     let only_unknown = sign_music_track(&artist, &["hosted-elsewhere"], "remote-only");
     let (ok, _) = parse_ok(&send_event(&state, &tx, &only_unknown).await);
     assert!(!ok, "all-unknown h tags must be rejected");
+}
+
+/// `insert_space` puts an id in both worlds. Here one space is known to the
+/// backend only and one to the relay only, and each has its own members.
+#[tokio::test]
+async fn a_space_of_one_world_is_gated_by_the_members_that_world_has() {
+    const PLATFORM: &str = "space-of-the-backend";
+    const NATIVE: &str = "group-of-the-relay";
+    let pool = pool_or_skip!();
+    let [owner, in_both, in_platform, in_native, stranger] = [0x67, 0x68, 0x69, 0x6a, 0x6b].map(TestIdentity::from_seed);
+    let (state, tx) = make_app_state(pool.clone());
+    insert_platform_space(&pool, PLATFORM, &owner.pubkey).await.unwrap();
+    assert!(state.pool.create_group(NATIVE, "", &owner.pubkey).await.unwrap());
+    for who in [&in_both, &in_platform] {
+        add_member(&pool, PLATFORM, &who.pubkey).await.unwrap();
+    }
+    let joined = [&in_both, &in_native].map(|who| (who.pubkey.clone(), MemberOp::Put(None)));
+    state.pool.change_members(NATIVE, &joined, 0).await.unwrap();
+
+    let mut accepted: Vec<Vec<&str>> = Vec::new();
+    for (name, who) in [("both", &in_both), ("platform", &in_platform), ("native", &in_native), ("none", &stranger)] {
+        let mut row = vec![name];
+        for (label, spaces) in [("p", vec![PLATFORM]), ("n", vec![NATIVE]), ("p+n", vec![PLATFORM, NATIVE])] {
+            let track = sign_music_track(who, &spaces, label);
+            let (ok, msg) = parse_ok(&send_event(&state, &tx, &track).await);
+            assert!(ok || msg.starts_with("auth-required:"), "{name} to {label}: {msg}");
+            if ok {
+                row.push(label);
+            }
+        }
+        accepted.push(row);
+    }
+    assert_eq!(accepted, [vec!["both", "p", "n", "p+n"], vec!["platform", "p"], vec!["native", "n"], vec!["none"]]);
+
+    // Reading: a member of either space gets what is in both.
+    let by_kind = serde_json::json!({ "kinds": [31683], "authors": [in_both.pubkey] });
+    for (who, count) in [(&in_platform, 2), (&in_native, 2), (&stranger, 0)] {
+        assert_eq!(req_ids(&state, by_kind.clone(), Some(&who.pubkey)).await.len(), count);
+    }
 }
 
 #[tokio::test]

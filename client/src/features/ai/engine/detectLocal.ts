@@ -24,23 +24,28 @@ export async function detectLocalEngines(): Promise<DetectedEngine[]> {
   return [ollama, lmstudio].filter((e): e is DetectedEngine => e !== null);
 }
 
-async function detectOllama(): Promise<DetectedEngine | null> {
+/**
+ * What the Ollama at an engine's address offers, or null if none answers there.
+ * Some of its models run on Ollama's servers. Only this list says so for all of
+ * them (`remote_host`); `/v1/models` has no more than their names.
+ */
+export async function ollamaModels(baseUrl: string): Promise<AIModelInfo[] | null> {
   try {
-    const res = await engineFetchWithTimeout(
-      "http://localhost:11434/api/tags",
-      PROBE_TIMEOUT_MS,
-    );
+    const res = await engineFetchWithTimeout(new URL("/api/tags", baseUrl).href, PROBE_TIMEOUT_MS);
     if (!res.ok) return null;
-    const json = (await res.json()) as { models?: { name: string }[] };
-    return {
-      presetId: "ollama",
-      label: "Ollama (local)",
-      baseUrl: "http://localhost:11434/v1",
-      models: (json.models ?? []).map((m) => ({ id: m.name })),
-    };
+    const json = (await res.json()) as { models?: { name: string; remote_host?: string }[] };
+    return (json.models ?? []).map((m) =>
+      m.remote_host ? { id: m.name, elsewhere: true } : { id: m.name },
+    );
   } catch {
     return null;
   }
+}
+
+async function detectOllama(): Promise<DetectedEngine | null> {
+  const baseUrl = "http://localhost:11434/v1";
+  const models = await ollamaModels(baseUrl);
+  return models && { presetId: "ollama", label: "Ollama (local)", baseUrl, models };
 }
 
 async function detectLmStudio(): Promise<DetectedEngine | null> {

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Zap, ChevronRight } from "lucide-react";
-import { useAppSelector } from "@/store/hooks";
-import { selectZapMap, aggregateZaps } from "@/store/slices/zapsSlice";
+import { aggregateZaps } from "@/store/slices/zapsSlice";
+import { useZaps } from "./useZaps";
 import { ZapListModal } from "./ZapListModal";
 
 /**
@@ -11,7 +11,7 @@ import { ZapListModal } from "./ZapListModal";
  */
 export function ZapSummary({ eventId, className }: { eventId: string; className?: string }) {
   const [open, setOpen] = useState(false);
-  const map = useAppSelector((s) => selectZapMap(s, eventId));
+  const map = useZaps(eventId);
   const { count, sats, recent } = useMemo(() => aggregateZaps(map), [map]);
 
   if (count === 0) return null;

@@ -113,11 +113,11 @@ export function getLivekitRoom(): Room | null {
 
 /** A participant's current track for a tile source, or null. */
 export function getParticipantTrack(
-  pubkey: string,
+  identity: string,
   source: TileSource,
   isLocal = false,
 ): Track | null {
-  return loaded?.getParticipantTrack(pubkey, source, isLocal) ?? null;
+  return loaded?.getParticipantTrack(identity, source, isLocal) ?? null;
 }
 
 /** The microphone track being published, as a MediaStream (level meter). */

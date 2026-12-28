@@ -7,6 +7,7 @@ import {
   type StampMap,
 } from "@ishtarservices/core";
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import { moveDMs, pruneExpiredDMs } from "./dmSlice";
 
 // ── Types ───────────────────────────────────────────────────────
 
@@ -76,6 +77,8 @@ export interface InAppNotification {
   noteId?: string;
   /** A short extra the text is built from: a reaction's emoji, a zap's sats. */
   detail?: string;
+  /** Unix seconds the message it quotes disappears; the entry goes with it. */
+  expiresAt?: number;
 }
 
 /** Entries the bell keeps. Read ones are dropped first, then quiet ones. */
@@ -156,6 +159,11 @@ export interface NotificationPreferences {
   dnd: boolean;
   /** DND expiry as Unix ms timestamp. Undefined = permanent. */
   dndUntil?: number;
+}
+
+/** Do Not Disturb is on right now (it may have an end time). */
+export function dndActive({ dnd, dndUntil }: NotificationPreferences): boolean {
+  return dnd && (!dndUntil || dndUntil > Date.now());
 }
 
 const defaultPreferences: NotificationPreferences = {
@@ -560,6 +568,8 @@ export const notificationSlice = createSlice({
         // so a backlog does not list one row per reaction.
         const i = state.notifications.findIndex((n) => n.groupKey === next.groupKey && !!n.read === !!next.read);
         if (i >= 0) {
+          // One person who asks again is still one request, announced already.
+          if (next.type === "friend_request") return rememberDismissed(state, [next.id]);
           const group = state.notifications[i];
           const folded = foldInto(group, next);
           // Ids that no longer fit in the entry are still known.
@@ -857,6 +867,17 @@ export const notificationSlice = createSlice({
         state.threadSubsFloor = merged.floor;
       }
     },
+  },
+  extraReducers: (builder) => {
+    builder.addCase(pruneExpiredDMs, (state, { payload: { now } }) => {
+      const stays = (n: InAppNotification) => (n.expiresAt ?? Infinity) > now;
+      if (!state.notifications.every(stays)) state.notifications = state.notifications.filter(stays);
+    });
+    // The entry of a message leads to where the message is.
+    builder.addCase(moveDMs, (state, { payload: { to, messages } }) => {
+      const ids = new Set(messages.map((m) => `dm-${m.rumorId}`));
+      for (const n of state.notifications) if (ids.has(n.id)) n.contextId = to;
+    });
   },
 });
 

@@ -111,6 +111,11 @@ export const ingestOwnRelayAuthenticated = registry.gauge({
   help: "1 while the socket to the platform relay has completed NIP-42 AUTH with the ingest key.",
 });
 
+export const ingestLockHeld = registry.gauge({
+  name: "backend_ingest_lock_held",
+  help: "1 while this process holds the ingester lock and ingests, 0 while it stands by.",
+});
+
 // ── Relay ingestion: events ─────────────────────────────────────────────────
 
 /** A closed set of names for the event kinds the ingester handles; every
@@ -163,7 +168,7 @@ export const ingestEventsTotal = registry.counter({
 
 export const ingestEventsRejected = registry.counter({
   name: "backend_ingest_events_rejected_total",
-  help: "Events the ingester refused before processing (invalid_signature, author_blocked).",
+  help: "Events the ingester refused before processing (malformed, unwanted, invalid_signature, author_blocked).",
   labelNames: ["reason"] as const,
 });
 

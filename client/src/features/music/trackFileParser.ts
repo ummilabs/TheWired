@@ -142,7 +142,7 @@ export function parseFilename(filename: string): FilenameParsed {
 function extractCoverArt(
   pictures: Array<{ format: string; data: Uint8Array; type?: string }> | undefined,
   sourceFilename: string,
-): EmbeddedCoverArt | null {
+): File | null {
   if (!pictures || pictures.length === 0) return null;
 
   // Prefer "Cover (front)" type, fall back to first picture
@@ -151,11 +151,7 @@ function extractCoverArt(
 
   const format = front.format || "image/jpeg";
   const ext = format.includes("png") ? ".png" : format.includes("gif") ? ".gif" : ".jpg";
-  const blob = new Blob([new Uint8Array(front.data)], { type: format });
-  const file = new File([blob], `cover-${sourceFilename}${ext}`, { type: format });
-  const objectUrl = URL.createObjectURL(blob);
-
-  return { objectUrl, file, format };
+  return new File([new Uint8Array(front.data)], `cover-${sourceFilename}${ext}`, { type: format });
 }
 
 /**
@@ -175,7 +171,7 @@ export async function readAudioMetadata(file: File): Promise<{
   trackNumber?: number;
   discNumber?: number;
   duration?: number;
-  coverArt?: EmbeddedCoverArt | null;
+  coverArt?: File | null;
 }> {
   // Outside the catch below on purpose: that one is for the file.
   let reader: Awaited<ReturnType<typeof loadTagReader>>;
@@ -221,6 +217,7 @@ export async function parseTrackFiles(files: File[]): Promise<ParsedTrackInfo[]>
       const fromFilename = parseFilename(file.name);
       const id3 = await readAudioMetadata(file);
       const hasId3 = !!(id3.title || id3.artist || id3.trackNumber);
+      const cover = id3.coverArt;
 
       return {
         file,
@@ -234,7 +231,7 @@ export async function parseTrackFiles(files: File[]): Promise<ParsedTrackInfo[]>
         genre: id3.genre || "",
         year: id3.year || "",
         duration: id3.duration ?? null,
-        embeddedCover: id3.coverArt ?? null,
+        embeddedCover: cover ? { objectUrl: URL.createObjectURL(cover), file: cover, format: cover.type } : null,
         hasId3,
         uploadProgress: 0,
         status: "pending",

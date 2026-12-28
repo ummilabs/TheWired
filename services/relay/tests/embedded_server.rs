@@ -70,13 +70,9 @@ async fn embedded_relay_round_trips_nip29_group() {
         .expect("connect to embedded relay");
     let (mut tx, mut rx) = ws.split();
 
-    // The relay greets every connection with a NIP-42 AUTH challenge.
-    let auth_frame = read_until(&mut rx, "AUTH").await.expect("no AUTH challenge");
-    let challenge = auth_frame
-        .get(1)
-        .and_then(|v| v.as_str())
-        .expect("AUTH challenge string")
-        .to_string();
+    // The relay greets every connection with a NIP-42 AUTH challenge. Groups
+    // are managed, and their history read, by whoever signed in.
+    sign_in(&mut tx, &mut rx, &alice, &relay.ws_url()).await;
 
     // 9007 create-group "g1" → creator becomes admin + member.
     let create = sign_event(
@@ -111,31 +107,7 @@ async fn embedded_relay_round_trips_nip29_group() {
         "kind:9 rejected: {ok2}"
     );
 
-    // Authenticate as the member (alice) — group-scoped history is no longer
-    // readable anonymously (#18/#73). Respond to the NIP-42 challenge.
-    let auth_event = sign_event(
-        &alice,
-        22242,
-        vec![
-            vec!["relay".into(), relay.ws_url().to_string()],
-            vec!["challenge".into(), challenge.clone()],
-        ],
-        "",
-        now(),
-    );
-    tx.send(Message::Text(
-        format!(r#"["AUTH",{}]"#, serde_json::to_string(&auth_event).unwrap()).into(),
-    ))
-    .await
-    .unwrap();
-    let auth_ok = read_until(&mut rx, "OK").await.expect("no OK for AUTH");
-    assert_eq!(
-        auth_ok.get(2).and_then(|v| v.as_bool()),
-        Some(true),
-        "AUTH rejected: {auth_ok}"
-    );
-
-    // REQ the group's chat history back (now authenticated as a member).
+    // REQ the group's chat history back.
     tx.send(Message::Text(
         r##"["REQ","s1",{"#h":["g1"],"kinds":[9]}]"##.into(),
     ))
@@ -163,7 +135,7 @@ async fn embedded_relay_rejects_nonmember_publish() {
         .unwrap();
     let (ws, _) = connect_async(relay.ws_url()).await.unwrap();
     let (mut tx, mut rx) = ws.split();
-    assert!(read_until(&mut rx, "AUTH").await.is_some());
+    sign_in(&mut tx, &mut rx, &owner, &relay.ws_url()).await;
 
     // Owner creates the group.
     let create = sign_event(
@@ -215,7 +187,7 @@ async fn embedded_relay_is_not_an_open_relay() {
     .unwrap();
     let (ws, _) = connect_async(relay.ws_url()).await.unwrap();
     let (mut tx, mut rx) = ws.split();
-    assert!(read_until(&mut rx, "AUTH").await.is_some());
+    let challenge = sign_in(&mut tx, &mut rx, &stranger, &relay.ws_url()).await;
 
     // A stranger cannot create a group (owner-only).
     let evil_create = sign_event(
@@ -232,6 +204,7 @@ async fn embedded_relay_is_not_an_open_relay() {
         Some(false),
         "stranger 9007 must be rejected: {ok}"
     );
+    assert!(ok[3].as_str().unwrap().contains("only the relay owner"), "{ok}");
 
     // A stranger cannot store an arbitrary non-group event (open-relay abuse).
     let spam = sign_event(&stranger, 1, vec![], "spam fills your disk", 1_700_000_001);
@@ -244,6 +217,7 @@ async fn embedded_relay_is_not_an_open_relay() {
     );
 
     // The owner CAN create a group.
+    assert!(send_auth(&mut tx, &mut rx, &auth_event(&owner, &relay.ws_url(), &challenge)).await);
     let own_create = sign_event(
         &owner,
         9007,
@@ -310,26 +284,22 @@ async fn embedded_relay_nonadmin_moddelete_not_stored() {
         .await
         .unwrap();
 
-    // Owner connection: create the group + authenticate (so it can read back).
+    // Owner connection: create the group (and read back later).
     let (ws1, _) = connect_async(relay.ws_url()).await.unwrap();
     let (mut tx1, mut rx1) = ws1.split();
-    let ch1 = read_until(&mut rx1, "AUTH").await.unwrap();
-    let challenge1 = ch1.get(1).and_then(|v| v.as_str()).unwrap().to_string();
+    sign_in(&mut tx1, &mut rx1, &owner, &relay.ws_url()).await;
     let create = sign_event(&owner, 9007, vec![vec!["h".into(), "g".into()]], "G", 1_700_000_000);
     tx1.send(event_frame(&create)).await.unwrap();
-    assert_eq!(read_until(&mut rx1, "OK").await.unwrap().get(2).and_then(|v| v.as_bool()), Some(true));
-    let auth = sign_event(&owner, 22242, vec![vec!["relay".into(), relay.ws_url().to_string()], vec!["challenge".into(), challenge1]], "", now());
-    tx1.send(Message::Text(format!(r#"["AUTH",{}]"#, serde_json::to_string(&auth).unwrap()).into())).await.unwrap();
     assert_eq!(read_until(&mut rx1, "OK").await.unwrap().get(2).and_then(|v| v.as_bool()), Some(true));
 
     // Mallory (not an admin) sends a 9005 moderator-delete on a separate conn.
     let (ws2, _) = connect_async(relay.ws_url()).await.unwrap();
     let (mut tx2, mut rx2) = ws2.split();
-    assert!(read_until(&mut rx2, "AUTH").await.is_some());
+    sign_in(&mut tx2, &mut rx2, &mallory, &relay.ws_url()).await;
     let mod_del = sign_event(
         &mallory,
         9005,
-        vec![vec!["h".into(), "g".into()], vec!["e".into(), "someid".into()]],
+        vec![vec!["h".into(), "g".into()], vec!["e".into(), "ab".repeat(32)]],
         "",
         1_700_000_002,
     );
@@ -359,6 +329,19 @@ fn auth_event(who: &TestIdentity, relay_url: &str, challenge: &str) -> thewired_
         "",
         now(),
     )
+}
+
+/// Read the greeting's challenge and sign in as `who`. Later calls to
+/// `send_auth` with the same challenge switch to another identity.
+async fn sign_in<S, R>(tx: &mut S, rx: &mut R, who: &TestIdentity, relay_url: &str) -> String
+where
+    S: futures::Sink<Message> + Unpin,
+    S::Error: std::fmt::Debug,
+    R: Stream<Item = Result<Message, WsError>> + Unpin,
+{
+    let challenge = read_until(rx, "AUTH").await.expect("no AUTH challenge")[1].as_str().unwrap().to_string();
+    assert!(send_auth(tx, rx, &auth_event(who, relay_url, &challenge)).await, "AUTH rejected");
+    challenge
 }
 
 async fn send_auth<S, R>(tx: &mut S, rx: &mut R, ev: &thewired_relay::nostr::event::Event) -> bool
@@ -437,7 +420,7 @@ async fn embedded_relay_refuses_republish_of_deleted_event() {
         .unwrap();
     let (ws, _) = connect_async(relay.ws_url()).await.unwrap();
     let (mut tx, mut rx) = ws.split();
-    assert!(read_until(&mut rx, "AUTH").await.is_some());
+    sign_in(&mut tx, &mut rx, &owner, &relay.ws_url()).await;
 
     let create = sign_event(&owner, 9007, vec![vec!["h".into(), "g".into()]], "G", 1_700_000_000);
     tx.send(event_frame(&create)).await.unwrap();
@@ -476,7 +459,7 @@ async fn embedded_relay_hosted_only_policy_covers_deletions_and_leaves() {
         .unwrap();
     let (ws, _) = connect_async(relay.ws_url()).await.unwrap();
     let (mut tx, mut rx) = ws.split();
-    assert!(read_until(&mut rx, "AUTH").await.is_some());
+    let challenge = sign_in(&mut tx, &mut rx, &owner, &relay.ws_url()).await;
 
     // Owner hosts a group and posts in it.
     let create = sign_event(&owner, 9007, vec![vec!["h".into(), "g".into()]], "G", 1_700_000_000);
@@ -512,6 +495,7 @@ async fn embedded_relay_hosted_only_policy_covers_deletions_and_leaves() {
     let ok = send(&mut tx, &mut rx, &tagged_del).await;
     assert_eq!(ok[2], false, "stranger kind 5 h-tagged to a hosted group must be refused: {ok}");
     assert!(sqlite::get_event_by_id(&pool, &chat.id).await.unwrap().is_some(), "owner's message untouched");
+    assert!(send_auth(&mut tx, &mut rx, &auth_event(&stranger, &relay.ws_url(), &challenge)).await);
     // Stranger: 9022 leave for an unknown group, and for a hosted group they are not in.
     for gid in ["nope", "g"] {
         let leave = sign_event(&stranger, 9022, vec![vec!["h".into(), gid.into()]], "", 1_700_000_012);
@@ -548,7 +532,7 @@ async fn embedded_relay_refuses_recreate_of_existing_group() {
         .unwrap();
     let (ws, _) = connect_async(relay.ws_url()).await.unwrap();
     let (mut tx, mut rx) = ws.split();
-    assert!(read_until(&mut rx, "AUTH").await.is_some());
+    sign_in(&mut tx, &mut rx, &owner, &relay.ws_url()).await;
 
     let create = sign_event(&owner, 9007, vec![vec!["h".into(), "g".into()]], "Open", 1_700_000_000);
     tx.send(event_frame(&create)).await.unwrap();

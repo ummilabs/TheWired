@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { FastifyPluginAsync } from "fastify";
 import { validate } from "../lib/validation.js";
+import { callerPubkey } from "../lib/authz.js";
 import { REPORT_TARGET_TYPES } from "../db/schema/reports.js";
 import { capNote, normalizeCategory, normalizeTarget, REPORT_NOTE_MAX } from "../lib/reports/reportInput.js";
 import { hashReporterIp, reportService } from "../services/reportService.js";
@@ -38,7 +39,7 @@ export const reportsRoutes: FastifyPluginAsync = async (server) => {
       return reply.status(400).send({ error: "The report does not identify what it reports", code: "INVALID_TARGET" });
     }
 
-    const pubkey = (request as { pubkey?: string }).pubkey ?? null;
+    const pubkey = callerPubkey(request);
     if (pubkey && target.targetType === "user" && target.targetPubkey === pubkey) {
       return reply.status(400).send({ error: "You cannot report yourself", code: "INVALID_TARGET" });
     }

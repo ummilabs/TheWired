@@ -1,10 +1,9 @@
 import type { UnsignedEvent } from "../../types/nostr";
-import type { RelayListEntry } from "../../types/relay";
+import { cleanReason } from "@/lib/content/contentWarning";
 
 // buildProfileEvent lives in @ishtarservices/core (shared with mobile). Re-exported
-// below alongside buildFollowListEvent so existing desktop import sites are
-// unchanged.
-export { buildProfileEvent, buildFollowListEvent } from "@ishtarservices/core";
+// so existing desktop import sites are unchanged.
+export { buildProfileEvent } from "@ishtarservices/core";
 
 /** File metadata for imeta tags (NIP-92 inline) */
 export interface AttachmentMeta {
@@ -129,8 +128,9 @@ export function buildRootNote(
   };
 }
 
-// The pin list (kind:10001) has no builder here on purpose: it is only ever
-// written as a read-modify-write of the relay copy (features/profile/pinListWrite).
+// The follow list (kind:3), the mute list (kind:10000) and the pin list
+// (kind:10001) have no builder here on purpose: each is only ever changed on its
+// newest copy (lib/nostr/ownListRelays).
 
 /** Derive a human-readable, URL-safe `d`-tag slug from an article title, with a
  *  short random suffix so two articles sharing a title don't collide. Falls back
@@ -149,6 +149,14 @@ export function articleSlugFromTitle(title: string): string {
   return base
     ? `${base}-${rand}`
     : `article-${Math.floor(Date.now() / 1000).toString(36)}-${rand}`;
+}
+
+/** The NIP-36 tag for a post its author put a content warning on.
+ *  `undefined` = no warning; an empty reason is a warning without one. */
+export function contentWarningTags(reason: string | undefined): string[][] {
+  if (reason === undefined) return [];
+  const text = cleanReason(reason);
+  return [text ? ["content-warning", text] : ["content-warning"]];
 }
 
 /** Build an unsigned kind:30023 long-form article (NIP-23, addressable).
@@ -171,6 +179,8 @@ export function buildArticle(
     publishedAt?: number;
     spaceId?: string;
     channelId?: string;
+    /** See `contentWarningTags`. An edit passes the article's own on. */
+    contentWarning?: string;
   },
 ): UnsignedEvent {
   const now = Math.floor(Date.now() / 1000);
@@ -186,6 +196,7 @@ export function buildArticle(
     const t = tag.trim().replace(/^#/, "");
     if (t) tags.push(["t", t.toLowerCase()]);
   }
+  tags.push(...contentWarningTags(params.contentWarning));
   // Space-exclusive scoping (same shape as music's addVisibilityTags).
   if (params.spaceId) {
     tags.push(["h", params.spaceId]);
@@ -501,61 +512,6 @@ export function buildChatEditEvent(
   };
 }
 
-/** Build an unsigned kind:10000 mute list event (NIP-51) */
-export function buildMuteListEvent(
-  pubkey: string,
-  mutes: Array<{ type: "pubkey" | "tag" | "word" | "event"; value: string }>,
-): UnsignedEvent {
-  const TAG_MAP: Record<string, string> = {
-    pubkey: "p",
-    tag: "t",
-    word: "word",
-    event: "e",
-  };
-
-  return {
-    pubkey,
-    created_at: Math.floor(Date.now() / 1000),
-    kind: 10000,
-    tags: mutes.map((m) => [TAG_MAP[m.type], m.value]),
-    content: "",
-  };
-}
-
-/** Build an unsigned kind:10002 relay list event (NIP-65) */
-export function buildRelayListEvent(
-  pubkey: string,
-  relays: RelayListEntry[],
-): UnsignedEvent {
-  const tags: string[][] = relays.map((r) => {
-    if (r.mode === "read") return ["r", r.url, "read"];
-    if (r.mode === "write") return ["r", r.url, "write"];
-    return ["r", r.url];
-  });
-
-  return {
-    pubkey,
-    created_at: Math.floor(Date.now() / 1000),
-    kind: 10002,
-    tags,
-    content: "",
-  };
-}
-
-/** Build an unsigned kind:10050 DM relay list event (NIP-17) */
-export function buildDMRelayListEvent(
-  pubkey: string,
-  relayUrls: string[],
-): UnsignedEvent {
-  return {
-    pubkey,
-    created_at: Math.floor(Date.now() / 1000),
-    kind: 10050,
-    tags: relayUrls.map((url) => ["relay", url]),
-    content: "",
-  };
-}
-
 export interface PollOptionInput {
   id: string;
   label: string;
@@ -578,6 +534,8 @@ export function buildPollEvent(
     relays?: string[];
     spaceId?: string;
     channelId?: string;
+    /** See `contentWarningTags`. */
+    contentWarning?: string;
   } = {},
 ): UnsignedEvent {
   const tags: string[][] = [];
@@ -603,7 +561,9 @@ export function buildPollEvent(
       tags.push(["channel", opts.channelId]);
     }
   }
-  tags.push(["alt", `Poll: ${question}`]);
+  tags.push(...contentWarningTags(opts.contentWarning));
+  // `alt` is what clients without polls print: not the words under a warning.
+  tags.push(["alt", opts.contentWarning === undefined ? `Poll: ${question}` : "Poll with a content warning"]);
 
   return {
     pubkey,

@@ -10,9 +10,10 @@
  */
 import { uploadAudio } from "@/lib/api/music";
 import { signAndPublish } from "@/lib/nostr/publish";
-import { buildNaddrReference } from "@/lib/nostr/naddrEncode";
-import { APP_RELAY } from "@/lib/nostr/constants";
+import type { MusicTrack } from "@/types/music";
 import { buildTrackEvent } from "./musicEventBuilder";
+import { randomSlug, titleSlug } from "./releaseSlug";
+import { parseTrackEvent } from "./trackParser";
 
 /** Tracks one note may carry; the upload form takes more. */
 export const MAX_NOTE_TRACKS = 3;
@@ -29,36 +30,25 @@ export function isAudioFile(file: File): boolean {
   return /\.(mp3|ogg|oga|wav|flac|aac|m4a|opus|weba)$/i.test(file.name);
 }
 
-export function slugifyTitle(title: string): string {
-  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  return slug || "track";
-}
-
-const SUFFIX_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
-
 /** A note track's d-tag: the title's slug plus a random suffix, so two
  *  "voice memo"s never replace each other at one address. */
 export function noteTrackSlug(title: string): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(6));
-  let suffix = "";
-  for (const b of bytes) suffix += SUFFIX_ALPHABET[b % SUFFIX_ALPHABET.length];
-  return `${slugifyTitle(title)}-${suffix}`;
+  return `${titleSlug(title) || "track"}-${randomSlug(6)}`;
 }
 
-/** Upload the audio, publish the track, and return the `nostr:naddr` the note ends with. */
+/** Upload the audio and publish the track. */
 export async function publishNoteTrack(
   draft: NoteTrackDraft,
   opts: { pubkey: string; artist: string; imageUrl?: string; inCatalog: boolean },
-): Promise<string> {
+): Promise<MusicTrack> {
   const title = draft.title.trim();
   const audio = await uploadAudio(draft.file, { title, artist: opts.artist, duration: draft.duration });
-  const slug = noteTrackSlug(title);
   const duration = audio.duration ?? draft.duration;
-  await signAndPublish(
+  const event = await signAndPublish(
     buildTrackEvent(opts.pubkey, {
       title,
       artist: opts.artist,
-      slug,
+      slug: noteTrackSlug(title),
       duration: duration ?? undefined,
       audioUrl: audio.url,
       audioHash: audio.sha256,
@@ -70,5 +60,5 @@ export async function publishNoteTrack(
       inCatalog: opts.inCatalog,
     }),
   );
-  return buildNaddrReference(`31683:${opts.pubkey}:${slug}`, APP_RELAY);
+  return parseTrackEvent(event);
 }

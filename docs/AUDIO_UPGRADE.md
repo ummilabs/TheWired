@@ -39,7 +39,7 @@ Signer calls are **intentionally not parallelized at the caller**. `signAndPubli
 | `services/backend/src/routes/hls.ts` | **New**. Fastify plugin: master playlist (status-gated), media playlists per rendition, segments (`seg_*.m4s`) and init (`init.mp4`) with `Cache-Control: public, max-age=31536000, immutable`. Playlists get `max-age=60`. |
 | `services/backend/src/scripts/backfillTranscodes.ts` | **New**. CLI for one-shot bulk re-enqueue of pending transcodes. Runs in `dist/scripts/backfillTranscodes.js` after build. Throttled at 2/sec. Re-runnable (sha-dedup). |
 | `services/backend/src/services/musicService.ts` | `uploadAudio`: enqueue transcode job if `config.transcodeEnqueue`. `deleteMusic`: also `rm -rf blobs/hls/<sha>` when the last owner is purged. |
-| `services/backend/src/routes/music.ts` | New `GET /music/variants/:sha` (public) returns `{ status, hlsMaster?, loudnessI? }`. New `POST /music/admin/transcode-backfill` (admin-gated by `ADMIN_PUBKEYS`) enqueues up to 1000 pending rows per call. |
+| `services/backend/src/routes/music.ts` | New `GET /music/variants/:sha` (public) returns `{ status, hlsMaster?, loudnessI? }`. The backfill has no route: it is the script above, run on the host. |
 | `services/backend/src/routes/health.ts` | When either transcode flag is on, `/health` additionally returns `{ transcode: { pending, processing, ready, failed, ... } }`. |
 | `services/backend/src/server.ts` | Registers `hlsRoutes` with prefix `/hls` — **before** `blossomRoutes` so the Blossom catch-all doesn't shadow. |
 | `services/backend/src/index.ts` | Conditional `startTranscodeWorker()` when `config.transcodeWorker`. Shutdown handler awaits each worker's `stop()`, then `closeTranscodeQueue()`, then `server.close()`. |
@@ -87,7 +87,6 @@ TRANSCODE_WORKER=true TRANSCODE_ENQUEUE=true pnpm dev:backend
 - `TRANSCODE_ENQUEUE` (default **`true`** in prod compose, `false` in source config) — new uploads add a transcode job.
 - `TRANSCODE_WORKER` (default **`true`** in prod compose, `false` in source config) — this process runs the BullMQ consumer.
 - `TRANSCODE_CONCURRENCY` (default `1`) — concurrent ffmpeg jobs. See cost note below before raising.
-- `ADMIN_PUBKEYS` — comma-separated hex pubkeys allowed to call `POST /music/admin/transcode-backfill` (existing var).
 
 > The source-level defaults in `config.ts` stay `false` so `pnpm dev:backend` is opt-in locally. The prod `docker-compose.prod.yml` defaults flip them on — `docker compose up` in prod runs the full pipeline.
 
@@ -135,12 +134,6 @@ This is **mass-shipped in one deploy**. The flag defaults in `docker-compose.pro
    # expect: 200, Cache-Control: public, max-age=60
    ```
 6. **Backfill existing catalog** (optional, off-peak):
-   ```bash
-   curl -X POST https://api.thewired.app/api/music/admin/transcode-backfill \
-     -H "Authorization: Nostr <base64-nip98-event>"
-   # re-run until the response reports 0 enqueued.
-   ```
-   Or run the CLI directly inside the container:
    ```bash
    docker compose exec backend node dist/scripts/backfillTranscodes.js
    ```

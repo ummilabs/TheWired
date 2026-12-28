@@ -66,6 +66,9 @@ export function ImageUpload({
   const [dragOver, setDragOver] = useState(false);
   const [mode, setMode] = useState<"upload" | "url">("upload");
   const fileRef = useRef<HTMLInputElement>(null);
+  // The upload whose picture is wanted. One that was cancelled, or replaced by
+  // a second file, still runs to its end and must change nothing by then.
+  const wanted = useRef(0);
   const labelId = useId();
 
   const handleFile = useCallback(
@@ -79,22 +82,32 @@ export function ImageUpload({
         return;
       }
 
+      const mine = ++wanted.current;
       setUploading(true);
       onUploadingChange?.(true);
       setError(null);
 
       try {
         const result = await uploadWithContext(await toWebImage(file), context);
-        onChange(result.url);
+        if (mine === wanted.current) onChange(result.url);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Upload failed");
+        if (mine === wanted.current) setError(err instanceof Error ? err.message : "Upload failed");
       } finally {
-        setUploading(false);
-        onUploadingChange?.(false);
+        if (mine === wanted.current) {
+          setUploading(false);
+          onUploadingChange?.(false);
+        }
       }
     },
     [onChange, onUploadingChange, context],
   );
+
+  // An upload has no time limit, and Save waits for it.
+  const cancelUpload = () => {
+    wanted.current += 1;
+    setUploading(false);
+    onUploadingChange?.(false);
+  };
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -122,10 +135,14 @@ export function ImageUpload({
           <span id={labelId} className="block text-xs font-medium text-soft">{label}</span>
           <button
             type="button"
-            onClick={() => setMode(mode === "upload" ? "url" : "upload")}
+            onClick={uploading ? cancelUpload : () => setMode(mode === "upload" ? "url" : "upload")}
             className="flex items-center gap-1 text-[10px] text-muted hover:text-soft transition-colors"
           >
-            {mode === "upload" ? (
+            {uploading ? (
+              <>
+                <X size={10} aria-hidden="true" /> Cancel upload
+              </>
+            ) : mode === "upload" ? (
               <>
                 <Link size={10} aria-hidden="true" /> Paste URL
               </>

@@ -1,4 +1,4 @@
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, lte, sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { musicRevisions } from "../db/schema/revisions.js";
 import { nanoid } from "../lib/id.js";
@@ -170,8 +170,23 @@ export const revisionService = {
     return rows[0] ?? null;
   },
 
-  /** Delete all revisions for an addressable event (called when music is deleted) */
-  async deleteRevisions(addressableId: string) {
-    await db.delete(musicRevisions).where(eq(musicRevisions.addressableId, addressableId));
+  /** Delete a deleted release's revisions: all of them, or those of versions
+   *  dated at or before `upTo` when the release was published again since.
+   *  Resolves to how many there were. */
+  async deleteRevisions(
+    addressableId: string,
+    upTo?: number,
+    conn: Pick<typeof db, "delete"> = db,
+  ): Promise<number> {
+    const rows = await conn
+      .delete(musicRevisions)
+      .where(
+        and(
+          eq(musicRevisions.addressableId, addressableId),
+          upTo === undefined ? undefined : lte(musicRevisions.createdAt, upTo),
+        ),
+      )
+      .returning({ id: musicRevisions.id });
+    return rows.length;
   },
 };

@@ -4,6 +4,7 @@ import { db } from "../db/connection.js";
 import { nip05Identities } from "../db/schema/nip05.js";
 import { eq, or } from "drizzle-orm";
 import { validate, nonEmptyString } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 import { config } from "../config.js";
 import { USERNAME_REGEX, isReservedUsername, nip05Addresses } from "../lib/nip05.js";
 
@@ -131,10 +132,8 @@ export const nip05ApiRoutes: FastifyPluginAsync = async (server) => {
    * a client that registers on every profile save both get the identity back.
    */
   server.post("/register", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED", statusCode: 401 });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(registerBody, request.body, reply);
     if (!body) return;
@@ -219,10 +218,8 @@ export const nip05ApiRoutes: FastifyPluginAsync = async (server) => {
    * GET /me — Get the current user's NIP-05 identity
    */
   server.get("/me", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED", statusCode: 401 });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const row = await db
       .select()
@@ -241,10 +238,8 @@ export const nip05ApiRoutes: FastifyPluginAsync = async (server) => {
    * DELETE /me — Release the current user's username
    */
   server.delete("/me", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED", statusCode: 401 });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const result = await db
       .delete(nip05Identities)

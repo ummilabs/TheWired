@@ -17,6 +17,7 @@ import (
 	"encoding/base64"
 
 	"github.com/thewired/gateway/internal/metrics"
+	"github.com/thewired/gateway/internal/requrl"
 )
 
 var (
@@ -116,22 +117,10 @@ func NIP98MiddlewareWithOptions(opts Options, next http.Handler) http.Handler {
 			return
 		}
 
-		// Build expected URL from request.
-		// Behind a TLS-terminating reverse proxy (Caddy, nginx, etc.)
-		// the direct connection is plain HTTP, so check X-Forwarded-Proto first.
-		scheme := "http"
-		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-			scheme = proto
-		} else if r.TLS != nil {
-			scheme = "https"
-		}
-		// #63 — the client signs the FULL request URL including the query string
-		// (NIP-98: the `u` tag MUST equal the absolute request URL). Comparing
-		// path-only 401s every authenticated request that carries query params.
-		// RequestURI() preserves the raw path+query as sent on the wire.
-		expectedURL := scheme + "://" + r.Host + r.URL.RequestURI()
+		// The client signs the FULL request URL, query string included (#63).
+		target := requrl.FromRequest(r)
 
-		if err := VerifyNIP98(&event, expectedURL, r.Method); err != nil {
+		if err := VerifyNIP98(&event, target, r.Method); err != nil {
 			// The verifier's message names the client's own `u` tag; the client
 			// gets a fixed description, the detail goes to the log.
 			log.Printf("NIP-98 verify failed for %s %s: %v", r.Method, r.URL.Path, err)
@@ -143,6 +132,12 @@ func NIP98MiddlewareWithOptions(opts Options, next http.Handler) http.Handler {
 			metrics.AuthFailure(reason)
 			writeAuthError(w, http.StatusUnauthorized, "AUTH_FAILED", "auth event does not match this request")
 			return
+		}
+
+		// The path that goes on from here is the one that was signed (they can
+		// differ by a trailing slash, see requrl.Target.Match).
+		if path, ok := target.Match(getTagValue(event.Tags, "u")); ok && path != target.Path {
+			requrl.SetPath(r.URL, path)
 		}
 
 		// #64 — payload tag is verify-if-present: when the client binds the body

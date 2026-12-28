@@ -1,6 +1,7 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import type { Space, SpaceChannel, SpaceChannelCategory } from "../../types/space";
 import { spaceLocalKey } from "../../features/spaces/spaceType";
+import { recordOf } from "../recordOf";
 
 export interface PendingInvite {
   code: string;
@@ -30,7 +31,7 @@ const initialState: SpacesState = {
   activeSpaceId: null,
   activeChannelId: null,
   subscriptions: {},
-  channels: {},
+  channels: recordOf(),
   categories: {},
   layoutRevision: {},
   layoutSupported: {},

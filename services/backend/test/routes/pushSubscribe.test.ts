@@ -5,16 +5,18 @@
  *    loopback, link-local or single-label (docker service) host;
  *  - a pubkey holds at most MAX_WEB_PUSH_SUBSCRIPTIONS_PER_PUBKEY of them;
  *  - re-subscribing the same endpoint upserts (and rebinds) instead of
- *    growing a row per call;
+ *    growing a row per call, also when two requests arrive together;
  *  - the dispatcher refuses (and drops) a stored endpoint that would fail the
  *    same check — rows written before the guard existed.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { FastifyInstance } from "fastify";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import * as webPush from "web-push";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
-import { LUNA, MARCUS } from "../helpers/testUsers.js";
+import { LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
 import { db } from "../../src/db/connection.js";
 import { notificationQueue, pushSubscriptions } from "../../src/db/schema/notifications.js";
 import {
@@ -50,6 +52,10 @@ function subscribe(pubkey: string, endpoint: string, keys: Record<string, string
     payload: { endpoint, keys },
   });
 }
+
+/** An endpoint of that many characters. Random, so it takes as much room in an
+ *  index as it has characters. */
+const endpointOf = (length: number) => (FCM + randomBytes(length).toString("base64url")).slice(0, length);
 
 const rowsFor = (pubkey: string) => db.select().from(pushSubscriptions).where(eq(pushSubscriptions.pubkey, pubkey));
 
@@ -116,6 +122,19 @@ describe("POST /push/subscribe", () => {
     expect(await db.select().from(pushSubscriptions).where(eq(pushSubscriptions.endpoint, FCM))).toHaveLength(1);
   });
 
+  it("keeps one row for an endpoint when requests arrive together", async () => {
+    const people = [LUNA, MARCUS, SAGE, LUNA, MARCUS, SAGE];
+    const answers = await Promise.all(people.map((who) => subscribe(who.pubkey, FCM)));
+    expect(answers.map((r) => r.statusCode)).toEqual(people.map(() => 200));
+    expect(await db.select().from(pushSubscriptions)).toHaveLength(1);
+  });
+
+  it("takes an endpoint only in the form browsers hand it out", async () => {
+    expect((await subscribe(LUNA.pubkey, `${FCM}/ä`)).statusCode).toBe(400);
+    expect((await subscribe(LUNA.pubkey, endpointOf(2048))).statusCode).toBe(200);
+    expect((await subscribe(LUNA.pubkey, endpointOf(2049))).statusCode).toBe(400);
+  });
+
   it("caps subscriptions per pubkey; a known endpoint still upserts at the cap", async () => {
     for (let i = 0; i < MAX_WEB_PUSH_SUBSCRIPTIONS_PER_PUBKEY; i++) {
       const res = await subscribe(LUNA.pubkey, `${FCM}${i}`);
@@ -141,6 +160,27 @@ describe("POST /push/subscribe", () => {
     });
     expect(res.statusCode).toBe(200);
     expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+  });
+});
+
+describe("migration 0060, one row for an endpoint", () => {
+  it("keeps the newest row of each, and runs with an endpoint no index entry has room for", async () => {
+    const row = (id: string, endpoint: string, createdAt: Date | null) => ({ id, pubkey: LUNA.pubkey, endpoint, createdAt, ...KEYS });
+    await db.execute(sql`DROP INDEX app.idx_push_subs_endpoint`);
+    try {
+      await db.insert(pushSubscriptions).values([
+        row("fcm-old", FCM, new Date("2026-01-01")),
+        row("fcm-new", FCM, new Date("2026-06-01")),
+        row("fcm-undated", FCM, null),
+        row("apple", APPLE, null),
+        row("too-long", endpointOf(9000), new Date("2026-06-01")),
+      ]);
+    } finally {
+      const file = new URL("../../src/db/migrations/0060_push_subscription_endpoint_unique.sql", import.meta.url);
+      await db.execute(sql.raw(readFileSync(file, "utf8")));
+    }
+    expect((await rowsFor(LUNA.pubkey)).map((r) => r.id).sort()).toEqual(["apple", "fcm-new", "too-long"]);
+    await expect(db.insert(pushSubscriptions).values(row("again", FCM, null))).rejects.toThrow();
   });
 });
 

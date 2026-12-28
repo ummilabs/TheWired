@@ -55,6 +55,7 @@ function nativeRoster(space: Space): Promise<string[] | null> {
     const subId = relayManager.subscribe({
       filters: [{ kinds: [EVENT_KINDS.GROUP_MEMBERS], authors: [relayPubkey], "#d": [space.id], limit: 1 }],
       relayUrls: [space.hostRelay],
+      priority: "alert",
       onEvent: (event: NostrEvent) => {
         if (event.kind !== EVENT_KINDS.GROUP_MEMBERS || event.pubkey !== relayPubkey) return;
         if (event.tags.find((t) => t[0] === "d")?.[1] !== space.id) return;

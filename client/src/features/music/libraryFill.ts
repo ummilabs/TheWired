@@ -6,7 +6,7 @@
 import { libraryAddresses, parseMusicAddress } from "@ishtarservices/core";
 import { store } from "@/store";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
-import { PROFILE_RELAYS } from "@/lib/nostr/constants";
+import { APP_RELAY } from "@/lib/nostr/constants";
 import type { NostrFilter } from "@/types/nostr";
 
 /** Addresses already asked for this session (a deleted release never
@@ -38,11 +38,13 @@ export function missingLibraryAddresses(): string[] {
  *  EOSE (or timeout): this runs after every sync merge. */
 export function fetchMissingLibraryItems(addrs: string[] = missingLibraryAddresses()): void {
   const groups = new Map<string, { kind: number; author: string; ds: string[] }>();
+  const asked: string[] = [];
   for (const addr of addrs) {
     if (requested.has(addr)) continue;
     const a = parseMusicAddress(addr);
     if (!a) continue;
     requested.add(addr);
+    asked.push(addr);
     const key = `${a.kind}:${a.pubkey}`;
     const g = groups.get(key) ?? { kind: a.kind, author: a.pubkey, ds: [] };
     g.ds.push(a.d);
@@ -54,5 +56,9 @@ export function fetchMissingLibraryItems(addrs: string[] = missingLibraryAddress
     authors: [g.author],
     "#d": g.ds,
   }));
-  void subscriptionManager.subscribeOnce({ filters, relayUrls: PROFILE_RELAYS });
+  // Who may hear of these releases is not known here, so only the app relay is
+  // asked (see relaysForRelease). Without its answer they can be asked again.
+  void subscriptionManager.subscribeOnce({ filters, relayUrls: [APP_RELAY] }).then(({ reason }) => {
+    if (reason !== "all-eose") for (const addr of asked) requested.delete(addr);
+  });
 }

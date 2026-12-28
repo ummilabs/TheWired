@@ -6,6 +6,8 @@
 //!   models, [`download`] does resumable, checksum-verified downloads.
 //! - [`supervisor`] is the lifecycle state machine and the child's command line.
 //! - This file owns the real process and exposes the IPC commands.
+//! - [`local`] is about the other kind of local engine: one the person runs
+//!   themselves. It is reached the same way, over IPC.
 //!
 //! Isolation: the server binds `127.0.0.1` on a port the OS picks per launch
 //! and requires a random key generated per launch. The key is handed to the
@@ -19,6 +21,7 @@
 pub mod catalog;
 pub mod download;
 pub mod engine;
+pub mod local;
 pub mod supervisor;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -388,6 +391,8 @@ struct Inner {
     downloads: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// In-flight engine requests made for the webview: id → cancel switch.
     requests: Mutex<HashMap<String, watch::Sender<bool>>>,
+    /// Loopback ports the webview has asked about in this run (see [`local`]).
+    local_ports: Mutex<HashSet<u16>>,
 }
 
 /// Managed Tauri state for the engine.
@@ -401,6 +406,7 @@ impl Default for LlmState {
             secret: Mutex::new(None),
             downloads: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
+            local_ports: Mutex::new(HashSet::new()),
         }))
     }
 }
@@ -491,6 +497,9 @@ impl Inner {
         let mut requests = lock(&self.requests);
         if requests.contains_key(id) {
             return Err(LlmError::new(ErrorCode::Busy, "That request is already in progress."));
+        }
+        if requests.len() >= MAX_OPEN_REQUESTS {
+            return Err(LlmError::new(ErrorCode::Busy, "Too many AI requests are running at once."));
         }
         let (tx, rx) = watch::channel(false);
         requests.insert(id.to_string(), tx);
@@ -1027,6 +1036,10 @@ struct EngineEndpoint {
 /// chat history plus tool schemas is well under this).
 const MAX_REQUEST_BODY_BYTES: usize = 8 * 1024 * 1024;
 
+/// Engine requests that may be open at the same time, over all engines on this
+/// computer. A person has a chat or two answering while a model list loads.
+const MAX_OPEN_REQUESTS: usize = 16;
+
 /// The ONLY things the webview may ask the engine for. This is a fixed table,
 /// not a path prefix: there is no way to reach any other endpoint, port or
 /// host through [`llm_request`].
@@ -1123,6 +1136,39 @@ async fn request_cancelled(cancel: &mut watch::Receiver<bool>) {
     }
 }
 
+/// Pass an answer on to the webview piece by piece, at most `max_bytes` of it.
+async fn relay_answer(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    failed: &(dyn Fn(reqwest::Error) -> LlmError + Sync),
+    cancel: &mut watch::Receiver<bool>,
+    on_event: &mut (dyn FnMut(ProxyEvent) + Send),
+) -> Result<(), LlmError> {
+    on_event(ProxyEvent::Head { status: response.status().as_u16() });
+
+    let mut chunker = Utf8Chunker::default();
+    let mut received = 0usize;
+    loop {
+        let chunk = tokio::select! {
+            c = response.chunk() => c.map_err(failed)?,
+            _ = request_cancelled(cancel) => return Err(cancelled()),
+        };
+        let Some(bytes) = chunk else { break };
+        received = received.saturating_add(bytes.len());
+        if received > max_bytes {
+            return Err(LlmError::new(ErrorCode::UnexpectedResponse, "The engine's answer is too large."));
+        }
+        if let Some(text) = chunker.push(&bytes) {
+            on_event(ProxyEvent::Chunk { text });
+        }
+    }
+    if let Some(text) = chunker.finish() {
+        on_event(ProxyEvent::Chunk { text });
+    }
+    on_event(ProxyEvent::End);
+    Ok(())
+}
+
 /// Make one request to the engine and stream the answer to `on_event`.
 async fn forward_request(
     endpoint: &EngineEndpoint,
@@ -1141,32 +1187,13 @@ async fn forward_request(
     if let Some(body) = body {
         request = request.header(reqwest::header::CONTENT_TYPE, "application/json").body(body);
     }
-    let mut response = tokio::select! {
+    let response = tokio::select! {
         r = request.send() => r.map_err(unreachable)?,
         _ = request_cancelled(cancel) => return Err(cancelled()),
     };
-    on_event(ProxyEvent::Head { status: response.status().as_u16() });
-
-    let mut chunker = Utf8Chunker::default();
-    loop {
-        let chunk = tokio::select! {
-            c = response.chunk() => c.map_err(unreachable)?,
-            _ = request_cancelled(cancel) => return Err(cancelled()),
-        };
-        match chunk {
-            Some(bytes) => {
-                if let Some(text) = chunker.push(&bytes) {
-                    on_event(ProxyEvent::Chunk { text });
-                }
-            }
-            None => break,
-        }
-    }
-    if let Some(text) = chunker.finish() {
-        on_event(ProxyEvent::Chunk { text });
-    }
-    on_event(ProxyEvent::End);
-    Ok(())
+    // This is the runtime the app installed and started, so its answers are
+    // bounded by the model's context window and need no cap of their own.
+    relay_answer(response, usize::MAX, &unreachable, cancel, on_event).await
 }
 
 /// Ask the running engine something on the webview's behalf and stream the
@@ -1455,6 +1482,14 @@ mod tests {
             let _guard = RequestGuard { inner, id: "r1".to_string() };
         }
         assert!(inner.register_request("r1").is_ok());
+
+        // Only so many at once, and one that ends makes room.
+        let open: Vec<_> =
+            (1..MAX_OPEN_REQUESTS).map(|n| inner.register_request(&format!("more-{n}")).unwrap()).collect();
+        assert_eq!(open.len(), MAX_OPEN_REQUESTS - 1);
+        assert_eq!(inner.register_request("one-too-many").unwrap_err().code, ErrorCode::Busy);
+        drop(RequestGuard { inner, id: "more-1".to_string() });
+        assert!(inner.register_request("one-too-many").is_ok());
     }
 
     #[test]
@@ -1694,6 +1729,7 @@ mod tests {
             ("llm/download.rs", include_str!("llm/download.rs")),
             ("llm/supervisor.rs", include_str!("llm/supervisor.rs")),
             ("llm/catalog.rs", include_str!("llm/catalog.rs")),
+            ("llm/local.rs", include_str!("llm/local.rs")),
         ] {
             let needle_dev = ["cfg(", "dev)"].concat();
             let needle_not_dev = ["cfg(not(", "dev))"].concat();

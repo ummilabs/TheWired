@@ -173,6 +173,20 @@ describe("parseRelaySetEvent drops auto-dialed private addresses", () => {
   });
 });
 
+describe("parseRelaySetEvent, a set with many mirrors", () => {
+  it("takes six mirrors, next to the authority", () => {
+    const mirrors = Array.from({ length: 50 }, (_, i) => ["relay", `wss://m${i}.example.com`, "mirror"]);
+    const set = parseRelaySetEvent(
+      ev("admin1", [["d", "wired:relays:abc123"], ...mirrors, ["relay", "wss://auth.example.com", "authority"]]),
+      baseSpace,
+    );
+    expect(set).toEqual({
+      authority: "wss://auth.example.com",
+      mirrors: [0, 1, 2, 3, 4, 5].map((i) => `wss://m${i}.example.com`),
+    });
+  });
+});
+
 describe("resolveRelaySet", () => {
   it("unions hostRelay + mirrors, deduped, authority first", () => {
     expect(

@@ -15,39 +15,52 @@
  *    EVERY relay asked has answered, to EOSE, that it holds no deletion of it
  *    from its author. A relay that held the deletion has usually dropped the
  *    event itself, so the relays that returned the event are not enough; a
- *    relay that doesn't answer in time counts as a deletion. Deletions are
+ *    relay that doesn't answer in time counts as a deletion. An address has
+ *    versions, so there every relay must also have said which one it holds:
+ *    the newest decides, and it may be one that isn't public. Deletions are
  *    asked for by author (`authors: [pubkey]`), so other people's kind 5s
  *    can't crowd the real one out of a relay's `limit`: in the first request
  *    when the link names the author, otherwise in a second one once any
  *    relay has returned the event.
- *  - Callers only fetch when the database holds no trace of the event
- *    (`hasLocalTrace`), so a copy elsewhere never undoes a deletion here.
+ *  - Callers check what the database knows about the version found
+ *    (`hasLocalTraceOf`), so a copy elsewhere never undoes a deletion here.
  *  - Results are cached in memory: hits for 10 minutes, misses for 1 minute,
- *    and concurrent lookups for the same thing share one fetch.
+ *    8 MB in all, and concurrent lookups for the same thing share one fetch.
+ *    What can change here within that time (expiry, a suspended author) is
+ *    checked on every use.
  *
  * Fetched events are never written to the relay's tables.
  */
 import { config } from "../../config.js";
+import { createByteCache } from "../../lib/byteCache.js";
 import { checkDialTarget } from "../../lib/relayUrlGuard.js";
 import { verifyEvent } from "../../lib/nostr/eventVerifier.js";
 import { createSingleFlight } from "../../lib/singleFlight.js";
+import { noteStopgap } from "../../lib/stopgap.js";
+import { trimTrailing } from "../../lib/trimTrailing.js";
 import { passesCodeGate, type PublicEvent } from "../publicEvents.js";
 import { suspensionService } from "../suspensionService.js";
 
 export type FetchTarget =
   | { type: "event"; id: string; relays?: string[]; author?: string }
-  | { type: "address"; kind: number; pubkey: string; d: string; relays?: string[] };
+  /** `inHand` is a version found another way, its signature checked. It counts
+   *  as one of the answers. */
+  | { type: "address"; kind: number; pubkey: string; d: string; relays?: string[]; inHand?: PublicEvent };
 
 const BUDGET_MS = 2000;
 /** The first request (find the event) ends by here, so the second one (its
  *  author's deletions, from every relay) always has some of the budget. */
 const FIND_MS = 1300;
 const MAX_RELAYS = 3;
+/** The longest relay hint read. A hint can come from an event's tags, which
+ *  set no limit of their own. */
+const MAX_HINT_CHARS = 200;
 const MAX_MESSAGE_CHARS = 256 * 1024;
 const MAX_EVENTS_PER_RELAY = 20;
 const HIT_TTL_MS = 10 * 60_000;
 const MISS_TTL_MS = 60_000;
-const CACHE_MAX = 500;
+/** An event can be 256 K characters, so the cache is bounded by size. */
+export const CACHE_BYTES = 8 * 1024 * 1024;
 /** Lookups running at once, across all requests. Past it a miss is answered
  *  as not found (and not cached), so a flood of share links for unknown ids
  *  can't make this server hold open thousands of relay sockets. */
@@ -55,37 +68,39 @@ const MAX_LOOKUPS = 16;
 let lookups = 0;
 const BUSY = new Error("share fetch-on-miss: too many lookups");
 
-interface CacheEntry {
-  event: PublicEvent | null;
-  at: number;
-}
-
-const cache = new Map<string, CacheEntry>();
+/** What was found, as JSON (its size is known, a parsed event's isn't), or
+ *  null for a miss. */
+const cache = createByteCache<string | null>(CACHE_BYTES);
 const flight = createSingleFlight<string>();
 
+/** Whether a lookup started now would be turned away. */
+export function relaysBusy(): boolean {
+  return config.shareFetchOnMiss && lookups >= MAX_LOOKUPS;
+}
+
 function keyOf(t: FetchTarget): string {
-  return t.type === "event" ? `e:${t.id}` : `a:${t.kind}:${t.pubkey}:${t.d}`;
+  if (t.type === "event") return `e:${t.id}`;
+  // A version in hand can be newer than the answer kept for its address.
+  return t.inHand ? `v:${t.inHand.id}` : `a:${t.kind}:${t.pubkey}:${t.d}`;
 }
 
 function remember(key: string, event: PublicEvent | null): void {
-  cache.delete(key);
-  cache.set(key, { event, at: Date.now() });
-  while (cache.size > CACHE_MAX) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
-  }
+  const json = event && JSON.stringify(event);
+  cache.set(key, json, json ? json.length * 2 : 0, json ? HIT_TTL_MS : MISS_TTL_MS);
 }
 
 function normalizeRelay(url: string): string {
-  return url.trim().replace(/\/+$/, "").toLowerCase();
+  return trimTrailing(url.trim(), "/").toLowerCase();
 }
 
 /** The relays to ask: hints that are on the allowlist first, then the rest. */
 export function relaysFor(hints: string[] = []): string[] {
   const allow = config.shareFetchRelays.map(normalizeRelay);
   const allowed = new Set(allow);
-  const hinted = hints.map(normalizeRelay).filter((h) => allowed.has(h));
+  const hinted = hints
+    .filter((h) => h.length <= MAX_HINT_CHARS)
+    .map(normalizeRelay)
+    .filter((h) => allowed.has(h));
   const ordered = [...new Set([...hinted, ...allow])];
   return ordered
     .filter((u) => (config.isProduction ? u.startsWith("wss://") : /^wss?:\/\//.test(u)))
@@ -166,7 +181,8 @@ function isEventShape(v: unknown): v is PublicEvent {
 interface RelayAnswer {
   /** Verified events the relay sent for the request. */
   events: PublicEvent[];
-  /** Whether the relay ended the request with EOSE (not CLOSED, not silence). */
+  /** Whether the relay ended the request with EOSE (not CLOSED, not silence)
+   *  and everything before it was read. */
   complete: boolean;
 }
 
@@ -212,7 +228,12 @@ function askRelay(url: string, filters: Array<Record<string, unknown>>, deadline
     ws.onerror = () => finish();
     ws.onclose = () => finish();
     ws.onmessage = (msg: MessageEvent) => {
-      if (done || typeof msg.data !== "string" || msg.data.length > MAX_MESSAGE_CHARS) return;
+      if (done) return;
+      // Left unread, so what this relay holds stays unknown.
+      if (typeof msg.data !== "string" || msg.data.length > MAX_MESSAGE_CHARS) {
+        finish();
+        return;
+      }
       let data: unknown;
       try {
         data = JSON.parse(msg.data);
@@ -267,7 +288,8 @@ async function lookup(t: FetchTarget): Promise<PublicEvent | null> {
 
   // 1. The event (and its author's deletions, when the link names the author).
   const first = await Promise.all(relays.map((url) => ask(url, filtersFor(t), started + FIND_MS)));
-  let best: PublicEvent | null = null;
+  if (t.type === "address" && first.some((a) => !a.complete)) return null;
+  let best: PublicEvent | null = (t.type === "address" && t.inHand) || null;
   for (const { events } of first) {
     for (const ev of events) {
       if (ev.kind !== 5 && matches(t, ev) && (!best || ev.created_at > best.created_at)) best = ev;
@@ -291,21 +313,24 @@ async function lookup(t: FetchTarget): Promise<PublicEvent | null> {
   );
   if (deletionAnswers.some((a) => !a.complete)) return null;
   if (deletionAnswers.some((a) => a.events.some((d) => deletes(t, target, d)))) return null;
-  if (await suspensionService.isSuspended(target.pubkey)) return null;
   return { ...target, created_at: Number(target.created_at) };
 }
 
 /** A public event from the allowlisted relays, or null. Never throws. */
 export async function fetchPublicFromRelays(t: FetchTarget): Promise<PublicEvent | null> {
   if (!config.shareFetchOnMiss) return null;
+  const event = await cachedLookup(t);
+  if (!event || !passesCodeGate(event) || (await suspensionService.isSuspended(event.pubkey))) return null;
+  return event;
+}
+
+async function cachedLookup(t: FetchTarget): Promise<PublicEvent | null> {
   const key = keyOf(t);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < (hit.event ? HIT_TTL_MS : MISS_TTL_MS)) {
-    return hit.event && passesCodeGate(hit.event) ? hit.event : null;
-  }
+  if (hit !== undefined) return hit === null ? null : (JSON.parse(hit) as PublicEvent);
   try {
     const event = await flight.run(key, async () => {
-      if (lookups >= MAX_LOOKUPS) throw BUSY;
+      if (relaysBusy()) throw BUSY;
       lookups += 1;
       try {
         return await lookup(t);
@@ -316,7 +341,8 @@ export async function fetchPublicFromRelays(t: FetchTarget): Promise<PublicEvent
     remember(key, event);
     return event;
   } catch (err) {
-    if (err !== BUSY) remember(key, null);
+    if (err === BUSY) noteStopgap();
+    else remember(key, null);
     return null;
   }
 }

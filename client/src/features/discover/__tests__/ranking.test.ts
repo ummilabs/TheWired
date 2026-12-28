@@ -48,13 +48,15 @@ function track(over: { id: string; createdAt: number }): RankableTrack & { id: s
 }
 
 describe("rankSpaces", () => {
-  it("zapped mode orders by sats, then count, then score", () => {
-    const rich = space({ id: "rich", zapCount24h: 2, zapSats24h: 9000 });
+  it("zapped mode orders by the people who zapped, then sats, then score", () => {
+    const rich = space({ id: "rich", zapCount24h: 1, zapSats24h: 900_000 });
     const many = space({ id: "many", zapCount24h: 40, zapSats24h: 100 });
+    const more = space({ id: "more", zapCount24h: 40, zapSats24h: 200 });
     const none = space({ id: "none", discoveryScore: 500 });
-    expect(rankSpaces([none, many, rich], "zapped").map((s) => s.id)).toEqual([
-      "rich",
+    expect(rankSpaces([none, many, rich, more], "zapped").map((s) => s.id)).toEqual([
+      "more",
       "many",
+      "rich",
       "none",
     ]);
   });
@@ -97,14 +99,14 @@ describe("rankSpaces", () => {
 });
 
 describe("spaceSignalLabel", () => {
-  it("leads with zaps — the least gameable signal we have", () => {
+  it("leads with the people who zapped", () => {
     expect(
       spaceSignalLabel(space({ zapCount24h: 18, zapSats24h: 12387, activeMembers24h: 4 }), NOW_MS),
-    ).toBe("18 zaps · 12.4k sats today");
+    ).toBe("18 people zapped 12.4k sats today");
   });
 
   it("is singular-aware and omits sats when there are none", () => {
-    expect(spaceSignalLabel(space({ zapCount24h: 1, zapSats24h: 0 }), NOW_MS)).toBe("1 zap today");
+    expect(spaceSignalLabel(space({ zapCount24h: 1, zapSats24h: 0 }), NOW_MS)).toBe("1 person zapped today");
   });
 
   it("leads with active members", () => {

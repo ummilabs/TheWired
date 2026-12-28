@@ -1,4 +1,4 @@
-import { text, bigint, primaryKey, foreignKey } from "drizzle-orm/pg-core";
+import { text, bigint, integer, primaryKey, foreignKey } from "drizzle-orm/pg-core";
 import { appSchema } from "./spaces.js";
 
 /** Content-addressed blob storage metadata (Blossom BUD-01/02) */
@@ -42,6 +42,25 @@ export const blobScopes = appSchema.table(
   },
   (t) => [
     primaryKey({ columns: [t.sha256, t.spaceId, t.pubkey] }),
+    foreignKey({
+      columns: [t.sha256, t.pubkey],
+      foreignColumns: [blobOwners.sha256, blobOwners.pubkey],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** The owner's private and space releases (`kind` + `d`) that have named a file;
+ *  cascades with the owner row (services/protectedMedia.ts). */
+export const protectedMedia = appSchema.table(
+  "protected_media",
+  {
+    sha256: text("sha256").notNull(),
+    pubkey: text("pubkey").notNull(),
+    kind: integer("kind").notNull(),
+    dTag: text("d_tag").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sha256, t.pubkey, t.kind, t.dTag] }),
     foreignKey({
       columns: [t.sha256, t.pubkey],
       foreignColumns: [blobOwners.sha256, blobOwners.pubkey],

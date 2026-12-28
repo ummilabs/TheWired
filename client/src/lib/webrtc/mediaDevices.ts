@@ -73,6 +73,9 @@ export function describeMediaError(err: unknown, kind: MediaErrorKind = "media")
     case "OverconstrainedError":
     case "ConstraintNotSatisfiedError":
       return `The selected ${what} is no longer available. Pick another device.`;
+    // Not a device problem either: the server gave no access to the room.
+    case "ApiRequestError":
+      return message || "The server did not answer. Try again in a moment.";
     default:
       return message ? `Could not access the ${what}: ${message}` : `Could not access the ${what}.`;
   }

@@ -82,6 +82,8 @@ export async function setSecret(key: string, value: string): Promise<void> {
   }
 }
 
+/** Null when there is none. Rejects when that could not be found out (a locked keychain):
+ *  what is stored must not be replaced then. */
 export async function getSecret(key: string): Promise<string | null> {
   if (isTauri()) {
     return TauriSigner.getSecret(key);

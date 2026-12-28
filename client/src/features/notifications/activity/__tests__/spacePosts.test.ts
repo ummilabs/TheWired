@@ -75,14 +75,14 @@ function track(opts: { sk?: Uint8Array; d?: string; at?: number; tags?: string[]
   ) as unknown as NostrEvent;
 }
 
-function article(publishedAt: number, at = NOW): NostrEvent {
+function article(publishedAt: number, at = NOW, tags: string[][] = []): NostrEvent {
   seq += 1;
   return finalizeEvent(
     {
       kind: 30023,
       created_at: at,
       content: "words",
-      tags: [["d", `a${seq}`], ["title", "Liner notes"], ["published_at", String(publishedAt)], ["h", SPACE]],
+      tags: [["d", `a${seq}`], ["title", "Liner notes"], ["published_at", String(publishedAt)], ["h", SPACE], ...tags],
     },
     ADA_SK,
   ) as unknown as NostrEvent;
@@ -221,6 +221,11 @@ describe("music and articles published into a space set to all", () => {
   it("only from someone the space's feeds show", () => {
     evaluateActivityEvent(track({ sk: STRANGER_SK }));
     expect(posts()).toHaveLength(0);
+  });
+
+  it("an article with a content warning is listed by its warning, not its title", () => {
+    evaluateActivityEvent(article(NOW, NOW, [["content-warning", "spoilers"]]));
+    expect(posts().map((n) => n.body)).toEqual(["Content warning: spoilers"]);
   });
 
   it("an article lists in the articles channel; an edit of an older one does not", () => {

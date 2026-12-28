@@ -13,7 +13,7 @@ import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { startSession, setPendingInvite } from "@/store/slices/listenTogetherSlice";
 import { setConnectedRoom } from "@/store/slices/voiceSlice";
-import { setCurrentTrack, addTrack, nextTrack, setDuration, togglePlay, updatePosition } from "@/store/slices/musicSlice";
+import { setCurrentTrack, addTrack, addTracks, nextTrack, setDuration, togglePlay, updatePosition } from "@/store/slices/musicSlice";
 import {
   handleIncomingMessage,
   handleParticipantLeft,
@@ -26,6 +26,8 @@ import {
   startListenTogetherSession,
   canShareTrackWithListeners,
 } from "../listenTogetherService";
+import { relaysForRelease } from "@/lib/nostr/releaseRelays";
+import { APP_RELAY } from "@/lib/nostr/constants";
 import { anchorTime, decodeLTMessage, MAX_LATENCY_MS, type LTMessage, type LTMessageType, type TrackMeta } from "../syncProtocol";
 import type { MusicTrack } from "@/types/music";
 
@@ -327,6 +329,28 @@ describe("gated tracks", () => {
     const t = playUnknown(meta());
     expect(t.visibility).toBe("public");
     expect(t.accessUnknown).toBe(true);
+  });
+
+  it("names a track to public relays only when the DJ says that it is public", () => {
+    playUnknown(meta({ visibility: "public" }));
+    expect(relaysForRelease(T2)).toBeUndefined();
+    for (const hint of [{ visibility: "space" }, { visibility: "private" }, {}] as const) {
+      store.dispatch(resetAll());
+      store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+      playUnknown(meta(hint));
+      expect(relaysForRelease(T2)).toEqual([APP_RELAY]);
+    }
+  });
+
+  it("goes by the track itself once that arrives, however old it is", () => {
+    const itself = { ...track(T2, "space"), spaceIds: ["s1"], createdAt: 1 };
+    for (const arrives of [addTrack(itself), addTracks([itself])]) {
+      store.dispatch(resetAll());
+      store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+      playUnknown(meta({ visibility: "space" }));
+      store.dispatch(arrives);
+      expect(store.getState().music.tracks[T2]).toMatchObject({ eventId: "e", spaceIds: ["s1"] });
+    }
   });
 
   /** The DJ is in the voice channel of space `spaceId`. */

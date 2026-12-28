@@ -12,7 +12,7 @@ import {
   readSealedHeader,
   sealSpaceEvent,
   sealedAsEvent,
-} from "@ishtarservices/core";
+} from "@ishtarservices/core/space-keys";
 import { LRUCache } from "lru-cache";
 import { store } from "@/store";
 import { ingestOpenedSealedEvent } from "@/lib/nostr/eventPipeline";

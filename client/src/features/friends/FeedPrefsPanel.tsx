@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import { X, Plus } from "lucide-react";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { Toggle } from "@/components/ui/Toggle";
@@ -10,14 +10,10 @@ import {
   setShowReposts,
   unhideAccount,
 } from "@/store/slices/feedPrefsSlice";
-import { setMuteList, type MuteEntry } from "@/store/slices/identitySlice";
 import { persistCurrentFeedPrefs } from "./feedPrefsPersistence";
-import { buildMuteListEvent } from "@/lib/nostr/eventBuilder";
-import { signAndPublish } from "@/lib/nostr/publish";
-import {
-  switchFriendsFeedChannel,
-  refreshFriendsFeed,
-} from "@/lib/nostr/groupSubscriptions";
+import type { MuteEntry } from "@/store/slices/identitySlice";
+import { setMuted } from "../mutes/setMuted";
+import { switchFriendsFeedChannel } from "@/lib/nostr/groupSubscriptions";
 
 function SectionHeader({ title }: { title: string }) {
   return (
@@ -27,16 +23,17 @@ function SectionHeader({ title }: { title: string }) {
   );
 }
 
+const ROW_ACTION =
+  "rounded-md px-2 py-0.5 text-xs text-soft transition-colors hover:bg-card hover:text-heading";
+
 function AccountRow({
   pubkey,
   actionLabel,
   onAction,
-  disabled,
 }: {
   pubkey: string;
   actionLabel: string;
   onAction: () => void;
-  disabled?: boolean;
 }) {
   const { profile } = useProfile(pubkey);
   const name =
@@ -45,33 +42,15 @@ function AccountRow({
     <div className="flex items-center gap-2 px-4 py-1.5">
       <Avatar src={profile?.picture} alt={name} size="sm" />
       <span className="min-w-0 flex-1 truncate text-sm text-body">{name}</span>
-      <button
-        onClick={onAction}
-        disabled={disabled}
-        className="rounded-md px-2 py-0.5 text-xs text-soft transition-colors hover:bg-card hover:text-heading disabled:opacity-50"
-      >
+      <button onClick={onAction} className={ROW_ACTION}>
         {actionLabel}
       </button>
     </div>
   );
 }
 
-function MutedAccountRow({
-  pubkey,
-  disabled,
-}: {
-  pubkey: string;
-  disabled: boolean;
-}) {
-  const unblock = useUnblock(pubkey);
-  return (
-    <AccountRow
-      pubkey={pubkey}
-      actionLabel="Unmute"
-      onAction={unblock}
-      disabled={disabled}
-    />
-  );
+function MutedAccountRow({ pubkey }: { pubkey: string }) {
+  return <AccountRow pubkey={pubkey} actionLabel="Unmute" onAction={useUnblock(pubkey)} />;
 }
 
 function HiddenAccountRow({ pubkey }: { pubkey: string }) {
@@ -89,26 +68,12 @@ export function FeedPrefsPanel({ channelType }: { channelType: string }) {
   const showReposts = useAppSelector((s) => s.feedPrefs.showReposts);
   const hiddenPubkeys = useAppSelector((s) => s.feedPrefs.hiddenPubkeys);
   const muteList = useAppSelector((s) => s.identity.muteList);
-  const muteListCreatedAt = useAppSelector((s) => s.identity.muteListCreatedAt);
-  const profileChecked = useAppSelector((s) => s.identity.profileChecked);
-  const myPubkey = useAppSelector((s) => s.identity.pubkey);
   const [wordInput, setWordInput] = useState("");
 
-  const mutedPubkeys = useMemo(
-    () => muteList.filter((m) => m.type === "pubkey").map((m) => m.value),
-    [muteList],
-  );
-  const mutedWords = useMemo(
-    () => muteList.filter((m) => m.type === "word").map((m) => m.value),
-    [muteList],
-  );
-
-  // Wipe guard: kind:10000 is replaceable, so editing before the current list
-  // is known would republish a partial list and nuke prior mutes. Ready once
-  // the relay copy arrived, the IDB cache hydrated entries, or EOSE confirmed
-  // none exists.
-  const muteListReady =
-    muteListCreatedAt > 0 || muteList.length > 0 || profileChecked;
+  const ofType = (type: MuteEntry["type"]) => muteList.filter((m) => m.type === type).map((m) => m.value);
+  const mutedPubkeys = ofType("pubkey");
+  const mutedThreads = ofType("event");
+  const mutedWords = muteList.filter((m) => m.type === "word" || m.type === "tag");
 
   const handleRepliesChange = useCallback(
     (on: boolean) => {
@@ -122,51 +87,21 @@ export function FeedPrefsPanel({ channelType }: { channelType: string }) {
     (on: boolean) => {
       dispatch(setShowReposts(on));
       persistCurrentFeedPrefs();
-      // Resubscribe the live notes sub with/without kind:6; backfill a full
-      // page when enabling so existing reposts show without a manual refresh.
-      if (channelType === "notes") {
-        switchFriendsFeedChannel("notes");
-        if (on) refreshFriendsFeed("notes", true);
-      }
+      // Ask with/without kind:6 from now on. The feed fills in the reposts of
+      // the part that is loaded.
+      if (channelType === "notes") switchFriendsFeedChannel("notes");
     },
     [dispatch, channelType],
   );
 
-  const publishMutes = useCallback(
-    async (next: MuteEntry[]) => {
-      if (!myPubkey) return;
-      const prev = muteList;
-      const now = Math.floor(Date.now() / 1000);
-      dispatch(setMuteList({ mutes: next, createdAt: now }));
-      try {
-        await signAndPublish(buildMuteListEvent(myPubkey, next));
-      } catch {
-        // Roll back the optimistic update (equal timestamp passes the guard)
-        dispatch(setMuteList({ mutes: prev, createdAt: now }));
-      }
-    },
-    [myPubkey, muteList, dispatch],
-  );
-
   const addWord = useCallback(() => {
-    const word = wordInput.trim();
-    if (!word) return;
+    const text = wordInput.trim();
+    if (!text) return;
     setWordInput("");
-    const exists = muteList.some(
-      (m) => m.type === "word" && m.value.toLowerCase() === word.toLowerCase(),
-    );
-    if (exists) return;
-    void publishMutes([...muteList, { type: "word", value: word }]);
-  }, [wordInput, muteList, publishMutes]);
-
-  const removeWord = useCallback(
-    (value: string) => {
-      void publishMutes(
-        muteList.filter((m) => !(m.type === "word" && m.value === value)),
-      );
-    },
-    [muteList, publishMutes],
-  );
+    // "#nostr" mutes the hashtag, everything else the word or phrase.
+    const hashtag = /^#(\S+)$/.exec(text);
+    void (hashtag ? setMuted("tag", hashtag[1], true) : setMuted("word", text, true));
+  }, [wordInput]);
 
   return (
     <div className="w-80 overflow-hidden rounded-xl border border-border bg-panel shadow-xl">
@@ -187,29 +122,31 @@ export function FeedPrefsPanel({ channelType }: { channelType: string }) {
           onChange={handleRepostsChange}
         />
 
-        <SectionHeader title="Muted words" />
+        <SectionHeader title="Muted words and hashtags" />
         {mutedWords.length > 0 ? (
           <div className="flex flex-wrap gap-1.5 px-4 pb-2">
-            {mutedWords.map((w) => (
-              <span
-                key={w}
-                className="flex items-center gap-1 rounded-full bg-card px-2.5 py-0.5 text-xs text-body"
-              >
-                {w}
-                <button
-                  onClick={() => removeWord(w)}
-                  disabled={!muteListReady}
-                  className="text-muted transition-colors hover:text-red-400 disabled:opacity-50"
-                  title={`Unmute "${w}"`}
+            {mutedWords.map(({ type, value }) => {
+              const label = type === "tag" ? `#${value}` : value;
+              return (
+                <span
+                  key={`${type}:${value}`}
+                  className="flex items-center gap-1 rounded-full bg-card px-2.5 py-0.5 text-xs text-body"
                 >
-                  <X size={11} />
-                </button>
-              </span>
-            ))}
+                  {label}
+                  <button
+                    onClick={() => void setMuted(type, value, false)}
+                    className="text-muted transition-colors hover:text-red-400"
+                    title={`Unmute "${label}"`}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              );
+            })}
           </div>
         ) : (
           <p className="px-4 pb-2 text-xs text-muted">
-            Notes containing a muted word are hidden from your Feed.
+            Notes and messages with a muted word or hashtag are hidden from you everywhere.
           </p>
         )}
         <div className="flex items-center gap-1.5 px-4 pb-1">
@@ -222,13 +159,12 @@ export function FeedPrefsPanel({ channelType }: { channelType: string }) {
                 addWord();
               }
             }}
-            placeholder="Mute a word or phrase"
-            disabled={!muteListReady}
-            className="min-w-0 flex-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs text-heading placeholder:text-muted focus:border-border-light focus:outline-none disabled:opacity-50"
+            placeholder="Mute a word, phrase or #hashtag"
+            className="min-w-0 flex-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs text-heading placeholder:text-muted focus:border-border-light focus:outline-none"
           />
           <button
             onClick={addWord}
-            disabled={!muteListReady || !wordInput.trim()}
+            disabled={!wordInput.trim()}
             title="Add muted word"
             className="rounded-md border border-border p-1.5 text-soft transition-colors hover:bg-card hover:text-heading disabled:opacity-50"
           >
@@ -239,13 +175,25 @@ export function FeedPrefsPanel({ channelType }: { channelType: string }) {
         <SectionHeader title={`Muted accounts (${mutedPubkeys.length})`} />
         {mutedPubkeys.length === 0 ? (
           <p className="px-4 pb-1 text-xs text-muted">
-            Muted accounts are hidden everywhere and synced to other Nostr
-            clients.
+            Muted accounts are hidden everywhere. Your mute list is public, and other Nostr clients
+            use it too.
           </p>
         ) : (
-          mutedPubkeys.map((pk) => (
-            <MutedAccountRow key={pk} pubkey={pk} disabled={!muteListReady} />
-          ))
+          mutedPubkeys.map((pk) => <MutedAccountRow key={pk} pubkey={pk} />)
+        )}
+
+        {mutedThreads.length > 0 && (
+          <>
+            <SectionHeader title={`Muted threads (${mutedThreads.length})`} />
+            {mutedThreads.map((id) => (
+              <div key={id} className="flex items-center gap-2 px-4 py-1.5">
+                <span className="min-w-0 flex-1 truncate font-mono text-xs text-body">{id}</span>
+                <button onClick={() => void setMuted("event", id, false)} className={ROW_ACTION}>
+                  Unmute
+                </button>
+              </div>
+            ))}
+          </>
         )}
 
         <SectionHeader title={`Hidden accounts (${hiddenPubkeys.length})`} />

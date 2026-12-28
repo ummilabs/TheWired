@@ -1,3 +1,4 @@
+import { httpUrl } from "@ishtarservices/core";
 import type { NostrEvent } from "../../types/nostr";
 import type { Space } from "../../types/space";
 import { EVENT_KINDS } from "../../types/nostr";
@@ -14,7 +15,7 @@ export function parseGroupMetadata(
 
   const name =
     event.tags.find((t) => t[0] === "name")?.[1] ?? dTag;
-  const picture = event.tags.find((t) => t[0] === "picture")?.[1];
+  const picture = httpUrl(event.tags.find((t) => t[0] === "picture")?.[1]);
   const about = event.tags.find((t) => t[0] === "about")?.[1];
   const isPrivate = event.tags.some(
     (t) => t[0] === "closed" || t[0] === "private",

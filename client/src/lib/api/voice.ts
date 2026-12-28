@@ -8,6 +8,7 @@ export interface VoiceTokenResponse {
 
 export interface VoiceRoomInfo {
   channelId: string;
+  /** People, not devices. */
   participantCount: number;
   participants: Array<{ pubkey: string; name: string }>;
 }
@@ -21,7 +22,14 @@ export interface VoiceRoomInfo {
  */
 export const E2EE_REQUIRED_CODE = "E2EE_REQUIRED";
 
-/** Fetch a LiveKit token to join a voice channel */
+/**
+ * Fetch a LiveKit token to join a voice channel.
+ *
+ * It does not ask for a `device` identity, so we are in the room as our bare
+ * pubkey and joining from a second desktop takes the seat of the first. Older
+ * apps can't tell who a device identity belongs to: docs/VOICE_CONTRACT.md says
+ * when an app may start asking.
+ */
 export async function fetchVoiceToken(
   spaceId: string,
   channelId: string,
@@ -33,7 +41,7 @@ export async function fetchVoiceToken(
   return res.data;
 }
 
-/** Kick a participant from a voice channel */
+/** Remove a person from a voice channel, with every device of theirs */
 export async function voiceKick(
   spaceId: string,
   channelId: string,
@@ -45,7 +53,7 @@ export async function voiceKick(
   });
 }
 
-/** Server-mute a participant's track */
+/** Server-mute a person's microphone or camera, on every device of theirs */
 export async function voiceMute(
   spaceId: string,
   channelId: string,

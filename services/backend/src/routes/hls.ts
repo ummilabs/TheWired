@@ -44,8 +44,22 @@ async function checkHlsAccess(sha: string, request: FastifyRequest): Promise<Hls
   const tk = (request.query as { tk?: unknown }).tk;
   return authorizeBlobRead(sha, {
     tk: typeof tk === "string" ? tk : null,
-    authPubkey: (request as { pubkey?: string }).pubkey ?? null,
+    viewer: () => (request as { pubkey?: string }).pubkey ?? null,
   });
+}
+
+/**
+ * How far the transcode of a stored audio file has come, or null when nobody
+ * stores it. Uploads of the same bytes share one ladder, so one row that says
+ * `ready` is enough. Every route here asks: a ladder still on disk after its
+ * audio was deleted has nobody left whose rules could protect it.
+ */
+async function transcodeStatus(sha: string): Promise<string | null> {
+  const rows = await db
+    .selectDistinct({ status: musicUploads.transcodeStatus })
+    .from(musicUploads)
+    .where(eq(musicUploads.sha256, sha));
+  return rows.find((r) => r.status === "ready")?.status ?? rows[0]?.status ?? null;
 }
 
 /** 401 `token_expired` for a stale token (re-mint hint); 404 otherwise, to hide existence. */
@@ -111,12 +125,7 @@ export const hlsRoutes: FastifyPluginAsync = async (server) => {
       const { sha } = request.params;
       if (!SHA_RE.test(sha)) return reply.callNotFound();
 
-      const [row] = await db
-        .select({ status: musicUploads.transcodeStatus })
-        .from(musicUploads)
-        .where(eq(musicUploads.sha256, sha))
-        .limit(1);
-      if (!row || row.status !== "ready") return reply.callNotFound();
+      if ((await transcodeStatus(sha)) !== "ready") return reply.callNotFound();
 
       const access = await checkHlsAccess(sha, request);
       if (!access.ok) return denyHls(access, reply);
@@ -132,6 +141,7 @@ export const hlsRoutes: FastifyPluginAsync = async (server) => {
     handler: async (request, reply) => {
       const { sha, rendition } = request.params;
       if (!SHA_RE.test(sha) || !RENDITION_RE.test(rendition)) return reply.callNotFound();
+      if ((await transcodeStatus(sha)) === null) return reply.callNotFound();
 
       const access = await checkHlsAccess(sha, request);
       if (!access.ok) return denyHls(access, reply);
@@ -161,6 +171,7 @@ export const hlsRoutes: FastifyPluginAsync = async (server) => {
       ) {
         return reply.callNotFound();
       }
+      if ((await transcodeStatus(sha)) === null) return reply.callNotFound();
 
       const access = await checkHlsAccess(sha, request);
       if (!access.ok) return denyHls(access, reply);

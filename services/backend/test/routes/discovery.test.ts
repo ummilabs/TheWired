@@ -206,6 +206,59 @@ describe("GET /discovery/spaces — zap columns", () => {
   });
 });
 
+describe("GET /discovery/spaces, page by page", () => {
+  /** The ids in the order of the pages, one space a page. */
+  async function pages(query: string): Promise<string[]> {
+    const ids: string[] = [];
+    for (let offset = 0; ; offset++) {
+      const page = (await guestGet(`/discovery/spaces?${query}&limit=1&offset=${offset}`)).json().data;
+      if (page.length === 0) return ids;
+      ids.push(...page.map((space: { id: string }) => space.id));
+    }
+  }
+  const seed = async (id: string, columns: Partial<typeof spaces.$inferInsert>) => {
+    await seedSpace(id);
+    await db.update(spaces).set(columns).where(eq(spaces.id, id));
+  };
+
+  it("goes by how many people zapped, then the sats, then the score", async () => {
+    await seed("busy", { discoveryScore: 900, messagesLast24h: 500 });
+    await seed("one-payer", { discoveryScore: 100, zapCount24h: 1, zapSats24h: 1_000_000 });
+    await seed("four-payers", { discoveryScore: 50, zapCount24h: 4, zapSats24h: 84 });
+    await seed("four-more", { discoveryScore: 10, zapCount24h: 4, zapSats24h: 400 });
+    expect(await pages("sort=trending&by=zaps")).toEqual(["four-more", "four-payers", "one-payer", "busy"]);
+    expect(await pages("sort=trending")).toEqual(["busy", "one-payer", "four-payers", "four-more"]);
+  });
+
+  it("goes by who took part, more than by how much was written", async () => {
+    await seed("zapped", { discoveryScore: 900, zapCount24h: 9 });
+    await seed("one-writer", { discoveryScore: 200, activeMembers24h: 1, messagesLast24h: 40 });
+    await seed("ten-people", { discoveryScore: 100, activeMembers24h: 10, messagesLast24h: 10 });
+    expect(await pages("sort=trending&by=activity")).toEqual(["ten-people", "one-writer", "zapped"]);
+  });
+
+  it("goes by when a space was listed, however old it is", async () => {
+    const day = 86_400_000;
+    const now = Date.now();
+    await seed("old, listed today", { createdAt: now - 400 * day, listedAt: new Date(now) });
+    await seed("young", { createdAt: now - 3 * day, listedAt: new Date(now - 2 * day) });
+    await seed("no date", { createdAt: now - 1 * day, listedAt: null });
+    expect(await pages("sort=newest")).toEqual(["old, listed today", "no date", "young"]);
+  });
+
+  it("puts the larger of two equal ones first, in every order", async () => {
+    await seed("a", { memberCount: 3, createdAt: 5 });
+    await seed("b", { memberCount: 30, createdAt: 5 });
+    for (const sort of ["trending", "trending&by=zaps", "trending&by=activity", "newest", "popular"]) {
+      expect(await pages(`sort=${sort}`)).toEqual(["b", "a"]);
+    }
+  });
+
+  it("refuses an order it does not know", async () => {
+    expect((await guestGet("/discovery/spaces?sort=trending&by=fame")).statusCode).toBe(400);
+  });
+});
+
 describe("GET /discovery/spaces/music", () => {
   it("is readable by a signed-out guest", async () => {
     const res = await guestGet("/discovery/spaces/music");
@@ -287,6 +340,20 @@ describe("GET /discovery/spaces/music", () => {
 
     const { tracks } = (await guestGet("/discovery/spaces/music")).json().data;
     expect(tracks[0].space.id).toBe("big-room");
+  });
+
+  it("leaves room for others when one member uploads a lot, in either order", async () => {
+    await seedSpace("scene-room", { creator: LUNA.pubkey });
+    await db.insert(spaceMembers).values({ spaceId: "scene-room", pubkey: MARCUS.pubkey });
+    const now = Math.floor(Date.now() / 1000);
+    for (let i = 0; i < 8; i++) await seedMusicEvent({ pubkey: LUNA.pubkey, kind: 31683, createdAt: now - i });
+    const other = await seedMusicEvent({ pubkey: MARCUS.pubkey, kind: 31683, createdAt: now - 9000 });
+
+    for (const sort of ["recent", "trending"]) {
+      const { tracks } = (await guestGet(`/discovery/spaces/music?limit=5&sort=${sort}`)).json().data;
+      expect(tracks, sort).toHaveLength(5);
+      expect(tracks[3].id, sort).toBe(other);
+    }
   });
 
   it("orders by recency and honours limit", async () => {

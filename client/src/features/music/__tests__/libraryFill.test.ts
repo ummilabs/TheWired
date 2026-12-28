@@ -4,7 +4,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const h = vi.hoisted(() => ({
   open: new Set<string>(),
-  calls: [] as Array<{ id: string; onEOSE?: (info: { reason: string }) => void }>,
+  calls: [] as Array<{ id: string; relayUrls?: string[]; onEOSE?: (info: { reason: string }) => void }>,
+  reason: "all-eose",
 }));
 
 vi.mock("@/store", async () => {
@@ -20,19 +21,21 @@ vi.mock("@/lib/nostr/subscriptionManager", () => ({
       return id;
     },
     close: (id: string) => h.open.delete(id),
-    subscribeOnce: () => {
+    subscribeOnce: ({ relayUrls }: { relayUrls?: string[] }) => {
       // Auto-closes on every path (see subscriptionManager.subscribeOnce).
-      h.calls.push({ id: `once-${h.calls.length}` });
-      return Promise.resolve({ reason: "all-eose" });
+      h.calls.push({ id: `once-${h.calls.length}`, relayUrls });
+      return Promise.resolve({ reason: h.reason });
     },
   },
 }));
 
+import { APP_RELAY } from "@/lib/nostr/constants";
 import { fetchMissingLibraryItems, resetLibraryFill } from "../libraryFill";
 
 beforeEach(() => {
   h.open.clear();
   h.calls = [];
+  h.reason = "all-eose";
   resetLibraryFill();
 });
 
@@ -44,5 +47,19 @@ describe("library fill", () => {
     expect(h.calls).toHaveLength(1);
     for (const c of h.calls) c.onEOSE?.({ reason: "all-eose" });
     expect(h.open.size).toBe(0);
+  });
+
+  it("asks only the app relay: a missing release may be a private one", () => {
+    fetchMissingLibraryItems([`31683:${"c".repeat(64)}:one`]);
+    expect(h.calls.map((c) => c.relayUrls)).toEqual([[APP_RELAY]]);
+  });
+
+  it("asks again when the relay did not answer", async () => {
+    const a = `31683:${"c".repeat(64)}:one`;
+    h.reason = "timeout";
+    fetchMissingLibraryItems([a]);
+    await Promise.resolve();
+    fetchMissingLibraryItems([a]);
+    expect(h.calls).toHaveLength(2);
   });
 });

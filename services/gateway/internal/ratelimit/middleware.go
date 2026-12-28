@@ -3,7 +3,7 @@ package ratelimit
 import (
 	"fmt"
 	"log"
-	"net"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -15,21 +15,6 @@ import (
 // the read budget, not the much smaller write budget (#122).
 var readOverrides = map[string]bool{
 	"POST /api/profiles/batch": true,
-}
-
-// clientIP returns the rate-limit key IP for an unauthenticated request. XFF only
-// reaches here from a trusted proxy (untrusted XFF is stripped upstream); take the
-// RIGHTMOST entry (the hop the trusted proxy vouches for), and strip the ephemeral
-// port from a direct RemoteAddr so one client isn't N separate buckets (#109).
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[len(parts)-1])
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
 }
 
 // mediaPrefixes are the play-time lookups that get the dedicated "media"
@@ -91,12 +76,12 @@ func isReportIntake(r *http.Request) bool {
 	return r.Method == http.MethodPost && strings.TrimRight(r.URL.Path, "/") == "/api/reports"
 }
 
+func setRetryAfter(w http.ResponseWriter, wait time.Duration) {
+	w.Header().Set("Retry-After", fmt.Sprintf("%d", max(int64(math.Ceil(wait.Seconds())), 1)))
+}
+
 func writeTooMany(w http.ResponseWriter, result AllowResult, code string) {
-	retryAfter := int64(time.Until(result.ResetAt).Seconds())
-	if retryAfter < 1 {
-		retryAfter = 1
-	}
-	w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
+	setRetryAfter(w, time.Until(result.ResetAt))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusTooManyRequests)
 	w.Write([]byte(`{"error":"rate limit exceeded","code":"` + code + `"}`))
@@ -108,33 +93,17 @@ func writeUnavailable(w http.ResponseWriter) {
 	w.Write([]byte(`{"error":"service temporarily unavailable","code":"SERVICE_UNAVAILABLE"}`))
 }
 
-// RateLimitMiddleware applies the per-IP floor and then per-pubkey rate
-// limiting. `failOpen` controls the behavior on a Redis error: true (default)
+// RateLimitMiddleware applies per-pubkey rate limiting (by client address for
+// an anonymous caller). The per-IP ceiling over all callers is IPLimit, which
+// runs before authentication. `failOpen` controls the behavior on a Redis error: true (default)
 // lets the request through so a cache blip can't 503 the whole API; false
 // returns 503 (#67).
 func RateLimitMiddleware(limiter *Limiter, failOpen bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := clientIP(r)
 		pubkey := r.Header.Get("X-Auth-Pubkey")
 		anonymous := pubkey == ""
 		if anonymous {
-			pubkey = "anon:" + ip
-		}
-
-		// Per-IP ceiling first: it is independent of who the caller claims to
-		// be, so rotating keys cannot multiply the budget.
-		ipResult, err := limiter.AllowIP(r.Context(), ip)
-		if err != nil {
-			log.Printf("IP rate limiter error (fail-open=%v): %v", failOpen, err)
-			metrics.RateLimitStoreError(metrics.BucketIP, failOpen)
-			if !failOpen {
-				writeUnavailable(w)
-				return
-			}
-		} else if !ipResult.Allowed {
-			metrics.RateLimitRejection(metrics.BucketIP)
-			writeTooMany(w, ipResult, "IP_RATE_LIMITED")
-			return
+			pubkey = "anon:" + clientBucket(r)
 		}
 
 		category := classify(r.Method, r.URL.Path)

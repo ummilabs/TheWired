@@ -6,6 +6,7 @@ import { ownBlossomOrigin } from "@/lib/api/blossom";
 import { fetchAuthorServers } from "@/lib/media/authorServers";
 import { isUnsafeHost } from "@/lib/security/ssrfGuard";
 import { parseDim } from "@/lib/media/mediaDims";
+import { loadSettings } from "@/features/settings/appSettingsStore";
 import {
   CHAT_IMAGE_PLACEHOLDER,
   CHAT_VIDEO_PLACEHOLDER,
@@ -135,7 +136,7 @@ export function DMFileAttachment({ meta, author, isMe, autoLoad }: DMFileAttachm
   };
 
   useEffect(() => {
-    if ((autoLoad || isMe) && small && state.status === "idle") load();
+    if ((autoLoad || isMe) && loadSettings().autoLoadMedia && small && state.status === "idle") load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meta.x]);
 

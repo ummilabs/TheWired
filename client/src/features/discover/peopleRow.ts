@@ -28,9 +28,9 @@ export function handleFor(nip05: string | null, name: string): string | null {
 }
 
 /**
- * On nostr the handle IS the verification — a nip05 is a name that resolves
- * at a domain, nothing more — so the trust mark is the domain, in the mono
- * id voice, never a platform check icon. It only earns its place where it
+ * On nostr a handle its domain confirms IS the verification, nothing more, so
+ * the trust mark is the domain, in the mono id voice. Only for a confirmed
+ * one: a claim vouches for nothing. It only earns its place where it
  * says something: browse is verified-only (the header states it) → never; a
  * handle line that already prints an "@domain" → never. Otherwise the domain
  * is the only thing on the row that vouches for the name.

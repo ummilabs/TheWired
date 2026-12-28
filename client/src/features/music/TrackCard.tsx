@@ -13,9 +13,6 @@ import { getTrackImage } from "./trackImage";
 import { useResolvedArtist, resolveArtistDetailTarget } from "./useResolvedArtist";
 import { Artwork } from "./Artwork";
 import { SpaceTag } from "./SpaceTag";
-import { publishExisting } from "@/lib/nostr/publish";
-import { getEvent } from "@/lib/db/eventStore";
-import { removeLocalEventId } from "@/lib/db/musicStore";
 
 interface TrackCardProps {
   track: MusicTrack;
@@ -47,7 +44,6 @@ export const TrackCard = memo(function TrackCard({
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [publishing, setPublishing] = useState(false);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
 
   const handleClick = () => {
@@ -59,20 +55,6 @@ export const TrackCard = memo(function TrackCard({
       playQueue(queueTracks, queueIndex);
     } else {
       play(track.addressableId);
-    }
-  };
-
-  const handlePublish = async () => {
-    setMenuOpen(false);
-    setPublishing(true);
-    try {
-      const event = await getEvent(track.eventId);
-      if (event) {
-        await publishExisting(event);
-        await removeLocalEventId(event.id);
-      }
-    } finally {
-      setPublishing(false);
     }
   };
 
@@ -212,8 +194,6 @@ export const TrackCard = memo(function TrackCard({
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
         onEdit={() => setEditOpen(true)}
-        onPublish={handlePublish}
-        publishing={publishing}
         anchorRef={menuBtnRef}
       />
 

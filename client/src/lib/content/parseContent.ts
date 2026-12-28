@@ -13,8 +13,9 @@ import {
   type ImetaMap,
   type MediaEventContext,
 } from "@/lib/media/eventMedia";
-import { isOwnBlobUrl } from "@ishtarservices/core";
+import { httpUrl, isOwnBlobUrl } from "@ishtarservices/core";
 import { ownBlossomOrigin } from "@/lib/api/blossom";
+import { isSafeRelayUrl } from "@/lib/security/ssrfGuard";
 
 /** Load-error fallback sources carried with a media segment
  *  (docs/MEDIA_STORAGE.md §5): imeta `fallback` URLs and the author, whose
@@ -62,6 +63,13 @@ export type ContentSegment =
    */
   | { type: "link"; url: string; label: ContentSegment[]; host: string; path?: string };
 
+/** The relays one post may name for what it refers to: for one reference, and
+ *  for all of them together. Everybody who sees the post dials them. */
+export const MAX_REF_HINTS = 3;
+const MAX_POST_HINTS = 6;
+/** Lets the ones through that still fit in. */
+type TakeHints = (relays?: string[]) => string[] | undefined;
+
 const INVITE_RE = /\/invite\/([A-Za-z0-9_-]+)(?:\/([A-Za-z0-9_-]+))?/;
 /** Matches a full invite URL (localhost or any domain) embedded in text. What
  *  comes before "/invite/" is bounded: a text that is nothing but "http://a"
@@ -88,9 +96,8 @@ function buildEmojiMap(emojiTags?: string[][]): Map<string, string> | null {
   if (!emojiTags || emojiTags.length === 0) return null;
   const map = new Map<string, string>();
   for (const tag of emojiTags) {
-    if (tag[0] === "emoji" && tag[1] && tag[2]) {
-      map.set(tag[1], tag[2]);
-    }
+    const url = httpUrl(tag[2]);
+    if (tag[0] === "emoji" && tag[1] && url) map.set(tag[1], url);
   }
   return map.size > 0 ? map : null;
 }
@@ -200,17 +207,17 @@ function extractInviteLinks(segments: ContentSegment[]): ContentSegment[] {
  * embedded card everywhere a ref does; profile, space and music links open in
  * the app.
  */
-function platformSegment(link: PlatformLink, url: string): ContentSegment {
+function platformSegment(link: PlatformLink, url: string, hints: TakeHints): ContentSegment {
   switch (link.type) {
     case "event":
-      return { type: "event-ref", id: link.id, relays: link.relays, author: link.author, kind: link.kind };
+      return { type: "event-ref", id: link.id, relays: hints(link.relays), author: link.author, kind: link.kind };
     case "address":
       return {
         type: "addr-ref",
         identifier: link.identifier,
         pubkey: link.pubkey,
         kind: link.kind,
-        relays: link.relays,
+        relays: hints(link.relays),
       };
     case "invite":
       return link.spaceId
@@ -269,7 +276,13 @@ export function contentParser(
 ): (content: string) => ContentSegment[] {
   const imeta = imetaByUrl(event?.tags);
   const emojiMap = buildEmojiMap(emojiTags);
-  return (content) => parsePiece(content, event, imeta, emojiMap);
+  const named = new Set<string>();
+  const hints: TakeHints = (relays) =>
+    relays
+      ?.filter((url) => isSafeRelayUrl(url))
+      .slice(0, MAX_REF_HINTS)
+      .filter((url) => named.has(url) || (named.size < MAX_POST_HINTS && named.add(url)));
+  return (content) => parsePiece(content, event, imeta, emojiMap, hints);
 }
 
 function parsePiece(
@@ -277,6 +290,7 @@ function parsePiece(
   event: MediaEventContext | undefined,
   imeta: ImetaMap,
   emojiMap: Map<string, string> | null,
+  hints: TakeHints,
 ): ContentSegment[] {
   const segments: ContentSegment[] = [];
 
@@ -294,13 +308,13 @@ function parsePiece(
             identifier: ptr.identifier,
             pubkey: ptr.pubkey,
             kind: ptr.kind,
-            relays: ptr.relays,
+            relays: hints(ptr.relays),
           });
         } else if (isEventPointer(ptr)) {
           segments.push({
             type: "event-ref",
             id: ptr.id,
-            relays: ptr.relays,
+            relays: hints(ptr.relays),
             author: ptr.author,
             kind: ptr.kind,
           });
@@ -322,7 +336,7 @@ function parsePiece(
         const url = token.url;
         const own = parsePlatformLink(url);
         if (own) {
-          segments.push(platformSegment(own, url));
+          segments.push(platformSegment(own, url, hints));
           break;
         }
         const info = imetaFor(imeta, url);

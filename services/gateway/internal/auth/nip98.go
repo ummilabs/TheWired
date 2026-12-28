@@ -12,6 +12,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 
 	"github.com/thewired/gateway/internal/metrics"
+	"github.com/thewired/gateway/internal/requrl"
 )
 
 // NostrEvent represents a NIP-98 auth event (kind 27235)
@@ -40,8 +41,10 @@ func verifyErr(reason string, err error) error {
 	return &VerifyError{Reason: reason, err: err}
 }
 
-// VerifyNIP98 verifies a NIP-98 auth event
-func VerifyNIP98(event *NostrEvent, expectedURL, expectedMethod string) error {
+// VerifyNIP98 verifies a NIP-98 auth event against the request it came with.
+// The `u` tag has to name target (see requrl.Target.Match for what counts as
+// the same URL).
+func VerifyNIP98(event *NostrEvent, target requrl.Target, expectedMethod string) error {
 	// Check kind
 	if event.Kind != 27235 {
 		return verifyErr(metrics.AuthWrongKind, fmt.Errorf("invalid kind: expected 27235, got %d", event.Kind))
@@ -55,8 +58,8 @@ func VerifyNIP98(event *NostrEvent, expectedURL, expectedMethod string) error {
 
 	// Check u tag (URL)
 	urlTag := getTagValue(event.Tags, "u")
-	if urlTag != expectedURL {
-		return verifyErr(metrics.AuthURLMismatch, fmt.Errorf("URL mismatch: expected %s, got %s", expectedURL, urlTag))
+	if _, ok := target.Match(urlTag); !ok {
+		return verifyErr(metrics.AuthURLMismatch, fmt.Errorf("URL mismatch: expected %s, got %q", target, urlTag))
 	}
 
 	// Check method tag

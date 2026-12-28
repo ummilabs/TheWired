@@ -59,6 +59,18 @@ function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> 
   ]);
 }
 
+/** Whatever a request fails with is the bunker's no, except where nostr-tools
+ *  itself gave up. Tell those apart by `name`, so that nobody else has to know
+ *  its words: `SignerUnreachable` (the person was not asked) and `SignerSilent`
+ *  (asked, but no answer in time). */
+export function nameFailure(err: unknown): never {
+  if (err instanceof Error) {
+    if (/^nostr-tools\/nip46: (failed to send|.* was closed)/.test(err.message)) err.name = "SignerUnreachable";
+    if (/^nostr-tools\/nip46: timeout/.test(err.message)) err.name = "SignerSilent";
+  }
+  throw err;
+}
+
 /**
  * NIP-46 remote signer ("bunker"). Wraps nostr-tools' `BunkerSigner`, which owns its
  * OWN relay pool — bunker traffic never touches our `relayManager`. The user's key
@@ -141,7 +153,7 @@ export class Nip46Signer implements NostrSigner {
   }
 
   async signEvent(unsigned: UnsignedEvent): Promise<NostrEvent> {
-    const signed = await this.bunker.signEvent(unsigned);
+    const signed = await this.bunker.signEvent(unsigned).catch(nameFailure);
     if (signed.pubkey !== this.userPubkey) {
       throw new Error("Bunker signed with an unexpected key.");
     }

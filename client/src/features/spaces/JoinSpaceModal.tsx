@@ -12,6 +12,7 @@ import { ApiRequestError } from "../../lib/api/client";
 import { useSpace } from "./useSpace";
 import { OnboardingFlow } from "./OnboardingFlow";
 import { BOOTSTRAP_RELAYS } from "../../lib/nostr/constants";
+import { relayManager } from "../../lib/nostr/relayManager";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { setSidebarMode } from "../../store/slices/uiSlice";
 import { setOnboardingPending } from "../../store/slices/spaceConfigSlice";
@@ -148,6 +149,9 @@ function JoinSpaceModalInner({ open, onClose, initialCode, onImportInstead }: Jo
       // The redeem response names the creator; older backends only had it on
       // the public invite preview.
       const creator = spaceData?.creatorPubkey ?? invite.createdBy ?? "";
+      const hostRelay = spaceData?.hostRelay || BOOTSTRAP_RELAYS[0];
+      // The person wants to be there, so a sign-in they declined is asked again.
+      relayManager.signIn(hostRelay);
       joinSpace({
         id: invite.spaceId,
         name: spaceData?.name ?? "Space",
@@ -158,7 +162,7 @@ function JoinSpaceModalInner({ open, onClose, initialCode, onImportInstead }: Jo
         adminPubkeys: creator ? [creator] : [],
         memberPubkeys: [myPubkey],
         feedPubkeys: [],
-        hostRelay: BOOTSTRAP_RELAYS[0],
+        hostRelay,
         isPrivate: false,
         listed: spaceData?.listed,
         createdAt: Math.floor(Date.now() / 1000),

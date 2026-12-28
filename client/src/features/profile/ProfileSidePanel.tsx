@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useAppSelector } from "@/store/hooks";
 import { Avatar } from "@/components/ui/Avatar";
+import { notePerson } from "@/lib/nostr/dmPlacement";
 import { useProfile } from "./useProfile";
 import { useFollowData } from "./useFollowData";
 import { useMutualFollow } from "./useMutualFollow";
@@ -69,7 +70,10 @@ export function ProfileSidePanel() {
       {/* Quick actions */}
       <div className="flex gap-2">
         <button
-          onClick={() => navigate(`/dm/${pubkey}`)}
+          onClick={() => {
+            notePerson(pubkey);
+            navigate(`/dm/${pubkey}`);
+          }}
           className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-surface py-2 text-xs text-soft transition-colors hover:bg-surface-hover hover:text-heading"
         >
           <MessageCircle size={13} />

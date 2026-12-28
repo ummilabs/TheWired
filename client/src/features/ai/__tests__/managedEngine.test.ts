@@ -45,6 +45,8 @@ vi.mock("../engine/httpFetch", () => ({
 
 import { store } from "@/store";
 import { resetManagedEngine, setPrefs } from "@/store/slices/aiSlice";
+import { FEATURE_AI, setFeatureEnabled } from "@/store/slices/featuresSlice";
+import { login, logout } from "@/store/slices/identitySlice";
 import { DEFAULT_AI_PREFS } from "../aiPrefs";
 import {
   getDefaultProviderAndModel,
@@ -70,8 +72,8 @@ import {
   startManagedEngine,
   stopManagedEngine,
   teardownManagedEngine,
-  toManagedError,
 } from "../engine/managedEngine";
+import { toManagedError } from "../engine/ipcFetch";
 
 const MODEL = "qwen2.5-1.5b-instruct-q4";
 const BIG = "qwen3-8b-q4";
@@ -267,6 +269,8 @@ beforeEach(async () => {
   resetLLMManager();
   store.dispatch(resetManagedEngine());
   store.dispatch(setPrefs(DEFAULT_AI_PREFS));
+  store.dispatch(login({ pubkey: "me", signerType: "nip07" }));
+  store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: true }));
   await loadProvidersForAccount("me");
 });
 
@@ -299,6 +303,18 @@ describe("web build (no native side)", () => {
 });
 
 describe("init", () => {
+  // It is called when the account's providers have been read, which can take a
+  // while: the teardown may have been by then.
+  it.each([
+    ["the account has logged out", () => logout()],
+    ["the feature is off", () => setFeatureEnabled({ feature: FEATURE_AI, enabled: false })],
+  ])("does nothing any more when %s", async (_why, meanwhile) => {
+    store.dispatch(meanwhile());
+    await initManagedEngine();
+    expect(h.invoke).not.toHaveBeenCalled();
+    expect(getProvider(MANAGED_PROVIDER_ID)).toBeUndefined();
+  });
+
   it("mirrors hardware, catalogue and status into the slice in app-side field names", async () => {
     await initManagedEngine();
     expect(managed().hardware).toMatchObject({
@@ -788,6 +804,94 @@ describe("two models, one engine", () => {
     });
     await expect(ensureManagedRunning(MODEL)).rejects.toMatchObject({ code: "model_mismatch" });
     expect(starts()).toHaveLength(3);
+  });
+});
+
+describe("somebody waits for a model to load", () => {
+  const HI = [{ role: "user" as const, content: "hi" }];
+  const chat = (model: string, signal: AbortSignal) =>
+    collect(managedProvider.chat(HI, { model, stream: true, signal }));
+
+  /** The next start takes until the native side gives it up. */
+  function slowStart(): () => void {
+    let giveUp = () => {};
+    backend.startGate = new Promise<void>((_resolve, reject) => {
+      giveUp = () => reject({ code: "cancelled", message: "Cancelled." });
+    });
+    return () => giveUp();
+  }
+
+  beforeEach(async () => {
+    backend.models = [rawModel(MODEL, { installed: true }), rawModel(BIG, { installed: true })];
+    await initManagedEngine();
+  });
+
+  it("logging out starts nothing for the chat that was next in line", async () => {
+    const giveUp = slowStart();
+    const turns = new AbortController();
+    const chats = [chat(MODEL, turns.signal), chat(BIG, turns.signal)];
+    await flush();
+    expect(starts()).toEqual([MODEL]);
+
+    // As the assistant ends with the account: turns first, then the engine.
+    turns.abort();
+    teardownManagedEngine();
+    giveUp();
+    for (const chunks of await Promise.all(chats)) {
+      expect(chunks).toEqual([{ type: "error", message: expect.stringContaining("Cancelled.") }]);
+    }
+    await flush();
+    expect(starts()).toEqual([MODEL]);
+    expect(backend.requests).toEqual([]);
+  });
+
+  it("nor for the Start button in Settings", async () => {
+    const giveUp = slowStart();
+    const first = startManagedEngine(MODEL);
+    const next = startManagedEngine(BIG);
+    await flush();
+    teardownManagedEngine();
+    giveUp();
+    expect(await Promise.all([first, next])).toEqual([false, false]);
+    expect(starts()).toEqual([MODEL]);
+  });
+
+  it.each([
+    ["the model it asked for", MODEL],
+    ["the model of another chat", BIG],
+  ])("Stop ends a chat at once while %s is loading, and leaves the loading alone", async (_what, model) => {
+    let loaded = () => {};
+    backend.startGate = new Promise<void>((resolve) => (loaded = resolve));
+    const other = chat(MODEL, new AbortController().signal);
+    await flush();
+    const turn = new AbortController();
+    let ended: ChatChunk[] | null = null;
+    void chat(model, turn.signal).then((chunks) => (ended = chunks));
+    await flush();
+    turn.abort();
+    await flush();
+    expect(ended).toEqual([{ type: "error", message: expect.stringContaining("Cancelled.") }]);
+
+    h.sse = ["[DONE]"];
+    loaded();
+    expect(await other).toEqual([{ type: "done", finishReason: undefined }]);
+    expect(starts()).toEqual([MODEL]);
+    expect(commands()).not.toContain("llm_server_stop");
+  });
+
+  it("Stop works for the chat that started the loading too", async () => {
+    let loaded = () => {};
+    backend.startGate = new Promise<void>((resolve) => (loaded = resolve));
+    const turn = new AbortController();
+    const stopped = chat(MODEL, turn.signal);
+    await flush();
+    turn.abort();
+    expect(await stopped).toEqual([{ type: "error", message: expect.stringContaining("Cancelled.") }]);
+    // The model is there for the next question.
+    loaded();
+    await flush();
+    expect(managed().status?.phase).toBe("running");
+    expect(backend.requests).toEqual([]);
   });
 });
 

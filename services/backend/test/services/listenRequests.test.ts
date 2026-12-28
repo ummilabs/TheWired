@@ -5,8 +5,8 @@
  * requester from re-asking after a decline or flooding owners. These pin the
  * gates that decide what reaches an owner's inbox.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
+import { eq } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { musicProposals } from "../../src/db/schema/proposals.js";
 import {
@@ -15,6 +15,7 @@ import {
   MAX_OPEN_ACCESS_REQUESTS,
 } from "../../src/services/proposalService.js";
 import { nanoid } from "../../src/lib/id.js";
+import { getRedis } from "../../src/lib/redis.js";
 import {
   ensureRelayEventsTable,
   insertMusicEvent,
@@ -209,29 +210,93 @@ describe("asking again after a decline", () => {
   });
 });
 
-describe("per-requester open cap", () => {
-  it(`drops request ${MAX_OPEN_ACCESS_REQUESTS + 1}`, async () => {
-    for (let i = 0; i < MAX_OPEN_ACCESS_REQUESTS; i++) {
-      await db.insert(musicProposals).values({
+describe("a request its sender has deleted", () => {
+  const d = `req-${SLUG}-withdrawn`;
+  const addressableId = `31685:${MARCUS.pubkey}:${d}`;
+  const withdraw = (deletedAt = now()) =>
+    proposalService.withdraw(MARCUS.pubkey, { addresses: [addressableId], eventIds: [] }, deletedAt);
+
+  afterEach(() => getRedis().flushall());
+
+  it("is gone, and one that was still open can be sent again", async () => {
+    const t = now();
+    await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), d, createdAt: t - 60 }));
+    await withdraw(t - 30);
+    expect(await rowsFrom(MARCUS.pubkey)).toHaveLength(0);
+    await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), d, createdAt: t }));
+    expect(await rowsFrom(MARCUS.pubkey)).toHaveLength(1);
+  });
+
+  it("does not shorten the wait after a decline", async () => {
+    const t = now();
+    await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), d, createdAt: t - 60 }));
+    await setStatus(addressableId, "rejected", t - 30);
+    await withdraw();
+    expect(await rowsFrom(MARCUS.pubkey)).toHaveLength(0);
+
+    // Neither the same d-tag nor a fresh one gets through, for the time left.
+    await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), d, createdAt: t + 1 }));
+    await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK) }));
+    expect(await rowsFrom(MARCUS.pubkey)).toHaveLength(0);
+    const waits = `listen_request_waits:${MARCUS.pubkey}`;
+    expect(await getRedis().hgetall(waits)).toEqual({
+      [trackRef(PRIVATE_TRACK)]: String(t - 30 + ACCESS_REQUEST_COOLDOWN_SEC),
+    });
+    expect(await getRedis().ttl(waits)).toBeGreaterThan(ACCESS_REQUEST_COOLDOWN_SEC - 60);
+
+    // Another track, and another person, are not held back.
+    await proposalService.indexProposal(requestEvent({ target: `33123:${LUNA.pubkey}:${PRIVATE_PROJECT}` }));
+    expect(await rowsFrom(MARCUS.pubkey)).toHaveLength(1);
+    await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), proposer: ZARA.pubkey }));
+    expect(await rowsFrom(ZARA.pubkey)).toHaveLength(1);
+
+    // Once the time is over they may ask again.
+    await getRedis().hset(waits, trackRef(PRIVATE_TRACK), now());
+    await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK) }));
+    expect(await rowsFrom(MARCUS.pubkey)).toHaveLength(2);
+  });
+
+  it("leaves no wait behind once the cooldown is over", async () => {
+    const t = now();
+    const longAgo = t - ACCESS_REQUEST_COOLDOWN_SEC - 120;
+    await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), d, createdAt: longAgo }));
+    await setStatus(addressableId, "rejected", longAgo);
+    await withdraw();
+    expect(await getRedis().keys("listen_request_waits:*")).toEqual([]);
+  });
+});
+
+describe("open requests of one person", () => {
+  async function askFor(owner: string, count: number) {
+    await db.insert(musicProposals).values(
+      Array.from({ length: count }, (_, i) => ({
         id: nanoid(16),
         proposalId: `req-cap-${i}`,
-        addressableId: `31685:${ZARA.pubkey}:req-cap-${i}`,
-        targetAlbum: `31683:${MARCUS.pubkey}:cap-${i}`,
+        addressableId: `31685:${ZARA.pubkey}:req-cap-${owner}-${i}`,
+        targetAlbum: `31683:${owner}:cap-${i}`,
         proposerPubkey: ZARA.pubkey,
-        ownerPubkey: MARCUS.pubkey,
+        ownerPubkey: owner,
         title: "listen request",
         changes: [{ type: "grant_access", role: "viewer" }],
         status: "open",
         eventId: nanoid(16),
         createdAt: now(),
-      });
-    }
+      })),
+    );
+  }
+  const askedForTrack = async () => {
     await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), proposer: ZARA.pubkey }));
-    const toLuna = await db
-      .select()
-      .from(musicProposals)
-      .where(and(eq(musicProposals.proposerPubkey, ZARA.pubkey), eq(musicProposals.ownerPubkey, LUNA.pubkey)));
-    expect(toLuna).toHaveLength(0);
+    return (await rowsFrom(ZARA.pubkey)).some((r) => r.targetAlbum === trackRef(PRIVATE_TRACK));
+  };
+
+  it(`stop at ${MAX_OPEN_ACCESS_REQUESTS} with one artist`, async () => {
+    await askFor(LUNA.pubkey, MAX_OPEN_ACCESS_REQUESTS);
+    expect(await askedForTrack()).toBe(false);
+  });
+
+  it("to artists who never answered do not count against another artist", async () => {
+    await askFor(MARCUS.pubkey, MAX_OPEN_ACCESS_REQUESTS);
+    expect(await askedForTrack()).toBe(true);
   });
 });
 

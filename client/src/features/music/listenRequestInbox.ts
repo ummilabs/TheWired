@@ -1,5 +1,4 @@
 import type { MusicProposal } from "@/types/music";
-import type { MuteEntry } from "@/store/slices/identitySlice";
 import { isListenRequest } from "./listenRequestWire";
 
 /**
@@ -31,13 +30,6 @@ export interface ListenRequestRelease {
 
 export function listenRequestKey(proposerPubkey: string, targetRef: string): string {
   return `${proposerPubkey}|${targetRef}`;
-}
-
-/** Pubkeys on the user's mute list. */
-export function mutedPubkeys(muteList: readonly MuteEntry[]): Set<string> {
-  const out = new Set<string>();
-  for (const m of muteList) if (m.type === "pubkey" && m.value) out.add(m.value);
-  return out;
 }
 
 /**

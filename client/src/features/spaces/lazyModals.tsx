@@ -18,6 +18,12 @@ export const SpaceSettingsModal = lazyModal(
   "space-settings",
 );
 
+/** A space's welcome and questions, opened from the banner in the space. */
+export const OnboardingFlow = lazyModal(
+  () => import("./OnboardingFlow").then((m) => ({ default: m.OnboardingFlow })),
+  "space-onboarding",
+);
+
 export const InviteGenerateModal = lazyModal(
   () => import("./InviteGenerateModal").then((m) => ({ default: m.InviteGenerateModal })),
   "invite-generate",

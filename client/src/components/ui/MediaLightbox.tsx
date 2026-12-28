@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { useEscapeLayer, useModalFocus } from "./layer";
+import { withModalBoundary } from "./withModalBoundary";
 
 type MediaLightboxProps =
   | { src: string; srcs?: undefined; startIndex?: undefined; alt?: string; onClose: () => void }
@@ -37,15 +38,7 @@ export function downloadMedia(url: string, filename?: string) {
     });
 }
 
-/**
- * Fullscreen image lightbox overlay.
- * Click backdrop or press Escape to close. Scroll/pinch to zoom.
- * Images are fit-to-screen by default; zoom scales from there.
- *
- * Accepts either a single `src` or a gallery (`srcs` + optional `startIndex`).
- * In gallery mode, ←/→ keys and on-screen chevrons navigate (clamped, no wrap).
- */
-export function MediaLightbox(props: MediaLightboxProps) {
+function MediaLightboxInner(props: MediaLightboxProps) {
   const { alt, onClose } = props;
   const list = props.srcs ?? [props.src!];
   const [index, setIndex] = useState(props.startIndex ?? 0);
@@ -281,3 +274,13 @@ export function MediaLightbox(props: MediaLightboxProps) {
     document.body,
   );
 }
+
+/**
+ * Fullscreen image lightbox overlay.
+ * Click backdrop or press Escape to close. Scroll/pinch to zoom.
+ * Images are fit-to-screen by default; zoom scales from there.
+ *
+ * Accepts either a single `src` or a gallery (`srcs` + optional `startIndex`).
+ * In gallery mode, ←/→ keys and on-screen chevrons navigate (clamped, no wrap).
+ */
+export const MediaLightbox = withModalBoundary(MediaLightboxInner, "media-lightbox");

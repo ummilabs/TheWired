@@ -17,25 +17,17 @@ export interface WalletEntry {
   lastError: string | null;
 }
 
-interface ZapTotal {
-  msat: number;
-  count: number;
-}
-
 interface WalletState {
   /** All wallets connected for the active account, keyed by id. */
   wallets: Record<string, WalletEntry>;
   /** Pre-selection for the ZapModal picker. ZapModal also falls back to the first
    *  connected wallet if the default is missing or offline. */
   defaultWalletId: string | null;
-  /** Per-event zap totals, shared across surfaces (filled by useZapTotals). */
-  zapTotals: Record<string, ZapTotal>;
 }
 
 const initialState: WalletState = {
   wallets: {},
   defaultWalletId: null,
-  zapTotals: {},
 };
 
 export const walletSlice = createSlice({
@@ -79,15 +71,6 @@ export const walletSlice = createSlice({
       state.wallets = {};
       state.defaultWalletId = null;
     },
-    setZapTotal(
-      state,
-      action: PayloadAction<{ eventId: string; msat: number; count: number }>,
-    ) {
-      state.zapTotals[action.payload.eventId] = {
-        msat: action.payload.msat,
-        count: action.payload.count,
-      };
-    },
   },
 });
 
@@ -97,5 +80,4 @@ export const {
   removeWalletEntry,
   setDefaultWalletId,
   clearWallets,
-  setZapTotal,
 } = walletSlice.actions;

@@ -22,7 +22,12 @@ import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { config } from "../../src/config.js";
 import { clearBlobAccessCache } from "../../src/services/blobAccess.js";
-import { ensureRelayEventsTable, insertMusicEvent, deleteRelayEventsBySlugPrefix } from "../helpers/relayEvents.js";
+import {
+  ensureRelayEventsTable,
+  insertMusicEvent,
+  insertRelayEvent,
+  deleteRelayEventsBySlugPrefix,
+} from "../helpers/relayEvents.js";
 import { LUNA, MARCUS, SAGE, JAYDEE } from "../helpers/testUsers.js";
 
 let server: FastifyInstance;
@@ -33,6 +38,8 @@ const SHA_PRIVATE = "e".repeat(64); // cover of a private track
 const SHA_SPACE = "f".repeat(64); // cover of a space-exclusive track
 const SHA_PUBLIC = "ab".repeat(32); // cover of a public track
 const SHA_ALBUM = "cd".repeat(32); // cover of a private project (33123)
+const SHA_SEALED_AUDIO = "5a".repeat(32); // both files of a track whose details are encrypted
+const SHA_SEALED_COVER = "5c".repeat(32);
 
 async function seedCover(sha: string, owner: string) {
   await writeFile(join(BLOB_DIR, sha), Buffer.alloc(256, 7));
@@ -66,6 +73,15 @@ beforeAll(async () => {
     imageUrl: `${config.publicUrl}/${SHA_ALBUM}`, pTags: [["p", SAGE.pubkey, "", "collaborator"]],
   });
   await insertMusicEvent({ kind: 33123, pubkey: LUNA.pubkey, slug: `${SLUG}-album-public`, imageUrl: `${config.publicUrl}/${SHA_PUBLIC}` });
+  // What the app publishes for an encrypted release: a file's type and hash,
+  // no address (client musicEventBuilder.ts fileHashTags).
+  await insertRelayEvent({
+    id: "5e".repeat(32), pubkey: LUNA.pubkey, kind: 31683, created_at: 1700000000, sig: "0".repeat(128), content: "ciphertext",
+    tags: [
+      ["d", `${SLUG}-sealed`], ["title", "Private Track"], ["visibility", "private"], ["p", SAGE.pubkey, "", "collaborator"],
+      ["imeta", "m audio/flac", `x ${SHA_SEALED_AUDIO}`], ["imeta", "m image/*", `x ${SHA_SEALED_COVER}`],
+    ],
+  });
 });
 
 afterAll(async () => {
@@ -81,6 +97,8 @@ beforeEach(async () => {
   await seedCover(SHA_SPACE, LUNA.pubkey);
   await seedCover(SHA_PUBLIC, LUNA.pubkey);
   await seedCover(SHA_ALBUM, LUNA.pubkey);
+  await seedCover(SHA_SEALED_AUDIO, LUNA.pubkey);
+  await seedCover(SHA_SEALED_COVER, LUNA.pubkey);
 });
 
 const access = (path: string, viewer: string | null) =>
@@ -157,5 +175,20 @@ describe("cover tokens on /music/access (header-less image loaders)", () => {
     expect(member.statusCode).toBe(200);
     expect(member.json().data.cover).toMatchObject({ sha256: SHA_SPACE, gated: true });
     expect((await access(`${LUNA.pubkey}/${SLUG}-space`, SAGE.pubkey)).statusCode).toBe(404);
+  });
+});
+
+describe("the files of a release whose details are encrypted, named by type and hash alone", () => {
+  it("are for the author and the people on it, by address and by token", async () => {
+    for (const sha of [SHA_SEALED_AUDIO, SHA_SEALED_COVER]) {
+      expect((await getBlob(sha, LUNA.pubkey)).statusCode).toBe(200);
+      expect((await getBlob(sha, SAGE.pubkey)).statusCode).toBe(200);
+      expect((await getBlob(sha, JAYDEE.pubkey)).statusCode).toBe(404);
+      expect((await getBlob(sha, null)).statusCode).toBe(404);
+    }
+    const { data } = (await access(`${LUNA.pubkey}/${SLUG}-sealed`, SAGE.pubkey)).json();
+    expect(data).toMatchObject({ gated: true, sha256: SHA_SEALED_AUDIO, cover: { sha256: SHA_SEALED_COVER, gated: true } });
+    expect((await server.inject({ method: "GET", url: `/${SHA_SEALED_AUDIO}?tk=${data.token}` })).statusCode).toBe(200);
+    expect((await access(`${LUNA.pubkey}/${SLUG}-sealed`, JAYDEE.pubkey)).statusCode).toBe(404);
   });
 });

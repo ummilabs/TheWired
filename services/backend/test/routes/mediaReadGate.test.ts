@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, SAGE, ZARA, DECKARD, JAYDEE } from "../helpers/testUsers.js";
-import { png, removeMember, seedSpace, sha256Hex, upload } from "../helpers/media.js";
+import { blossomAuth, png, removeMember, seedSpace, sha256Hex, upload } from "../helpers/media.js";
 import {
   deleteRelayEventsBySlugPrefix,
   ensureRelayEventsTable,
@@ -114,6 +114,7 @@ async function seedHls(sha: string, owner: string) {
 interface Who {
   tk?: string;
   pubkey?: string;
+  authorization?: string;
 }
 
 function read(surface: Surface, sha: string, who: Who = {}) {
@@ -123,6 +124,7 @@ function read(surface: Surface, sha: string, who: Who = {}) {
   const qs = q.toString() ? `?${q}` : "";
   const headers: Record<string, string> = {};
   if (who.pubkey) headers["x-auth-pubkey"] = who.pubkey;
+  if (who.authorization) headers.authorization = who.authorization;
   if (surface === "W") headers.accept = WEBP;
   if (surface === "HLS") {
     return server.inject({ method: "GET", url: `/hls/${sha}/128k/seg_00000.m4s${qs}`, headers });
@@ -186,6 +188,87 @@ describe.each(MODES)("SPACE_MEDIA_GATE=%s: a scoped blob", (mode) => {
     await check(mode, surface, sha, { tk: sageGrant }, ALWAYS, "kicked member, cached");
     clearBlobReadAccessCaches();
     await check(mode, surface, sha, { tk: sageGrant }, SCOPE_ONLY_DENY, "kicked member after the cache");
+  });
+});
+
+describe("a Blossom t=get token", () => {
+  const here = [config.blossomServerNames[0]];
+
+  it("counts as the signer's request when it names this server", async () => {
+    mutable.spaceMediaGate = "enforce";
+    const sha = await put(LUNA, await png("#6e7001", 16), SPACE);
+    for (const surface of ["GET", "HEAD", "W"] as Surface[]) {
+      const ask = (authorization: string) => read(surface, sha, { authorization }).then((r) => r.statusCode);
+      expect(await ask(blossomAuth(SAGE, "get", { server: here })), `${surface} member`).toBe(200);
+      expect(await ask(blossomAuth(SAGE, "get", { server: here, sha256: sha })), `${surface} member, named blob`).toBe(200);
+      expect(await ask(blossomAuth(LUNA, "get", { server: here })), `${surface} owner`).toBe(200);
+      expect(await ask(blossomAuth(JAYDEE, "get", { server: here })), `${surface} stranger`).toBe(404);
+    }
+  });
+
+  it("opens a private track's cover for the people it is shared with, and nobody else", async () => {
+    mutable.spaceMediaGate = "enforce";
+    const data = await png("#6e7002", 16);
+    const sha = await put(LUNA, data);
+    await insertMusicEvent({
+      kind: 31683,
+      pubkey: LUNA.pubkey,
+      slug: `${SLUG}-get-token`,
+      imageUrl: `${config.publicUrl}/${sha}.png`,
+      visibility: "private",
+      pTags: [["p", ZARA.pubkey, "", "collaborator"]],
+    });
+    clearBlobAccessCache();
+    const ask = (user: typeof LUNA) =>
+      read("GET", sha, { authorization: blossomAuth(user, "get", { server: here }) }).then((r) => r.statusCode);
+    expect(await ask(ZARA)).toBe(200);
+    expect(await ask(MARCUS)).toBe(404);
+  });
+
+  it("is an anonymous request when anything about it is off, and never an error", async () => {
+    mutable.spaceMediaGate = "enforce";
+    const sha = await put(LUNA, await png("#6e7003", 16), SPACE);
+    const forged = Buffer.from(
+      JSON.stringify({
+        ...JSON.parse(Buffer.from(blossomAuth(JAYDEE, "get", { server: here }).slice(6), "base64").toString()),
+        pubkey: SAGE.pubkey,
+      }),
+    ).toString("base64");
+    for (const [label, authorization] of Object.entries({
+      "good on any server": blossomAuth(SAGE, "get"),
+      "good on any server, for this blob": blossomAuth(SAGE, "get", { sha256: sha }),
+      "for another server": blossomAuth(SAGE, "get", { server: ["cdn.example.com"] }),
+      "for another blob": blossomAuth(SAGE, "get", { server: here, sha256: "f".repeat(64) }),
+      expired: blossomAuth(SAGE, "get", { server: here, expired: true }),
+      "for another action": blossomAuth(SAGE, "list", { server: here }),
+      "signed by somebody else": `Nostr ${forged}`,
+      malformed: `Nostr ${Buffer.from('{"kind":24242,"tags":[null]}').toString("base64")}`,
+    })) {
+      expect((await read("GET", sha, { authorization })).statusCode, label).toBe(404);
+    }
+  });
+
+  it("does not get in the way of a public blob", async () => {
+    mutable.spaceMediaGate = "enforce";
+    const sha = await put(LUNA, await png("#6e7004", 16));
+    const res = await read("GET", sha, { authorization: blossomAuth(JAYDEE, "get", { expired: true }) });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["cache-control"]).toBe(IMMUTABLE);
+  });
+});
+
+describe("a blob the caller may not read", () => {
+  it("answers exactly like one that was never uploaded", async () => {
+    mutable.spaceMediaGate = "enforce";
+    const hidden = await put(LUNA, await png("#41dde4", 16), SPACE);
+    const missing = "e".repeat(64);
+    for (const surface of ["GET", "HEAD", "W"] as Surface[]) {
+      const [a, b] = [await read(surface, hidden), await read(surface, missing)];
+      expect(a.statusCode, surface).toBe(404);
+      expect(a.payload, surface).toBe(b.payload);
+      const comparable = ({ date: _date, ...rest }: Record<string, unknown>) => rest;
+      expect(comparable(a.headers), surface).toEqual(comparable(b.headers));
+    }
   });
 });
 
@@ -325,6 +408,12 @@ describe("log mode", () => {
       }
       const lines = warn.mock.calls.map((args) => args.map(String).join(" "));
       expect(lines.filter((l) => l.includes("[media-gate]"))).toHaveLength(1);
+
+      // A member who signs a Blossom token is no would-be denial.
+      const other = await put(LUNA, await png("#10a10b", 16), SPACE);
+      const authorization = blossomAuth(SAGE, "get", { server: [config.blossomServerNames[0]] });
+      expect((await read("GET", other, { authorization })).statusCode).toBe(200);
+      expect(warn.mock.calls.filter((args) => String(args[0]).includes("[media-gate]"))).toHaveLength(1);
       expect(lines.join("\n")).not.toContain(sha); // only a prefix is logged
     } finally {
       warn.mockRestore();

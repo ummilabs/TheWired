@@ -1,5 +1,6 @@
 import { text, bigint, timestamp, real } from "drizzle-orm/pg-core";
 import { appSchema } from "./spaces.js";
+import { blobs } from "./blobs.js";
 
 export const musicUploads = appSchema.table("music_uploads", {
   id: text("id").primaryKey(),
@@ -7,7 +8,10 @@ export const musicUploads = appSchema.table("music_uploads", {
   originalFilename: text("original_filename").notNull(),
   storagePath: text("storage_path").notNull(),
   url: text("url").notNull(),
-  sha256: text("sha256").notNull(),
+  /** The stored file; the row goes with it. */
+  sha256: text("sha256")
+    .notNull()
+    .references(() => blobs.sha256, { onDelete: "cascade" }),
   mimeType: text("mime_type").notNull(),
   fileSize: bigint("file_size", { mode: "number" }).notNull(),
   duration: bigint("duration", { mode: "number" }),

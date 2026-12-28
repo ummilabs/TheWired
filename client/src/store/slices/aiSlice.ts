@@ -23,7 +23,7 @@ import type {
   ManagedModel,
   PendingWrite,
 } from "@/types/ai";
-import { DEFAULT_AI_PREFS, type AIPrefs } from "@/features/ai/aiPrefs";
+import { loadAIPrefs, type AIPrefs } from "@/features/ai/aiPrefs";
 
 /**
  * AI feature state. Two entity adapters (conversations, messages) plus a
@@ -94,7 +94,7 @@ interface AIState {
   managed: ManagedEngineState;
 }
 
-const initialState: AIState = {
+const initialState = (): AIState => ({
   conversations: conversationsAdapter.getInitialState(),
   messages: messagesAdapter.getInitialState(),
   messagesByConversation: {},
@@ -110,9 +110,11 @@ const initialState: AIState = {
   pendingWrites: {},
   pendingWriteIdsByConversation: {},
   hydratedConversations: [],
-  prefs: DEFAULT_AI_PREFS,
+  // Read here, not by `AIProvider`: its chunk may be late or fail to load, and
+  // the defaults would then be shown, and saved over what the person had set.
+  prefs: loadAIPrefs(),
   managed: initialManagedState,
-};
+});
 
 /** Append text to the last text part of a message, or start one. */
 function pushText(message: AIMessage, text: string) {

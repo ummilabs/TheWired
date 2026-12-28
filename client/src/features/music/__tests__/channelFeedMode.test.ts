@@ -56,16 +56,10 @@ describe("buildTrackEvent channel targeting", () => {
     expect(event.tags.some((t) => t[0] === "channel")).toBe(false);
   });
 
-  it("omits channel tag when spaceId is missing (even if channelId set)", () => {
-    const event = buildTrackEvent(lunaVega.pubkey, {
-      ...BASE_TRACK_PARAMS,
-      visibility: "space",
-      channelId: "ch-music-curated",
-      // no spaceId
-    });
-    // Without spaceId, the "space" visibility path is skipped entirely
-    expect(event.tags.some((t) => t[0] === "h")).toBe(false);
-    expect(event.tags.some((t) => t[0] === "channel")).toBe(false);
+  it("refuses a space track that names no space: without an h tag it would be public", () => {
+    const params = { ...BASE_TRACK_PARAMS, visibility: "space" as const, channelId: "ch-music-curated" };
+    expect(() => buildTrackEvent(lunaVega.pubkey, params)).toThrow(/space/);
+    expect(() => buildTrackEvent(lunaVega.pubkey, { ...params, spaceIds: [] })).toThrow(/space/);
   });
 
   it("does not add channel tag for private visibility", () => {

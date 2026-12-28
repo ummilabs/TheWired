@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createSelector } from "@reduxjs/toolkit";
 import { ChevronDown, Check, Cpu, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -75,6 +75,15 @@ export function AIModelPicker({
   );
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const selectedRef = useRef<HTMLButtonElement>(null);
+
+  // Open on the model in use, not on the first of a long list. In a frame, as
+  // the menu does for its first entry: it has no position before that.
+  useEffect(() => {
+    if (!open) return;
+    const raf = requestAnimationFrame(() => selectedRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
 
   // Only scan the store for a fallback when neither the conversation nor prefs
   // supply one (skips an unmemoized full scan on the common path / every delta).
@@ -142,6 +151,7 @@ export function AIModelPicker({
                   return (
                     <button
                       key={`${group.providerId}:${model}`}
+                      ref={selected ? selectedRef : undefined}
                       role="option"
                       aria-selected={selected}
                       onClick={() => select(group.providerId, model)}

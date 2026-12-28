@@ -3,7 +3,6 @@ import { ShieldOff, X, MessageSquare } from "lucide-react";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { setCallNotice } from "@/store/slices/callSlice";
 import { useProfile } from "@/features/profile/useProfile";
-import { sendDM } from "@/features/dm/dmService";
 
 /** Auto-dismiss after this long; the user can close it earlier. */
 export const CALL_NOTICE_TTL_MS = 15_000;
@@ -38,9 +37,10 @@ export function CallNotice() {
 
   const dismiss = () => dispatch(setCallNotice(null));
   const nudge = () => {
-    void sendDM(notice.pubkey, updateNudgeText()).catch((err) =>
-      console.warn("[call] update nudge failed:", err),
-    );
+    // Loaded when it is needed: this notice is in the startup bundle.
+    import("@/features/dm/dmService")
+      .then(({ sendDM }) => sendDM(notice.pubkey, updateNudgeText()))
+      .catch((err) => console.warn("[call] update nudge failed:", err));
     dismiss();
   };
 

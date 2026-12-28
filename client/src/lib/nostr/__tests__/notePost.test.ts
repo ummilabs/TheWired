@@ -39,4 +39,12 @@ describe("buildNotePost", () => {
     expect(ev.content).toBe(`x\n\n${PHOTO.url}\n\n${TRACK}`);
     expect(ev.tags.filter((t) => t[0] === "imeta")).toHaveLength(1);
   });
+
+  it("carries a content warning, with or without a reason, and none by default", () => {
+    const tags = (contentWarning?: string) =>
+      buildNotePost(ME, { text: "x", contentWarning }).tags.filter((t) => t[0] === "content-warning");
+    expect(tags()).toEqual([]);
+    expect(tags("  the\nending ")).toEqual([["content-warning", "the ending"]]);
+    expect(tags("  ")).toEqual([["content-warning"]]);
+  });
 });

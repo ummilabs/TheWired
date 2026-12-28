@@ -21,10 +21,11 @@ use thewired_relay::config::Config;
 use thewired_relay::db::Db;
 use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::{handle_message_tallied, GateTally, GATE_LOG_LINES_PER_CONNECTION};
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::{self, AppState};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::broadcast::{self, error::TryRecvError};
+use tokio::sync::broadcast::error::TryRecvError;
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout, Instant};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -59,7 +60,7 @@ impl Conn {
         }
     }
 
-    async fn send(&mut self, state: &Arc<AppState>, tx: &broadcast::Sender<Event>, msg: &str) -> Vec<serde_json::Value> {
+    async fn send(&mut self, state: &Arc<AppState>, tx: &LiveSender, msg: &str) -> Vec<serde_json::Value> {
         handle_message_tallied(msg, state, &self.subs, &mut self.authed, &mut self.memberships, "c", tx, &mut self.gates)
             .await
             .into_iter()
@@ -68,7 +69,7 @@ impl Conn {
     }
 
     /// Publish `ev` and return its single answer.
-    async fn publish(&mut self, state: &Arc<AppState>, tx: &broadcast::Sender<Event>, ev: &Event) -> serde_json::Value {
+    async fn publish(&mut self, state: &Arc<AppState>, tx: &LiveSender, ev: &Event) -> serde_json::Value {
         let mut frames = self.send(state, tx, &event_frame(ev)).await;
         assert_eq!(frames.len(), 1, "one answer per EVENT: {frames:?}");
         frames.remove(0)
@@ -137,13 +138,13 @@ async fn refusal_needs_neither_a_valid_signature_nor_the_database() {
 
     // Controls. The same forgery of a kind that is not listed gets as far as
     // the signature check…
-    let mut forged_other = sign_event(&alice, 20900, vec![], "x", now());
+    let mut forged_other = sign_event(&alice, 20001, vec![], "x", now());
     forged_other.sig = "0".repeat(128);
     let ok = conn.publish(&state, &tx, &forged_other).await;
     assert_eq!(ok[2], false, "{ok}");
     assert_eq!(ok[3], "invalid: signature verification failed", "{ok}");
     // …and a signed one gets as far as the store, which is not there.
-    let ok = conn.publish(&state, &tx, &sign_event(&alice, 20900, vec![], "x", now())).await;
+    let ok = conn.publish(&state, &tx, &sign_event(&alice, 20001, vec![], "x", now())).await;
     assert_eq!(ok[2], false, "{ok}");
     assert!(ok[3].as_str().unwrap().starts_with("error:"), "{ok}");
     assert_eq!(refused_total(&state), 2, "only the listed kind is counted");
@@ -202,7 +203,7 @@ async fn other_ephemeral_kinds_are_still_broadcast() {
     let mut conn = Conn::new();
     let mut live = tx.subscribe();
 
-    for kind in [20001, 20900, 29999] {
+    for kind in [20001, 29999] {
         let ev = sign_event(&alice, kind, vec![], "signal", now());
         assert_accepted(&conn.publish(&state, &tx, &ev).await, &ev);
         let delivered = live.try_recv().expect("an unlisted ephemeral kind reaches live subscribers");
@@ -271,7 +272,7 @@ async fn relay_signed_events_of_a_listed_kind_are_still_written_and_served() {
     let relay = state.relay_identity.pubkey.clone();
     let owner = TestIdentity::from_seed(11);
     let group = "listed-kinds-group";
-    let mut conn = Conn::new();
+    let mut conn = Conn { authed: Some(owner.pubkey.clone()), ..Conn::new() };
     let mut live = tx.subscribe();
 
     // Creating a group makes the relay sign and write that group's state.
@@ -449,7 +450,7 @@ async fn live_subscriber_gets_no_blocked_kind_and_metrics_count_the_refusal() {
     let (subscriber, _) = connect_async(&url).await.expect("connect");
     let (mut sub_tx, mut sub_rx) = subscriber.split();
     sub_tx
-        .send(Message::Text(r#"["REQ","live",{"kinds":[20000,20900]}]"#.into()))
+        .send(Message::Text(r#"["REQ","live",{"kinds":[20000,20001]}]"#.into()))
         .await
         .expect("send");
     next_frame(&mut sub_rx, "EOSE").await;
@@ -459,7 +460,7 @@ async fn live_subscriber_gets_no_blocked_kind_and_metrics_count_the_refusal() {
     let refused = sign_event(&alice, 20000, vec![], "not for this relay", now());
     pub_tx.send(Message::Text(event_frame(&refused).into())).await.expect("send");
     assert_refused(&next_frame(&mut pub_rx, "OK").await, &refused);
-    let carried = sign_event(&alice, 20900, vec![], "signal", now());
+    let carried = sign_event(&alice, 20001, vec![], "signal", now());
     pub_tx.send(Message::Text(event_frame(&carried).into())).await.expect("send");
     assert_accepted(&next_frame(&mut pub_rx, "OK").await, &carried);
 

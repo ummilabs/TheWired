@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { X, Search, Send, ChevronLeft } from "lucide-react";
+import { X, Search, Send, ChevronLeft, Users } from "lucide-react";
 import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { Avatar } from "@/components/ui/Avatar";
 import { useAppSelector } from "@/store/hooks";
+import { roomTitle, type DMContact } from "@/store/slices/dmSlice";
+import { notePerson } from "@/lib/nostr/dmPlacement";
 import { useUserSearch } from "@/features/search/useUserSearch";
 import { useProfile } from "@/features/profile/useProfile";
 
@@ -17,24 +19,32 @@ interface RecipientPickerModalProps {
 
 function ContactRow({
   pubkey,
+  room,
   onSelect,
 }: {
   pubkey: string;
-  onSelect: (pubkey: string) => void;
+  /** Set when the row is a room and `pubkey` its id. */
+  room?: DMContact;
+  onSelect: (pubkey: string, room?: DMContact) => void;
 }) {
-  const { profile } = useProfile(pubkey);
-  const name =
-    profile?.display_name || profile?.name || pubkey.slice(0, 12) + "...";
+  const { profile } = useProfile(room ? null : pubkey);
+  const name = room ? roomTitle(room) : profile?.display_name || profile?.name || pubkey.slice(0, 12) + "...";
 
   return (
     <button
-      onClick={() => onSelect(pubkey)}
+      onClick={() => onSelect(pubkey, room)}
       className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-surface"
     >
-      <Avatar src={profile?.picture} alt={name} size="sm" />
+      {room ? (
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
+          <Users size={14} />
+        </div>
+      ) : (
+        <Avatar src={profile?.picture} alt={name} size="sm" />
+      )}
       <div className="min-w-0 flex-1 text-left">
         <p className="truncate text-sm text-heading">{name}</p>
-        <p className="truncate text-xs text-muted">{pubkey.slice(0, 16)}...</p>
+        {!room && <p className="truncate text-xs text-muted">{pubkey.slice(0, 16)}...</p>}
       </div>
       <Send size={14} className="shrink-0 text-muted" />
     </button>
@@ -57,9 +67,10 @@ function RecipientPickerModalInner({
   const { query, setQuery, results, isSearching } = useUserSearch();
   const [sending, setSending] = useState(false);
 
-  const handleSelect = async (pubkey: string) => {
+  const handleSelect = async (pubkey: string, room?: DMContact) => {
     if (sending) return;
     setSending(true);
+    if (!room) notePerson(pubkey);
     try {
       await onSelect(pubkey);
       onClose();
@@ -70,21 +81,12 @@ function RecipientPickerModalInner({
     }
   };
 
-  // Merge DM contacts and friends, deduped
-  const contactPubkeys = new Set<string>();
-  const contactList: string[] = [];
-  for (const c of dmContacts) {
-    if (!contactPubkeys.has(c.pubkey)) {
-      contactPubkeys.add(c.pubkey);
-      contactList.push(c.pubkey);
-    }
-  }
-  for (const pk of friends) {
-    if (!contactPubkeys.has(pk)) {
-      contactPubkeys.add(pk);
-      contactList.push(pk);
-    }
-  }
+  // DM conversations, then the friends without one
+  const chats = new Set(dmContacts.filter((c) => !c.isRoom).map((c) => c.pubkey));
+  const rows: { pubkey: string; room?: DMContact }[] = [
+    ...dmContacts.map((c) => ({ pubkey: c.pubkey, room: c.isRoom ? c : undefined })),
+    ...[...new Set(friends)].filter((pk) => !chats.has(pk)).map((pubkey) => ({ pubkey })),
+  ];
 
   const showSearchResults = query.trim().length > 0;
 
@@ -151,7 +153,7 @@ function RecipientPickerModalInner({
             </>
           ) : (
             <>
-              {contactList.length === 0 ? (
+              {rows.length === 0 ? (
                 <p className="py-4 text-center text-sm text-soft">
                   No contacts yet. Search for a user above.
                 </p>
@@ -160,10 +162,11 @@ function RecipientPickerModalInner({
                   <p className="mb-1 px-1 label-caps">
                     Recent
                   </p>
-                  {contactList.map((pk) => (
+                  {rows.map(({ pubkey, room }) => (
                     <ContactRow
-                      key={pk}
-                      pubkey={pk}
+                      key={room ? `room:${pubkey}` : pubkey}
+                      pubkey={pubkey}
+                      room={room}
                       onSelect={handleSelect}
                     />
                   ))}

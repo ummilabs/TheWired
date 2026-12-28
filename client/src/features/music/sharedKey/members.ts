@@ -31,6 +31,17 @@ export function ownersOf(members: readonly MusicMember[] | undefined): string[] 
   return (members ?? []).filter((m) => m.role === "owner").map((m) => m.pubkey);
 }
 
+/** What a release's p-tags say about its people beyond the credits. The tags
+ *  are cleartext on every form of a release. */
+export function memberFields(
+  author: string,
+  tags: string[][],
+): { members: MusicMember[]; owners: string[]; legacyGrants?: string[] } {
+  const members = parseMembers(tags);
+  const roleless = tags.filter((t) => t[0] === "p" && t[1] && t[1] !== author && !t[3]).map((t) => t[1]);
+  return { members, owners: ownersOf(members), ...(roleless.length > 0 ? { legacyGrants: roleless } : {}) };
+}
+
 /** A shared release carries an `owner` p-tag naming someone other than its
  *  author (the author of a personal release is its owner). */
 export function isSharedRelease(item: { pubkey: string; owners?: readonly string[] }): boolean {

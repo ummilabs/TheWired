@@ -12,8 +12,9 @@ interface RequestAccessButtonProps {
 /**
  * "Request Access" for a private release the viewer can't reach. Publishes a
  * listen request (kind 31685) and remembers it; then reads "Requested,
- * waiting on the artist" until the 7-day ask-again window opens. Renders
- * nothing when signed out, for your own release, or for a non-music ref.
+ * waiting on the artist", or "Declined by the artist", until the 7-day
+ * ask-again window opens. Renders nothing when signed out, for your own
+ * release, or for a non-music ref.
  * Inline-safe (spans only) and stops click propagation so it can sit inside
  * clickable rows and cards.
  */
@@ -54,7 +55,9 @@ export function RequestAccessButton({ targetRef, className }: RequestAccessButto
   return (
     <span className={cn("inline-flex flex-wrap items-center gap-1.5 align-middle", className)}>
       {record && !mayAskAgain ? (
-        <span className="text-[11px] text-muted">Requested, waiting on the artist</span>
+        <span className="text-[11px] text-muted">
+          {record.declinedAt ? "Declined by the artist" : "Requested, waiting on the artist"}
+        </span>
       ) : record ? (
         <>
           <span className="text-[11px] text-muted">Requested a while ago</span>

@@ -57,6 +57,9 @@ export const processIncomingEvent = defaultPipeline.processIncomingEvent;
 /** Ingest an opened sealed space event that was waiting for its key. */
 export const ingestOpenedSealedEvent = defaultPipeline.ingestOpenedSealedEvent;
 
+/** Put what a relay has sent for a feed into that feed (see feedPager.ts). */
+export const indexFeedAnswer = defaultPipeline.indexFeedAnswer;
+
 /** Apply all buffered burst-path ops in one batch — see createEventPipeline. */
 export const flushEventPipeline = defaultPipeline.flushEventPipeline;
 

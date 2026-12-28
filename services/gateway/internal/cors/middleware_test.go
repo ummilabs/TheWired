@@ -80,3 +80,12 @@ func TestCORS_AllowsWiredClientHeader(t *testing.T) {
 		}
 	}
 }
+
+// A page cannot read Retry-After on a cross-origin answer unless it is exposed,
+// and without it the client can only guess how long a 429 lasts.
+func TestCORS_ExposesRetryAfter(t *testing.T) {
+	got := corsProbe(t, []string{"https://thewired.app"}, "https://thewired.app").Get("Access-Control-Expose-Headers")
+	if got != "Retry-After" {
+		t.Errorf("Access-Control-Expose-Headers = %q, want Retry-After", got)
+	}
+}

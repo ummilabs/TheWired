@@ -5,11 +5,12 @@ import {
 } from "lucide-react";
 import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
+import { store } from "@/store";
 import { useAppSelector } from "@/store/hooks";
 import { uploadAudio, uploadCoverArt } from "@/lib/api/music";
 import { buildAlbumEvent, buildTrackEvent, buildPrivateAlbumEvent, buildPrivateTrackEvent, buildProjectProfileEvent } from "./musicEventBuilder";
 import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
-import { spacePublishRelays } from "./spacePublish";
+import { spacePublishRelaysForAll } from "./spacePublish";
 import { runWithConcurrency } from "@/lib/concurrencyPool";
 import { FeaturedArtistsInput } from "./FeaturedArtistsInput";
 import { HashtagInput } from "./HashtagInput";
@@ -17,8 +18,24 @@ import { GenrePicker } from "./GenrePicker";
 import { VisibilityPicker, SHARED_VISIBILITIES } from "./VisibilityPicker";
 import { isSharedRelease, ownersOf } from "./sharedKey/members";
 import { signerForRelease, useIsMine, type ReleaseSigner } from "./sharedKey/ownership";
-import { NO_PROJECT_KEY_MESSAGE, membersWithCollaborators } from "./sharedKey/releaseEdit";
+import {
+  NO_PROJECT_KEY_MESSAGE,
+  albumParamsFrom,
+  buildTrackVersion,
+  collaboratorsOf,
+  editedArtists,
+  editedSpaces,
+  joinedMembers,
+  membersWithCollaborators,
+  trackParamsFrom,
+} from "./sharedKey/releaseEdit";
 import { createProjectKey } from "./sharedKey/projectKeys";
+import { newReleaseSlug, type DraftSlugs } from "./newReleaseSlug";
+import { keepOnlyHere } from "./drafts";
+import { publishFor } from "./releaseDeletion";
+import { mayName, projectRefFor, sameAudience, unnameable, type Audience } from "./releaseListing";
+import { stopNamingProject } from "./projectTracks";
+import { CoverImage } from "./CoverImage";
 import { ExportToggle } from "./ExportToggle";
 import { useProfile } from "@/features/profile/useProfile";
 import {
@@ -33,6 +50,7 @@ import {
 import type { ParsedTrackInfo } from "./trackFileParser";
 import { useResolvedArtist } from "./useResolvedArtist";
 import type { MusicAlbum, MusicMember, MusicTrack, MusicVisibility, ProjectType } from "@/types/music";
+import { EVENT_KINDS, type UnsignedEvent } from "@/types/nostr";
 
 function ExistingTrackArtist({ track }: { track: MusicTrack }) {
   const resolved = useResolvedArtist(track.artist, track.artistPubkeys);
@@ -82,6 +100,8 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
   const [existingDragIndex, setExistingDragIndex] = useState<number | null>(null);
   const [existingDragOverIndex, setExistingDragOverIndex] = useState<number | null>(null);
   const [showAddLibrary, setShowAddLibrary] = useState(false);
+  /** Give my tracks in the list the visibility chosen here as well. */
+  const [alignTracks, setAlignTracks] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState({ current: 0, total: 0 });
@@ -89,6 +109,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
   const { profile: myProfile } = useProfile(pubkey);
   const coverInputRef = useRef<HTMLInputElement>(null);
   const trackInputRef = useRef<HTMLInputElement>(null);
+  const draftSlugs = useRef<DraftSlugs>(new Map());
   const isEditing = !!album;
   // A shared project (own key, co-owners) is public or private only.
   const isShared = isEditing
@@ -97,6 +118,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
 
   // Pre-fill when editing
   useEffect(() => {
+    draftSlugs.current.clear();
     if (album) {
       setTitle(album.title);
       setArtist(/^[0-9a-f]{64}$/i.test(album.artist) ? "" : album.artist);
@@ -118,7 +140,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
       // revoking every grantee.
       setSpaceId(album.spaceId ?? "");
       setChannelId(album.channelId ?? "");
-      setCollaborators(album.collaborators ?? []);
+      setCollaborators(collaboratorsOf(album));
       setAllowExport(!album.sharingDisabled);
     } else {
       setTitle("");
@@ -143,6 +165,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
     setParsedTracks([]);
     setUploadPhase("idle");
     setShowTrackDetails(false);
+    setAlignTracks(false);
     setError(null);
     setUploadProgress({ current: 0, total: 0 });
   }, [album, open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -287,6 +310,24 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
     setExistingDragOverIndex(null);
   };
 
+  const spaceIds = editedSpaces(album, visibility, spaceId);
+  const audience: Audience = { visibility, spaceIds };
+  // The project's own tracks can change with it. One by somebody else, or by
+  // another key of mine, is changed on its own.
+  const trackAuthor = album?.pubkey ?? (sharedProject ? null : pubkey);
+  const otherAudience = selectedTrackRefs
+    .flatMap((ref) => allTracks[ref] ?? [])
+    .filter((t) => t.pubkey === trackAuthor && !sameAudience(t, audience));
+  const toAlign = alignTracks ? otherAudience : [];
+  const leftOut = unnameable(audience, selectedTrackRefs, allTracks, album)
+    .filter((ref) => !toAlign.some((t) => t.addressableId === ref));
+  // Tracks of mine that name the project and stay for more people than it.
+  const naming = album
+    ? Object.values(allTracks).filter(
+        (t) => t.albumRef === album.addressableId && isMine(t.pubkey) && !mayName(t, audience) && !toAlign.includes(t),
+      )
+    : [];
+
   const handleSubmit = async () => {
     if (!pubkey || !title.trim()) return;
     // Guard: non-owners editing would fork the album because the addressableId
@@ -307,7 +348,10 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
     try {
       const slug = isEditing
         ? album.addressableId.split(":").slice(2).join(":")
-        : title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        : await newReleaseSlug(
+            { kind: EVENT_KINDS.MUSIC_ALBUM, pubkey: sharedProject ? undefined : pubkey, title, visibility },
+            draftSlugs.current,
+          );
 
       // Who the project (and every track uploaded here) is signed by: my
       // account, or the project's own key. A new shared project mints its key
@@ -327,25 +371,42 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
         imageUrl = album.imageUrl;
       }
 
-      // Member p-tags: kept verbatim on an edit; a new shared project declares
-      // me as its first owner. A shared private project grants its viewers by
-      // member tag (relay-gated form), never NIP-44 copies.
+      // Member p-tags: kept on an edit; a new shared project declares me as its
+      // first owner.
       const baseMembers: MusicMember[] | undefined = isEditing
-        ? album.members
+        ? albumParamsFrom(album).members
         : isShared
           ? [{ pubkey, role: "owner" }]
           : undefined;
-      const members = isShared && visibility === "private"
-        ? membersWithCollaborators(baseMembers, collaborators)
-        : baseMembers;
+      const members = visibility === "private" ? membersWithCollaborators(baseMembers, collaborators) : baseMembers;
+      // A private project of my own is encrypted when it is new and keeps its
+      // form after that (staysEncrypted in sharedKey/releaseEdit.ts). A shared
+      // one always has clear tags: a project key can't encrypt.
+      const encrypt = visibility === "private" && !isShared && (!isEditing || !!album.encrypted);
 
       const albumAddrId = `33123:${author.pubkey}:${slug}`;
-      const resolvedArtistPubkeys = iAmArtist ? [pubkey] : artistPubkeys;
+      const resolvedArtistPubkeys = editedArtists(album?.artistPubkeys ?? [], pubkey, iAmArtist, artistPubkeys);
       const resolvedArtist = artist || myProfile?.display_name || myProfile?.name || pubkey;
 
       // Space projects must reach the space's host relay — members subscribe there.
       const targetRelays =
-        visibility === "space" ? await spacePublishRelays(spaceId) : undefined;
+        visibility === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
+
+      // The tracks that change with the project, and go out together with it.
+      const albums = { ...store.getState().music.albums, [albumAddrId]: audience };
+      const versions: UnsignedEvent[] = [];
+      for (const track of toAlign) {
+        const current = trackParamsFrom(track);
+        if (!current) throw new Error(`Couldn't read the audio of “${track.title}”, so its visibility can't change.`);
+        versions.push(await buildTrackVersion(author, track, {
+          ...current,
+          visibility,
+          spaceIds,
+          channelId: visibility === "space" && channelId ? channelId : undefined,
+          albumRef: projectRefFor(audience, current.albumRef, albums, track),
+          members: visibility === "public" ? current.members : joinedMembers(current.members, members),
+        }));
+      }
 
       // Upload new tracks with bounded concurrency. Order is preserved via
       // a pre-allocated indexed buffer so album `a` tags match the user's
@@ -365,7 +426,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
             // Audio + per-track cover upload in parallel. Cover failure is
             // non-fatal: the track still gets published, falling back to the
             // album cover if one was provided.
-            const [result, coverResult] = await Promise.all([
+            const [result, coverResult, trackSlug] = await Promise.all([
               uploadAudio(track.file, {
                 title: track.title,
                 artist: track.artist || resolvedArtist,
@@ -374,13 +435,13 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
               track.embeddedCover
                 ? uploadCoverArt(track.embeddedCover.file, auth).catch(() => null)
                 : Promise.resolve(null),
+              newReleaseSlug(
+                { kind: EVENT_KINDS.MUSIC_TRACK, pubkey: author.pubkey, title: track.title, visibility },
+                draftSlugs.current,
+                track.key,
+              ),
             ]);
             const trackImageUrl = coverResult?.url ?? imageUrl;
-
-            const trackSlug = track.title
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, "-")
-              .replace(/^-|-$/g, "");
 
             const trackParams = {
               title: track.title,
@@ -396,15 +457,16 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
               albumRef: albumAddrId,
               artistPubkeys: resolvedArtistPubkeys.length > 0 ? resolvedArtistPubkeys : undefined,
               visibility,
-              spaceId: visibility === "space" ? spaceId : undefined,
+              spaceIds,
               channelId: visibility === "space" && channelId ? channelId : undefined,
               sharingDisabled: !allowExport,
-              // Tracks a key holder adds copy the project's member tags.
-              members: isShared ? members : undefined,
+              // Access is checked per event: whoever may open the project has
+              // to be named on its tracks as well.
+              members: isShared || visibility !== "public" ? members : undefined,
             };
 
-            const trackUnsigned = visibility === "private" && !isShared
-              ? await buildPrivateTrackEvent(author.pubkey, { ...trackParams, collaborators })
+            const trackUnsigned = encrypt
+              ? await buildPrivateTrackEvent(author.pubkey, trackParams)
               : buildTrackEvent(author.pubkey, trackParams);
 
             // signAndPublish is internally serialized by the signer queue, so
@@ -437,7 +499,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
       }
 
       // Combine existing selected tracks with newly created ones
-      const allTrackRefs = [...selectedTrackRefs, ...newTrackAddrIds];
+      const allTrackRefs = [...selectedTrackRefs.filter((ref) => !leftOut.includes(ref)), ...newTrackAddrIds];
 
       const albumParams = {
         title,
@@ -451,32 +513,37 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
         hashtags: hashtags.length > 0 ? hashtags : undefined,
         projectType,
         visibility,
-        spaceId: visibility === "space" ? spaceId : undefined,
+        spaceIds,
         channelId: visibility === "space" && channelId ? channelId : undefined,
         sharingDisabled: !allowExport,
         members,
       };
 
-      const unsigned = visibility === "private" && !isShared
-        ? await buildPrivateAlbumEvent(author.pubkey, { ...albumParams, collaborators })
-        : buildAlbumEvent(author.pubkey, albumParams);
-
+      versions.push(
+        encrypt
+          ? await buildPrivateAlbumEvent(author.pubkey, albumParams)
+          : buildAlbumEvent(author.pubkey, albumParams),
+      );
+      const stopNaming = async () => {
+        for (const track of naming) await stopNamingProject(track);
+      };
       if (visibility === "local") {
-        await signAndSaveLocally(unsigned, auth);
+        await stopNaming();
+        await keepOnlyHere(versions, author);
       } else {
-        await signAndPublish(unsigned, targetRelays, auth);
+        const before = [...(album ? [album] : []), ...toAlign];
+        await publishFor(audience, versions, before, targetRelays, auth, stopNaming);
       }
 
-      // A public shared project's key gets a kind 0 (at creation, and when the
-      // title or cover changes) so profile fallbacks show the project.
-      if (isShared && author.signer && visibility === "public" &&
-          (!isEditing || title !== album.title || imageUrl !== album.imageUrl)) {
-        const starter = ownersOf(members)[0] ?? pubkey;
-        await signAndPublish(
-          buildProjectProfileEvent(author.pubkey, { coord: albumAddrId, name: title, picture: imageUrl, starter }),
-          undefined,
-          auth,
-        ).catch(() => {});
+      // A public shared project's key gets a kind 0 (when it becomes public,
+      // and when the title or cover changes) so profile fallbacks show the
+      // project. One that stops being public takes it back.
+      const before = album?.visibility === "public" ? album : undefined;
+      const profile = visibility === "public"
+        ? { coord: albumAddrId, name: title, picture: imageUrl, starter: ownersOf(members)[0] ?? pubkey }
+        : null;
+      if (isShared && author.signer && (profile?.name !== before?.title || profile?.picture !== before?.imageUrl)) {
+        await signAndPublish(buildProjectProfileEvent(author.pubkey, profile), undefined, auth).catch(() => {});
       }
       onClose();
     } catch (err) {
@@ -519,7 +586,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
                 className="group relative flex h-24 w-24 items-center justify-center overflow-hidden rounded-xl border border-dashed border-border bg-surface transition-colors hover:border-primary/40"
               >
                 {coverPreview || (isEditing && album.imageUrl) ? (
-                  <img
+                  <CoverImage
                     src={coverPreview ?? album?.imageUrl}
                     alt="Cover"
                     className="h-full w-full object-cover"
@@ -985,7 +1052,31 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
             channelId={channelId}
             onChannelIdChange={setChannelId}
             options={isShared ? SHARED_VISIBILITIES : undefined}
+            published={[...(album ? [album] : []), ...toAlign].some((r) => r.visibility !== "local")}
           />
+          {otherAudience.length > 0 && (
+            <label className="flex items-center gap-2 text-xs text-soft">
+              <input
+                type="checkbox"
+                checked={alignTracks}
+                onChange={(e) => setAlignTracks(e.target.checked)}
+                className="h-4 w-4 rounded border-2 border-border bg-field checked:bg-primary checked:border-primary accent-purple-400"
+              />
+              Change {otherAudience.length} of its tracks to the same visibility
+            </label>
+          )}
+          {leftOut.length > 0 && (
+            <p role="status" className="text-[11px] leading-snug text-amber-400">
+              {leftOut.length} {leftOut.length === 1 ? "track is" : "tracks are"} for fewer people than this project, or
+              this device can't tell, so it won't list {leftOut.length === 1 ? "it" : "them"}.
+            </p>
+          )}
+          {naming.length > 0 && (
+            <p role="status" className="text-[11px] leading-snug text-muted">
+              {naming.length} {naming.length === 1 ? "track stays" : "tracks stay"} for more people than this project and
+              won't mention it any more.
+            </p>
+          )}
 
           {/* Collaborators (for private visibility) */}
           {visibility === "private" && (

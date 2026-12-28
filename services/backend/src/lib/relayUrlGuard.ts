@@ -1,4 +1,4 @@
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 import { lookup } from "node:dns/promises";
 import { trimTrailing } from "./trimTrailing.js";
 
@@ -13,14 +13,24 @@ import { trimTrailing } from "./trimTrailing.js";
  * Two layers: `checkRelayUrl` checks the URL's literal host at registration;
  * `checkDialTarget` RESOLVES the host right before the manager connects and
  * refuses when any address is private (a name that is re-pointed at 10.x or
- * the metadata address after registration — DNS rebinding).
+ * the metadata address after registration — DNS rebinding). The addresses it
+ * vetted come back with the answer, and the socket is opened to those through
+ * `pinnedLookup`: resolving the name again would give the owner of its DNS a
+ * second chance to answer 10.x.
  */
+
+export interface VettedAddress {
+  address: string;
+  family: number;
+}
 
 export interface RelayUrlCheck {
   ok: boolean;
   /** Normalised URL (lowercased host, no trailing slash) when ok. */
   url?: string;
   reason?: string;
+  /** checkDialTarget only: every address the host resolved to, all public. */
+  addresses?: VettedAddress[];
 }
 
 const BLOCKED_HOSTNAMES = new Set([
@@ -159,7 +169,7 @@ export function checkRelayUrl(raw: string, allowInsecure: boolean): RelayUrlChec
 }
 
 /** `dns.lookup(host, { all: true })`-shaped resolver; injectable for tests. */
-export type AddressLookup = (host: string) => Promise<Array<{ address: string; family: number }>>;
+export type AddressLookup = (host: string) => Promise<VettedAddress[]>;
 
 const defaultLookup: AddressLookup = (host) => lookup(host, { all: true, verbatim: true });
 
@@ -175,8 +185,9 @@ export async function checkDialTarget(raw: string, resolve: AddressLookup = defa
   const literal = checkRelayUrl(raw, true);
   if (!literal.ok) return literal;
   const host = new URL(literal.url!).hostname.replace(/^\[|\]$/g, "");
-  if (isIP(host)) return literal; // a literal passed isPrivateHost above
-  let addresses: Array<{ address: string }>;
+  // A literal passed isPrivateHost above.
+  if (isIP(host)) return { ...literal, addresses: [{ address: host, family: isIP(host) }] };
+  let addresses: VettedAddress[];
   try {
     addresses = await resolve(host);
   } catch {
@@ -185,7 +196,30 @@ export async function checkDialTarget(raw: string, resolve: AddressLookup = defa
   if (addresses.length === 0) return { ok: false, reason: "host did not resolve" };
   const unsafe = addresses.find((a) => isPrivateHost(a.address));
   if (unsafe) return { ok: false, reason: `host resolves to a private address (${unsafe.address})` };
-  return literal;
+  return { ...literal, addresses };
+}
+
+/**
+ * A `lookup` for net/tls/http that answers with vetted addresses and never
+ * asks DNS. With none to give it fails, so a caller that forgot to vet a host
+ * connects nowhere. (Node does not call `lookup` for an IP literal.)
+ */
+export function pinnedLookup(addresses: readonly VettedAddress[]): LookupFunction {
+  return (hostname, options, callback) => {
+    const family = options.family === "IPv4" ? 4 : options.family === "IPv6" ? 6 : (options.family ?? 0);
+    const usable = addresses.filter((a) => family === 0 || a.family === family);
+    process.nextTick(() => {
+      if (usable.length === 0) {
+        const err: NodeJS.ErrnoException = new Error(`no vetted address for ${hostname}`);
+        err.code = "ENOTFOUND";
+        callback(err, "", 0);
+      } else if (options.all) {
+        callback(null, usable.map(({ address, family: f }) => ({ address, family: f })));
+      } else {
+        callback(null, usable[0].address, usable[0].family);
+      }
+    });
+  };
 }
 
 /**

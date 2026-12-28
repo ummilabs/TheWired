@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { verifyEvent } from "nostr-tools";
 import { config } from "../../src/config.js";
 import {
@@ -36,7 +36,7 @@ describe("spaceSignalService", () => {
   });
 
   it("builds a d-tagged (never h-tagged) kind 20900 with one what-tag per change, in vocabulary order", () => {
-    const t = buildSpaceSignalTemplate("sp1", ["roles", "meta", "roles"], 1000);
+    const t = buildSpaceSignalTemplate("sp1", ["roles", "meta", "roles"], 1_000_250);
     expect(t.kind).toBe(SPACE_CONFIG_CHANGED_KIND);
     expect(t.created_at).toBe(1000);
     expect(t.content).toBe("");
@@ -61,6 +61,21 @@ describe("spaceSignalService", () => {
     expect(published).toHaveLength(1);
   });
 
+  it("makes two nudges of the same second two events: the relay passes each on once", async () => {
+    vi.useFakeTimers({ now: 1_000_100, toFake: ["Date"] });
+    try {
+      for (const now of [1_000_100, 1_000_400]) {
+        vi.setSystemTime(now);
+        notifySpaceChanged("sp1", "roles");
+        await flushSpaceSignal("sp1");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(published.map((ev) => ev.created_at)).toEqual([1000, 1000]);
+    expect(published[0].id).not.toBe(published[1].id);
+  });
+
   it("is a silent no-op without an ingest key", async () => {
     config.ingestSecretKey = "";
     notifySpaceChanged("sp2", "meta");
@@ -73,7 +88,27 @@ describe("spaceSignalService", () => {
     restore = setSpaceSignalPublisherForTests(async () => {
       throw new Error("relay down");
     });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     notifySpaceChanged("sp3", "meta");
     await expect(flushSpaceSignal("sp3")).resolves.toBeUndefined();
+    expect(warn.mock.calls.flat().join(" ")).toContain("relay down");
+    warn.mockRestore();
+  });
+
+  it("says once that the relay does not take the nudges, and again after it did in between", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const refused = { ok: false, message: "restricted: only this relay's backend publishes kind 20900" };
+    const taken = { ok: true, message: "" };
+    const lines: number[] = [];
+    for (const answer of [refused, refused, taken, refused, refused]) {
+      restore();
+      restore = setSpaceSignalPublisherForTests(async () => answer);
+      notifySpaceChanged("sp4", "meta");
+      await flushSpaceSignal("sp4");
+      lines.push(warn.mock.calls.length);
+    }
+    expect(lines).toEqual([1, 1, 1, 2, 2]);
+    expect(warn.mock.calls[0]).toContain(refused.message);
+    warn.mockRestore();
   });
 });

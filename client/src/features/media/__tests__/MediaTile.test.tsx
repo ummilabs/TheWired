@@ -17,7 +17,8 @@ const h = vi.hoisted(() => ({
   profile: { name: "Luna", picture: "https://example.test/luna.png" } as { name?: string; picture?: string } | null,
 }));
 vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: h.profile }) }));
-vi.mock("@/features/voice/useLiveKitTrack", () => ({ useLiveKitTrack: () => h.track }));
+const useLiveKitTrack = vi.hoisted(() => vi.fn());
+vi.mock("@/features/voice/useLiveKitTrack", () => ({ useLiveKitTrack }));
 
 import { MediaTile } from "../MediaTile";
 import type { MediaTileModel } from "../types";
@@ -28,6 +29,7 @@ const PK = "a".repeat(64);
 function tile(over: Partial<MediaTileModel> = {}): MediaTileModel {
   return {
     id: `${PK}:camera`,
+    identity: PK,
     pubkey: PK,
     source: "camera",
     isLocal: false,
@@ -61,10 +63,17 @@ function showFrame(el: HTMLVideoElement, width: number, height: number) {
 beforeEach(() => {
   store.dispatch(resetAll());
   h.track = fakeTrack();
+  useLiveKitTrack.mockReset().mockImplementation(() => h.track);
   h.profile = { name: "Luna", picture: "https://example.test/luna.png" };
 });
 
 describe("MediaTile", () => {
+  it("shows the picture of the device it is for, not of the person's other one", () => {
+    renderTile(<MediaTile tile={tile({ id: `${PK}:phone:camera`, identity: `${PK}:phone` })} />);
+    expect(useLiveKitTrack).toHaveBeenCalledWith(`${PK}:phone`, "camera", false);
+    expect(screen.getByAltText("Luna")).toBeInTheDocument(); // still their name and picture
+  });
+
   it("keeps the avatar up until the first frame is on screen", () => {
     const { container } = renderTile(<MediaTile tile={tile()} />);
     // The element is mounted and attached (it has to be, to receive frames)…

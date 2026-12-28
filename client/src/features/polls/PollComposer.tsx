@@ -1,6 +1,7 @@
 import { useState, useCallback } from "react";
 import { BarChart3, Plus, X, Music, Check } from "lucide-react";
 import { TrackSearchPanel } from "./TrackSearchPanel";
+import { CoverImage } from "../music/CoverImage";
 import type { MusicSearchHit } from "../music/useMusicSearch";
 
 export interface PollDraftOption {
@@ -195,7 +196,7 @@ export function PollComposer({ onSubmit, onClose, allowMusicOptions = true }: Po
             {option.trackAddress && (
               <div className="mt-1.5 flex items-center gap-2.5 rounded-lg border border-border bg-field/60 px-2.5 py-1.5">
                 {option.trackImage ? (
-                  <img src={option.trackImage} alt="" className="h-7 w-7 rounded object-cover" />
+                  <CoverImage src={option.trackImage} alt="" className="h-7 w-7 rounded object-cover" />
                 ) : (
                   <span className="flex h-7 w-7 items-center justify-center rounded bg-card">
                     <Music size={12} className="text-muted" />

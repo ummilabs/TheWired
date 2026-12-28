@@ -71,5 +71,13 @@ export async function initIndexes(): Promise<void> {
   await albumsIndex.updateFilterableAttributes(["pubkey", "genre", "hashtags", "addressable_id"]);
   await albumsIndex.updateSortableAttributes(["created_at"]);
 
+  // Listed spaces (services/spaceSearch.ts keeps it)
+  try {
+    await ms.createIndex("spaces", { primaryKey: "id" });
+  } catch {
+    // Index already exists
+  }
+  await ms.index("spaces").updateSearchableAttributes(["name", "tags", "about"]);
+
   console.log("[meilisearch] Indexes initialized");
 }

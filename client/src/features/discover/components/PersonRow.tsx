@@ -1,5 +1,7 @@
 import { memo, type ReactNode } from "react";
 import { Avatar } from "@/components/ui/Avatar";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
+import { useNip05Handle } from "@/lib/nip05State";
 import type { PersonRowData } from "../peopleRow";
 import { personSignalLabel, verifierFor } from "../peopleRow";
 import { SignalLine } from "./SignalLine";
@@ -22,8 +24,12 @@ export const PersonRow = memo(function PersonRow({
   onOpen: (pubkey: string) => void;
   action?: ReactNode;
 }) {
-  const secondary = person.handle ?? person.about;
-  const verifier = verifierFor(person.nip05, person.handle, mixed);
+  // Null when its domain names somebody else; the domain is the trust mark
+  // only once it has confirmed the address.
+  const address = useNip05Handle(person.pubkey, person.nip05);
+  const handle = address && person.handle;
+  const secondary = handle ?? person.about;
+  const verifier = address?.confirmed ? verifierFor(person.nip05, handle, mixed) : null;
   const signal = personSignalLabel(person.noteCount);
   return (
     <div className="flex items-center gap-2 border-b border-border-light py-1">
@@ -45,12 +51,12 @@ export const PersonRow = memo(function PersonRow({
           {secondary && (
             <p
               className={
-                person.handle
+                handle
                   ? "readout mt-0.5 truncate text-[11px] text-muted"
                   : "mt-0.5 line-clamp-1 text-xs text-muted"
               }
             >
-              {secondary}
+              {handle ? <Nip05Handle pubkey={person.pubkey} nip05={person.nip05} short /> : secondary}
             </p>
           )}
           <SignalLine label={signal} className="mt-0.5 block" />

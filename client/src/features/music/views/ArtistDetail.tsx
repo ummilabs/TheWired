@@ -10,6 +10,7 @@ import { Artwork } from "../Artwork";
 import { AlbumCard } from "../AlbumCard";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfile } from "@/features/profile/useProfile";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useProfileMusic } from "@/features/profile/useProfileMusic";
 import { useUserPopover } from "@/features/profile/UserPopoverContext";
 import { useArtistImage } from "../useArtistImage";
@@ -224,11 +225,7 @@ function PubkeyArtistDetail({ pubkey }: { pubkey: string }) {
             {artistAlbums.length > 0 &&
               ` \u00B7 ${artistAlbums.length} album${artistAlbums.length !== 1 ? "s" : ""}`}
           </p>
-          {profile?.nip05 && (
-            <p className="mt-1 truncate text-xs text-soft">
-              {profile.nip05}
-            </p>
-          )}
+          <Nip05Handle pubkey={pubkey} nip05={profile?.nip05} className="mt-1 text-xs" />
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               ref={profileBtnRef}

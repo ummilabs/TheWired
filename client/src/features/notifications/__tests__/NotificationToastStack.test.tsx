@@ -10,6 +10,9 @@ import {
   setPreferences,
   type InAppNotification,
 } from "@/store/slices/notificationSlice";
+import { profileCache } from "@/lib/nostr/profileCache";
+
+const PEER = "b".repeat(64);
 
 function makeNotif(overrides: Partial<InAppNotification> = {}): InAppNotification {
   return {
@@ -187,14 +190,55 @@ describe("NotificationToastStack", () => {
     expect(screen.queryByText("2 replies to your note")).not.toBeNull();
   });
 
-  it("lets a friend request's acceptance leave the list with its toast", () => {
+  it.each<[string, Partial<InAppNotification>]>([
+    ["a received zap", { type: "zap", detail: "21" }],
+    ["a friend request's answer", { type: "friend_request" }],
+    ["a friend request", { type: "friend_request", actionType: "accept_friend", actionTarget: PEER }],
+  ])("%s stays unread in the bell when its toast runs out or is closed; opening it marks it read", (_, overrides) => {
+    const { store } = renderWithProviders(<NotificationToastStack />);
+    const raise = (id: string) =>
+      act(() => {
+        store.dispatch(addNotification(makeNotif({ id, actorPubkey: PEER, ...overrides })));
+      });
+    const readState = () => store.getState().notifications.notifications.map((n) => [n.id, !!n.read]);
+
+    raise("ran-out");
+    act(() => {
+      vi.advanceTimersByTime(16_000);
+    });
+    raise("closed");
+    act(() => screen.getByLabelText("Dismiss notification").click());
+    expect(screen.queryByLabelText("Dismiss notification")).toBeNull();
+    expect(readState()).toEqual([["ran-out", false], ["closed", false]]);
+
+    raise("opened");
+    act(() => (screen.getByLabelText("Dismiss notification").closest(".cursor-pointer") as HTMLElement).click());
+    expect(readState()).toEqual([["ran-out", false], ["closed", false], ["opened", true]]);
+  });
+
+  it("names the person who sent a friend request once their profile arrives, a short npub until then", () => {
     const { store } = renderWithProviders(<NotificationToastStack />);
     act(() => {
-      store.dispatch(addNotification(makeNotif({ id: "fa", type: "friend_request", body: "accepted" })));
+      store.dispatch(
+        addNotification(
+          makeNotif({ id: "fr", type: "friend_request", title: "Friend request", body: "hi", actorPubkey: PEER, actionType: "accept_friend", actionTarget: PEER }),
+        ),
+      );
     });
+    expect(screen.queryByText(/^npub1\S+ sent you a friend request$/)).not.toBeNull();
+
     act(() => {
-      vi.advanceTimersByTime(6_000);
+      profileCache.handleProfileEvent({
+        id: "e".repeat(64),
+        pubkey: PEER,
+        kind: 0,
+        created_at: 1_700_000_000,
+        tags: [],
+        content: JSON.stringify({ name: "Ada" }),
+        sig: "0".repeat(128),
+      });
     });
-    expect(store.getState().notifications.notifications).toHaveLength(0);
+    expect(screen.queryByText("Ada sent you a friend request")).not.toBeNull();
+    expect(screen.queryByText("hi")).not.toBeNull();
   });
 });

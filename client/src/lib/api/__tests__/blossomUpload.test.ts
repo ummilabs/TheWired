@@ -206,13 +206,35 @@ describe("blossomUpload host matrix", () => {
     expect(calls.map((c) => c.origin)).toEqual([CUSTOM_A, CUSTOM_B]);
   });
 
-  it("ignores a non-http URL in the server's descriptor", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ url: "javascript:alert(1)" }), { status: 200 })),
-    );
-    const res = await blossomUpload(file(), plan({ kind: "public" }));
-    expect(res.url).toMatch(new RegExp(`^${OWN}/[0-9a-f]{64}\\.png$`));
+  describe("the URL in the server's descriptor", () => {
+    /** sha256 of the four bytes in `file()`. */
+    const SHA = "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a";
+    const returned = async (url: unknown) => {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ url }), { status: 200 })));
+      return (await blossomUpload(file(), plan({ kind: "public" }))).url;
+    };
+
+    it.each([
+      ["on another host", `https://cdn.example.com/${SHA}.webp`],
+      ["without an extension", `https://cdn.example.com/${SHA}`],
+      ["in upper case", `https://cdn.example.com/${SHA.toUpperCase()}.png`],
+    ])("is taken when it names the uploaded bytes (%s)", async (_label, url) => {
+      expect(await returned(url)).toBe(url);
+    });
+
+    it.each([
+      ["another hash", `https://cdn.example.com/${"a".repeat(64)}.png`],
+      ["no hash", "https://cdn.example.com/welcome"],
+      ["our hash only in the query", `https://cdn.example.com/welcome?file=${SHA}`],
+      ["our hash only in the fragment", `https://cdn.example.com/welcome#/${SHA}.png`],
+      ["our hash only as the host's user", `https://${SHA}@cdn.example.com/welcome`],
+      ["a path that leads away from our hash", `https://cdn.example.com/${SHA}.png/../welcome`],
+      ["another scheme", "javascript:alert(1)"],
+      ["another scheme with our hash", `ftp://cdn.example.com/${SHA}.png`],
+      ["nothing usable", 7],
+    ])("is replaced by the server's own address when it names %s", async (_label, url) => {
+      expect(await returned(url)).toBe(`${OWN}/${SHA}.png`);
+    });
   });
 });
 

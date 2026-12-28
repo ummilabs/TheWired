@@ -9,28 +9,42 @@
 //  - list already names it → nothing to do, stamp the check;
 //  - list lacks it → republish the SAME list with the platform relay appended,
 //    every other relay and the order untouched; re-check at most once a day;
-//  - a list that lacks it and is NEWER than the one we appended to was saved
+//  - a list that lacks it and is NEWER than one that named it was saved
 //    without it on purpose (here or in another client): opt out, never append
 //    again — until the user puts it back, which lifts the opt-out;
-//  - no list at all is handled by loginFlow (it publishes the default list).
+//  - no list at all → publish the default one. Only once that is certain: a
+//    relay that did not answer may hold the list they chose elsewhere.
+//
+// Loaded some seconds after a login (login/relayBootstrap), not with the app.
 
 import { APP_RELAY, BOOTSTRAP_RELAYS } from "./constants";
 import { normalizeRelayUrl } from "./relayUrl";
-import { buildDMRelayListEvent } from "./eventBuilder";
-import { signAndPublish } from "./publish";
+import { APP_RELAY_URL, parseDMRelayList } from "./dmRelayList";
+import { takeDMRelayList } from "./loginFlow";
+import { changeOwnList, ListNotSaved, ownRelaysKnown, whileSignedIn } from "./ownListRelays";
+import { keptOwnList } from "./ownListStore";
 import { getUserState, saveUserState } from "../db/userStateStore";
 import { store } from "../../store";
-import { setDMRelayList, type SignerType } from "../../store/slices/identitySlice";
+import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 
 export const APP_RELAY_RECHECK_MS = 24 * 60 * 60 * 1000;
 /** userStateStore key (per account) of the AppRelayListRecord. */
 export const DM_RELAY_APP_RELAY_RECORD_KEY = "dm_relay_list_app_relay";
 
+/** What a first list names. */
+const DEFAULT_RELAYS = [APP_RELAY, "wss://relay.damus.io", "wss://nos.lol"];
+
+/** When to look again while relays are silent; longer every time. */
+export const LOOK_AGAIN_MS = 10 * 60 * 1000;
+/** Looks at which a silent relay holds up an append. */
+const PATIENT_LOOKS = 2;
+
 /** What this device remembers about the platform relay in the own list. */
 export interface AppRelayListRecord {
   /** Last time the list was judged (ms). */
   checkedAt: number;
-  /** created_at (s) of the list THIS device published with the relay appended. */
+  /** created_at (s) of a list this device published with the relay appended.
+   *  Written by versions up to 0.8.3; `presentAt` has it since. */
   appendedAt?: number;
   /** created_at (s) of the newest list we saw that DID carry the relay. A later
    *  list without it is a removal, whoever published the earlier one. */
@@ -39,69 +53,14 @@ export interface AppRelayListRecord {
   optOut?: boolean;
 }
 
-/** Bootstrap-relay EOSEs settle the own-list query: all of them, or a grace
- *  period after the first (a slow relay must not stall login forever). */
-export const EOSE_SETTLE_GRACE_MS = 5_000;
-
-/**
- * Decide once per login WHEN the fetched kind-10050 lists are complete enough
- * to act on. Acting on the FIRST relay's EOSE would let a stale, fast relay
- * serving an old list make us republish an appended copy with `created_at =
- * now` over a newer list the user saved elsewhere — and again every day.
- */
-export function createEoseSettler(
-  relayUrls: readonly string[],
-  onSettle: () => void,
-  graceMs: number = EOSE_SETTLE_GRACE_MS,
-): { onEOSE(relayUrl: string): void; cancel(): void } {
-  const expected = new Set(relayUrls.map((u) => normalizeRelayUrl(u) ?? u));
-  const seen = new Set<string>();
-  let settled = false;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const settle = () => {
-    if (settled) return;
-    settled = true;
-    if (timer) clearTimeout(timer);
-    onSettle();
-  };
-  return {
-    onEOSE(relayUrl: string) {
-      if (settled) return;
-      seen.add(normalizeRelayUrl(relayUrl) ?? relayUrl);
-      if (seen.size >= expected.size) {
-        settle();
-        return;
-      }
-      if (!timer) timer = setTimeout(settle, graceMs);
-    },
-    cancel() {
-      settled = true;
-      if (timer) clearTimeout(timer);
-    },
-  };
+export interface AppRelayPlan {
+  action: "append" | "keep" | "opt_out" | "skip";
+  /** What to remember. */
+  record?: AppRelayListRecord;
 }
 
-export type AppRelayPlan =
-  | { action: "append"; next: string[]; record: AppRelayListRecord }
-  | { action: "keep"; record: AppRelayListRecord }
-  | { action: "opt_out"; record: AppRelayListRecord }
-  | { action: "skip" };
-
-const APP_RELAY_URL = normalizeRelayUrl(APP_RELAY) ?? APP_RELAY;
-
-function same(a: string, b: string): boolean {
-  return (normalizeRelayUrl(a) ?? a) === (normalizeRelayUrl(b) ?? b);
-}
-
-export function listHasAppRelay(urls: readonly string[], appRelay: string = APP_RELAY_URL): boolean {
-  return urls.some((u) => same(u, appRelay));
-}
-
-/** The list with the platform relay appended — never removed from, never
- *  reordered. Unchanged (a copy) when it is already there. */
-export function withAppRelay(urls: readonly string[], appRelay: string = APP_RELAY_URL): string[] {
-  if (listHasAppRelay(urls, appRelay)) return [...urls];
-  return [...urls, normalizeRelayUrl(appRelay) ?? appRelay];
+function listHasAppRelay(urls: readonly string[]): boolean {
+  return urls.some((url) => (normalizeRelayUrl(url) ?? url) === APP_RELAY_URL);
 }
 
 /** Pure decision for one look at the account's current list. */
@@ -111,11 +70,9 @@ export function planAppRelayAppend(input: {
   listCreatedAt: number;
   record: AppRelayListRecord | undefined;
   nowMs: number;
-  appRelay?: string;
 }): AppRelayPlan {
   const { list, listCreatedAt, record, nowMs } = input;
-  const appRelay = input.appRelay ?? APP_RELAY_URL;
-  if (listHasAppRelay(list, appRelay)) {
+  if (listHasAppRelay(list)) {
     return {
       action: "keep",
       record: {
@@ -134,63 +91,62 @@ export function planAppRelayAppend(input: {
     return { action: "opt_out", record: { ...record, checkedAt: nowMs, optOut: true } };
   }
   if (record && nowMs - record.checkedAt < APP_RELAY_RECHECK_MS) return { action: "skip" };
-  return {
-    action: "append",
-    next: withAppRelay(list, appRelay),
-    record: { checkedAt: nowMs, appendedAt: record?.appendedAt, optOut: false },
-  };
+  return { action: "append" };
 }
 
-export type EnsureAppRelayResult = "present" | "appended" | "opted_out" | "skipped" | "failed";
-
 /**
- * Apply the rule to the list loginFlow just fetched for `pubkey`. Signs and
- * publishes only when an append is due — and never on a remote (NIP-46)
- * signer's behalf, which would fire an unprompted bunker approval at login
- * (the same rule the default-list publish follows).
+ * Apply the rule to `pubkey`'s list, once per login.
+ *
+ * Nobody has clicked for this, so it is more careful than a change the person
+ * makes. It never asks a remote (NIP-46) signer, which would show them a
+ * prompt they cannot place. And while a relay is silent, which may have a newer
+ * list, it waits for a better moment: right after a start many are slow.
  */
-export async function ensureAppRelayInOwnDMList(
-  pubkey: string,
-  signerType: SignerType,
-  list: { relays: readonly string[]; createdAt: number },
-  nowMs: number = Date.now(),
-): Promise<EnsureAppRelayResult> {
-  if (list.relays.length === 0) return "skipped";
-  let record: AppRelayListRecord | undefined;
+export async function keepOwnDMRelayList(pubkey: string, look = 0): Promise<void> {
+  const kind = EVENT_KINDS.DM_RELAYS;
+  // Once per session, also when nothing is to do here: this computer notes
+  // which relay list is the newest (ownListRelays).
+  if (look === 0) void ownRelaysKnown({ pubkey, kind: EVENT_KINDS.RELAY_LIST }).catch(() => {});
   try {
-    record = await getUserState<AppRelayListRecord>(DM_RELAY_APP_RELAY_RECORD_KEY);
-  } catch {
-    record = undefined;
-  }
-  const plan = planAppRelayAppend({ list: list.relays, listCreatedAt: list.createdAt, record, nowMs });
-  switch (plan.action) {
-    case "skip":
-      return "skipped";
-    case "keep":
-      await saveUserState(DM_RELAY_APP_RELAY_RECORD_KEY, plan.record).catch(() => {});
-      return "present";
-    case "opt_out":
-      await saveUserState(DM_RELAY_APP_RELAY_RECORD_KEY, plan.record).catch(() => {});
-      return "opted_out";
-    case "append": {
-      if (signerType === "nip46") return "skipped";
-      // Guard against a stale signer / account switch mid-flight.
-      if (store.getState().identity.pubkey !== pubkey) return "skipped";
-      const unsigned = buildDMRelayListEvent(pubkey, plan.next);
-      try {
-        await signAndPublish(unsigned, BOOTSTRAP_RELAYS);
-      } catch {
-        return "failed"; // no stamp: the next login tries again
-      }
-      if (store.getState().identity.pubkey !== pubkey) return "skipped";
-      store.dispatch(setDMRelayList({ relays: plan.next, createdAt: unsigned.created_at }));
-      await saveUserState("dm_relay_list", plan.next).catch(() => {});
-      await saveUserState(DM_RELAY_APP_RELAY_RECORD_KEY, {
-        ...plan.record,
-        appendedAt: unsigned.created_at,
-        presentAt: unsigned.created_at,
-      }).catch(() => {});
-      return "appended";
+    const record = await whileSignedIn(pubkey, getUserState<AppRelayListRecord>(DM_RELAY_APP_RELAY_RECORD_KEY));
+    const judge = (list: NostrEvent) =>
+      planAppRelayAppend({
+        list: parseDMRelayList(list),
+        listCreatedAt: list.created_at,
+        record,
+        nowMs: Date.now(),
+      });
+
+    let list = await whileSignedIn(pubkey, keptOwnList(pubkey, kind));
+    // `dmRelayList`: versions up to 0.8.3 kept a list without its date.
+    const { signerType, dmRelayList } = store.getState().identity;
+    if (signerType !== "nip46" && (!list || judge(list).action === "append")) {
+      const change = changeOwnList({
+        pubkey,
+        kind,
+        isAutomatic: true,
+        // Where other people's apps look it up.
+        alsoOn: BOOTSTRAP_RELAYS,
+        change: (base, { missing }) => {
+          if (!base) {
+            return dmRelayList.length > 0 ? null : { tags: DEFAULT_RELAYS.map((url) => ["relay", url]), content: "" };
+          }
+          if (look < PATIENT_LOOKS && missing.some((relay) => !relay.unreachable)) {
+            throw new ListNotSaved("A relay is silent.", true);
+          }
+          if (judge(base).action !== "append") return null;
+          return { tags: [...base.tags, ["relay", APP_RELAY_URL]], content: base.content };
+        },
+        adopt: (newest) => void takeDMRelayList(pubkey, newest),
+      });
+      list = await whileSignedIn(pubkey, change);
     }
+    const plan = list && judge(list);
+    if (plan?.record) await saveUserState(DM_RELAY_APP_RELAY_RECORD_KEY, plan.record);
+  } catch (err) {
+    // Any other failure can wait for the next login. An account that was left
+    // meanwhile ends here too.
+    if (!(err instanceof ListNotSaved && err.later)) return;
+    setTimeout(() => void keepOwnDMRelayList(pubkey, look + 1), LOOK_AGAIN_MS * (look + 1));
   }
 }

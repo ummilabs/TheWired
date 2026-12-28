@@ -12,8 +12,9 @@ export interface ToolContext {
   /** The originating provider tool-call id (kept on PendingWrites as a field —
    *  never used as their identity, see audit #48). */
   toolCallId: string;
-  /** The turn's abort signal — long-running tools (web search) pass it to their
-   *  fetches so Stop / logout actually cancels them (audit #94). */
+  /** Fires when this call is over: the turn was stopped (Stop, logout), or the
+   *  tool ran out of time. Tools that wait for something pass it on, so the
+   *  request behind them ends too (audit #94). */
   signal?: AbortSignal;
 }
 
@@ -23,6 +24,9 @@ export interface ToolRunResult {
   /** Explicit failure flag — preferred over sniffing the output for "Error" (a
    *  legitimate result could start with that word). Defaults handled by callers. */
   isError?: boolean;
+  /** The call made no sense: no such tool, or arguments that aren't what it
+   *  takes. Not set when a tool ran and failed. */
+  malformed?: boolean;
   /** Set by write tools — the PendingWrite registered for human approval. */
   pendingWriteId?: string;
 }

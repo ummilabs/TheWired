@@ -38,6 +38,7 @@ export function fetchAuthorServers(pubkey: string): Promise<string[]> {
     subId = relayManager.subscribe({
       filters: [{ kinds: [EVENT_KINDS.BLOSSOM_SERVER_LIST], authors: [pubkey], limit: 1 }],
       relayUrls: BOOTSTRAP_RELAYS,
+      priority: "lookup",
       onEvent: (event) => {
         if (event.pubkey !== pubkey || event.kind !== EVENT_KINDS.BLOSSOM_SERVER_LIST) return;
         if (!verifyEventSync(event)) return;

@@ -1,22 +1,11 @@
+import { httpUrl } from "@ishtarservices/core";
 import type { NostrEvent } from "@/types/nostr";
 import { readPublishedAt } from "@/lib/nostr/publishedAt";
-import type { MusicAlbum, MusicVisibility, ProjectType } from "@/types/music";
+import type { MusicAlbum, ProjectType } from "@/types/music";
 import { looksLikeNip44 } from "./nip44Shape";
-import { parseMembers, ownersOf } from "./sharedKey/members";
-
-/** Determine visibility from event tags */
-function parseVisibility(event: NostrEvent): MusicVisibility {
-  if (event.tags.some((t) => t[0] === "h")) return "space";
-  const vis = event.tags.find((t) => t[0] === "visibility")?.[1];
-  if (vis === "private" || vis === "unlisted") return "private"; // backward compat
-  return "public";
-}
-
-/** Member p-tags (incl. shared-key `owner`s) are cleartext on every form. */
-function memberFields(event: NostrEvent): Pick<MusicAlbum, "members" | "owners"> {
-  const members = parseMembers(event.tags);
-  return { members, owners: ownersOf(members) };
-}
+import { memberFields } from "./sharedKey/members";
+import { parseSharingDisabled } from "./trackParser";
+import { visibilityOf } from "./visibilityOf";
 
 /** Parse a kind:33123 music album event into display data */
 export function parseAlbumEvent(event: NostrEvent): MusicAlbum {
@@ -25,8 +14,8 @@ export function parseAlbumEvent(event: NostrEvent): MusicAlbum {
   const artist =
     event.tags.find((t) => t[0] === "artist")?.[1] ?? event.pubkey;
   const imageUrl =
-    event.tags.find((t) => t[0] === "image")?.[1] ??
-    event.tags.find((t) => t[0] === "thumb")?.[1];
+    httpUrl(event.tags.find((t) => t[0] === "image")?.[1]) ??
+    httpUrl(event.tags.find((t) => t[0] === "thumb")?.[1]);
   const blurhash = event.tags.find((t) => t[0] === "blurhash")?.[1];
   const genre = event.tags.find((t) => t[0] === "genre")?.[1];
   const projectType = (event.tags.find((t) => t[0] === "project_type")?.[1] ?? "album") as ProjectType;
@@ -59,12 +48,11 @@ export function parseAlbumEvent(event: NostrEvent): MusicAlbum {
     ? pTags.filter((t) => t[3] === "collaborator").map((t) => t[1])
     : [];
 
-  const visibility = parseVisibility(event);
+  const visibility = visibilityOf(event.tags);
   // Every h tag (multi-space); the first one stays `spaceId` for the UI.
   const spaceIds = event.tags.filter((t) => t[0] === "h" && t[1]).map((t) => t[1]);
   const spaceId = spaceIds[0];
   const channelId = event.tags.find((t) => t[0] === "channel")?.[1];
-  const sharingDisabled = event.tags.some((t) => t[0] === "sharing" && t[1] === "disabled");
   const revisionSummary = event.tags.find((t) => t[0] === "revision_summary")?.[1];
 
   return {
@@ -76,7 +64,7 @@ export function parseAlbumEvent(event: NostrEvent): MusicAlbum {
     artistPubkeys,
     featuredArtists,
     collaborators,
-    ...memberFields(event),
+    ...memberFields(event.pubkey, event.tags),
     projectType,
     imageUrl,
     blurhash,
@@ -91,7 +79,7 @@ export function parseAlbumEvent(event: NostrEvent): MusicAlbum {
     spaceId,
     spaceIds,
     channelId,
-    sharingDisabled: sharingDisabled || undefined,
+    sharingDisabled: parseSharingDisabled(event),
     revisionSummary,
   };
 }
@@ -105,8 +93,7 @@ export async function parsePrivateAlbumEvent(
   event: NostrEvent,
   viewerPubkey: string,
 ): Promise<MusicAlbum | null> {
-  const visibility = parseVisibility(event);
-  if (visibility !== "private") return parseAlbumEvent(event);
+  if (visibilityOf(event.tags) !== "private") return parseAlbumEvent(event);
 
   // If content is empty, fall back to cleartext parsing (old-style unlisted).
   // Non-NIP-44 content (a soot plain-text description) is cleartext too.
@@ -155,9 +142,9 @@ export async function parsePrivateAlbumEvent(
       artistPubkeys,
       featuredArtists,
       collaborators: collaboratorsDecrypted,
-      ...memberFields(event),
+      ...memberFields(event.pubkey, event.tags),
       projectType: ((meta.projectType as string) ?? "album") as ProjectType,
-      imageUrl: meta.imageUrl as string | undefined,
+      imageUrl: httpUrl(meta.imageUrl),
       genre: meta.genre as string | undefined,
       hashtags: (meta.hashtags as string[]) ?? [],
       trackRefs,
@@ -165,7 +152,9 @@ export async function parsePrivateAlbumEvent(
       createdAt: event.created_at,
       publishedAt: readPublishedAt(event),
       visibility: "private",
+      encrypted: true,
       spaceIds: [],
+      sharingDisabled: parseSharingDisabled(event),
       revisionSummary: meta.revisionSummary as string | undefined,
     };
   } catch {

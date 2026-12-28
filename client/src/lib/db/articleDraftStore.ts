@@ -43,7 +43,9 @@ export async function upsertDraft(
   now: number = Date.now(),
 ): Promise<ArticleDraftRecord> {
   const db = await getDB();
-  const existing = await db.get("articleDrafts", id);
+  // In one transaction: whoever lists or deletes drafts right after this waits for it.
+  const tx = db.transaction("articleDrafts", "readwrite");
+  const existing = await tx.store.get(id);
   const record: StoredDraft = {
     ...fields,
     id,
@@ -52,7 +54,8 @@ export async function upsertDraft(
     _account: account,
     _cachedAt: now,
   };
-  await db.put("articleDrafts", record);
+  await tx.store.put(record);
+  await tx.done;
   await evictOverflow(account);
   return strip(record);
 }

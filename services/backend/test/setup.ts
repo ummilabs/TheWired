@@ -36,6 +36,10 @@ process.env.MEILISEARCH_URL =
   process.env.TEST_MEILISEARCH_URL ?? "http://localhost:7700";
 process.env.MEILISEARCH_KEY =
   process.env.TEST_MEILISEARCH_KEY ?? "thewired_dev_key";
+// Nothing listens here. Left unset, the ingester tests that use real sockets
+// dial the default, the developer's own relay on 7777, and ingest its events
+// into the test database while the test runs.
+process.env.RELAY_URL = "ws://127.0.0.1:9";
 process.env.LOG_LEVEL = "silent";
 process.env.NODE_ENV = "test";
 // The voice E2EE token gate (docs/E2EE_CALLS.md §6) is on by default; pin it

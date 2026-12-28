@@ -109,3 +109,22 @@ export function matchEmbed(url: string): EmbedMatch | null {
   }
   return null;
 }
+
+/** The only hosts ever put in a frame. The app's CSP `frame-src` matches. */
+const FRAME_HOSTS: readonly string[] = [
+  "www.youtube-nocookie.com",
+  "platform.twitter.com",
+  "open.spotify.com",
+  "www.tiktok.com",
+];
+
+/** May this URL go into an `<iframe>`? https, on a host from the list. */
+export function isFrameUrl(url: string | null): url is string {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && FRAME_HOSTS.includes(u.host) && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}

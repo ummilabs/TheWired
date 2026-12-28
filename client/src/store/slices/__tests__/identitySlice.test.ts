@@ -12,6 +12,8 @@ const {
   setDMRelayList,
   setFollowList,
   setMuteList,
+  startMuteOp,
+  endMuteOp,
   setPinnedNotes,
   setKnownFollowers,
   addKnownFollower,
@@ -70,7 +72,7 @@ describe("identitySlice", () => {
     expect(store.getState().identity.profile?.name).toBe("V1");
   });
 
-  // ─── profileChecked (Save-gating signal) ───────
+  // ─── profileChecked (a relay has answered) ─────
 
   it("starts with profileChecked false", () => {
     const store = createTestStore();
@@ -83,17 +85,19 @@ describe("identitySlice", () => {
     expect(store.getState().identity.profileChecked).toBe(true);
   });
 
-  it("marks profileChecked true even when a stale duplicate is rejected", () => {
-    // A late stale echo must still flip the gate (we HAVE seen a profile), but
-    // must not overwrite the fresher one.
+  it("the copy kept on this computer is shown, and does not count as an answer", () => {
     const store = createTestStore();
-    store.dispatch(setProfile({ profile: { name: "Fresh" }, createdAt: 200 }));
+    store.dispatch(setProfile({ profile: { name: "Kept" }, createdAt: 200, isKept: true }));
+    expect(store.getState().identity.profile?.name).toBe("Kept");
+    expect(store.getState().identity.profileChecked).toBe(false);
+
+    // A relay that is behind has answered all the same.
     store.dispatch(setProfile({ profile: { name: "Stale" }, createdAt: 100 }));
-    expect(store.getState().identity.profile?.name).toBe("Fresh");
+    expect(store.getState().identity.profile?.name).toBe("Kept");
     expect(store.getState().identity.profileChecked).toBe(true);
   });
 
-  it("markProfileChecked flips the gate without setting a profile (new user / EOSE)", () => {
+  it("markProfileChecked says that a relay has answered without a profile", () => {
     const store = createTestStore();
     store.dispatch(markProfileChecked());
     expect(store.getState().identity.profileChecked).toBe(true);
@@ -185,6 +189,34 @@ describe("identitySlice", () => {
     // Stale relay event arrives
     store.dispatch(setFollowList({ follows: ["pk1"], createdAt: 1700000000 }));
     expect(store.getState().identity.followList).toEqual(["pk1", "pk2"]);
+  });
+
+  // ─── mutes that are being saved ────────────────
+
+  describe("mutes that are being saved", () => {
+    const mute = (value: string, on = true) => ({ entry: { type: "word" as const, value }, on });
+    const words = (store: ReturnType<typeof createTestStore>) => store.getState().identity.muteList.map((m) => m.value);
+
+    it("stay on screen when a list without them arrives, each until it is saved itself", () => {
+      const store = createTestStore();
+      store.dispatch(startMuteOp(mute("one")));
+      store.dispatch(startMuteOp(mute("two")));
+      store.dispatch(endMuteOp({ ...mute("one"), saved: true }));
+      store.dispatch(setMuteList({ mutes: [mute("one").entry], createdAt: 5 }));
+      expect(words(store)).toEqual(["one", "two"]);
+      store.dispatch(endMuteOp({ ...mute("two"), saved: true }));
+      store.dispatch(setMuteList({ mutes: [], createdAt: 6 }));
+      expect(words(store)).toEqual([]);
+    });
+
+    it("on, off and on again: the first one failing does not undo the last", () => {
+      const store = createTestStore();
+      store.dispatch(startMuteOp(mute("gm")));
+      store.dispatch(startMuteOp(mute("gm", false)));
+      store.dispatch(startMuteOp(mute("gm")));
+      store.dispatch(endMuteOp({ ...mute("gm"), saved: false }));
+      expect(words(store)).toEqual(["gm"]);
+    });
   });
 
   // ─── setMuteList ───────────────────────────────

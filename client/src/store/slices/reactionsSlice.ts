@@ -1,4 +1,5 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import { recordOf } from "../recordOf";
 
 /** A reaction's reactor + content, keyed by its kind:7 event id. */
 interface ReactionEntry {
@@ -17,7 +18,7 @@ interface ReactionsState {
   byEventId: Record<string, string>;
 }
 
-const initialState: ReactionsState = { byTarget: {}, byEventId: {} };
+const initialState: ReactionsState = { byTarget: recordOf(), byEventId: {} };
 
 export interface ReactionInput {
   targetEventId: string;

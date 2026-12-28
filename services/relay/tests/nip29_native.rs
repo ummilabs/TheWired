@@ -13,9 +13,12 @@ mod common;
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use common::{make_app_state, send_event, setup_test_pool, sign_event, sign_h_tagged, test_db_url, TestIdentity};
+use common::{
+    make_app_state, send_event, setup_test_pool, sign_event, sign_h_tagged, skip_reason, test_db_url, TestIdentity,
+};
 use thewired_relay::db::membership_source;
 use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 
 fn parse_ok(value: &serde_json::Value) -> (bool, String) {
@@ -399,7 +402,7 @@ async fn join_and_leave_republish_group_state_only_on_a_change() {
 /// authenticated as `authed` (None = anonymous), plus the CLOSED reason if any.
 async fn req_kinds(
     state: &Arc<thewired_relay::server::AppState>,
-    tx: &tokio::sync::broadcast::Sender<thewired_relay::nostr::event::Event>,
+    tx: &LiveSender,
     authed: Option<&str>,
     filter: serde_json::Value,
 ) -> (Vec<i64>, Option<String>) {
@@ -579,7 +582,7 @@ async fn platform_space_lookup_fails_closed() {
     // A database this role can reach that has no `app.*` (nor `relay.*`).
     let url = test_db_url().rsplit_once('/').map(|(base, _)| format!("{base}/postgres")).unwrap();
     let Ok(bare) = sqlx::PgPool::connect(&url).await else {
-        eprintln!("SKIP: no bare database reachable at {url}");
+        eprintln!("SKIP: {}", skip_reason(format!("no bare database reachable at {url}")));
         return;
     };
     let present: Option<String> = sqlx::query_scalar("SELECT to_regclass('app.spaces')::text")
@@ -587,7 +590,7 @@ async fn platform_space_lookup_fails_closed() {
         .await
         .unwrap();
     if present.is_some() {
-        eprintln!("SKIP: {url} has app.spaces");
+        eprintln!("SKIP: {}", skip_reason(format!("{url} has app.spaces")));
         return;
     }
     assert!(thewired_relay::db::group_store::platform_space_exists(&bare, "x").await.is_err());
@@ -693,6 +696,34 @@ async fn create_group_rejects_takeover_of_existing_group() {
     // A fresh id by the attacker still works — only takeovers are blocked.
     let (ok, _) = parse_ok(&send_event(&state, &tx, &create_group_event(&attacker, "native-grp-attacker-own", "Theirs")).await);
     assert!(ok, "creating a NEW group must still work");
+}
+
+/// The id of a deleted space is not given to a group, and neither is one that
+/// stored events name: an id stands for one group and its history.
+#[tokio::test]
+async fn create_group_rejects_an_id_that_was_used_before() {
+    let pool = pool_or_skip!();
+    let (state, tx) = make_app_state(pool.clone());
+    let (alice, bob) = (TestIdentity::from_seed(34), TestIdentity::from_seed(35));
+    sqlx::query("INSERT INTO app.retired_space_ids (space_id) VALUES ('deleted-space')").execute(&pool).await.unwrap();
+    let elsewhere = sign_event(&alice, 9, vec![vec!["h".into(), "x".into()], vec!["h".into(), "still-named".into()]], "", 1);
+    assert!(state.pool.store_event(&elsewhere).await.unwrap());
+
+    for id in ["deleted-space", "still-named"] {
+        let create = create_group_event(&bob, id, "Again");
+        let (ok, msg) = parse_ok(&send_event(&state, &tx, &create).await);
+        assert!(!ok && msg.contains("used before"), "{id}: got ok={ok} msg={msg}");
+        assert!(!state.pool.group_exists(id).await.unwrap());
+        assert!(state.pool.get_event_by_id(&create.id).await.unwrap().is_none());
+    }
+
+    // A backend from before that table: the rest is still checked.
+    sqlx::query("ALTER TABLE app.retired_space_ids RENAME TO retired_space_ids_away").execute(&pool).await.unwrap();
+    let unused = parse_ok(&send_event(&state, &tx, &create_group_event(&bob, "never-used", "New")).await);
+    let named = parse_ok(&send_event(&state, &tx, &create_group_event(&bob, "still-named", "Again, again")).await);
+    sqlx::query("ALTER TABLE app.retired_space_ids_away RENAME TO retired_space_ids").execute(&pool).await.unwrap();
+    assert!(unused.0, "{}", unused.1);
+    assert!(!named.0);
 }
 
 /// A group id the relay knows only as an admin-less row in `relay.groups`

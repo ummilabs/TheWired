@@ -1,4 +1,4 @@
-import { buildBlossomUploadAuth, sameServerOrigin, type UploadPlan } from "@ishtarservices/core";
+import { buildBlossomUploadAuth, parseBlobUrl, sameServerOrigin, type UploadPlan } from "@ishtarservices/core";
 import { getSigner, getSignerTimeoutMs } from "@/lib/nostr/loginFlow";
 import { signingQueue } from "@/lib/nostr/signingQueue";
 import { getApiBaseUrl } from "./client";
@@ -105,9 +105,11 @@ export async function blossomUploadBytes(
 
   const toResult = async (server: string, res: Response): Promise<BlossomUploadResult> => {
     const data = (await res.json().catch(() => ({}))) as { url?: unknown; type?: unknown };
-    // A server picks the URL it returns; only accept a plain http(s) one.
+    // A server picks the URL it returns (its CDN, often another host), and that
+    // URL is what gets published: only take one that names the uploaded bytes.
+    // Every Blossom server also has them at its own `/<sha256>`.
     const url =
-      typeof data.url === "string" && /^https?:\/\//i.test(data.url)
+      typeof data.url === "string" && parseBlobUrl(data.url)?.sha256 === sha256
         ? data.url
         : `${server.replace(/\/+$/, "")}/${sha256}${ext ? `.${ext}` : ""}`;
     return {

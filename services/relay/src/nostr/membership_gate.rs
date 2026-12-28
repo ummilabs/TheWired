@@ -60,9 +60,28 @@ pub fn requires_h_membership_check(kind: i32) -> bool {
     )
 }
 
-/// Upper bound on DISTINCT `h` tags a single event may carry. Each one costs a
-/// membership lookup on publish, so this caps the per-EVENT DB work.
+/// Upper bound on DISTINCT `h` tags a single event may carry, whatever its
+/// kind. Each one costs a lookup on publish, so this caps the per-EVENT DB
+/// work. The relay refuses more on receipt ([`h_tag_violation`]);
+/// [`evaluate_publish_gate`] repeats it for the kinds it decides on.
 pub const MAX_H_TAGS: usize = 16;
+
+/// The `invalid:` reason for an event with more than [`MAX_H_TAGS`] distinct
+/// `h` tags, or `None`. Reads the event alone and stops at the first one over.
+pub fn h_tag_violation(event: &Event) -> Option<String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for tag in &event.tags {
+        let [name, id, ..] = tag.as_slice() else { continue };
+        if name != "h" || seen.contains(&id.as_str()) {
+            continue;
+        }
+        if seen.len() == MAX_H_TAGS {
+            return Some("invalid: too many h tags".to_string());
+        }
+        seen.push(id);
+    }
+    None
+}
 
 /// The author's standing in one h-tagged space, as resolved by the relay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +363,20 @@ mod tests {
             evaluate_publish_gate(&track_ok, &[Member; MAX_H_TAGS]),
             PublishVerdict::Allow
         );
+    }
+
+    /// The cap on receipt has no exempt kinds.
+    #[test]
+    fn too_many_h_tags_are_refused_for_every_kind() {
+        let ids: Vec<String> = (0..=MAX_H_TAGS).map(|i| format!("s{i}")).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        for kind in [5, 9, 1984, 9000, 9022, 20900, 31683] {
+            assert_eq!(h_tag_violation(&multi_h(kind, &refs)).as_deref(), Some("invalid: too many h tags"), "kind {kind}");
+            assert_eq!(h_tag_violation(&multi_h(kind, &refs[..MAX_H_TAGS])), None, "kind {kind} at the cap");
+        }
+        // One space named many times is one space, and a tag without a value names none.
+        assert_eq!(h_tag_violation(&multi_h(9, &["s1"; MAX_H_TAGS * 2])), None);
+        assert_eq!(h_tag_violation(&event_with(9, vec![vec!["h".into()]; MAX_H_TAGS * 2])), None);
     }
 
     /// Duplicate h tags count once toward the cap and collapse in

@@ -4,9 +4,8 @@ import { appSchema, spaces } from "./spaces.js";
 /**
  * Per-(relay, space) ingestion registry (Decentralized Spaces, PACKAGES_DESIGN
  * §6 / M3). This is the allowlist of relays the backend will dial for
- * ingestion, with per-pair approval + health — distinct from `relayDirectory`
- * (a public browse catalog). The multi-relay ingestion manager groups its
- * desired connections by `relayUrl`.
+ * ingestion, with per-pair approval + health. The multi-relay ingestion manager
+ * groups its desired connections by `relayUrl`.
  */
 export const spaceRelays = appSchema.table(
   "space_relays",

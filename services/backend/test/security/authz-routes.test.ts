@@ -98,11 +98,10 @@ describe("PROBE #58 — analytics authz", () => {
   });
 });
 
-describe("push routes authz — device tokens and suppression", () => {
+describe("push routes authz — device tokens", () => {
   const TOKEN = "ExponentPushToken[authzLuna]";
-  const WRAP = "a".repeat(64);
 
-  it("rejects anonymous callers on all three routes", async () => {
+  it("rejects anonymous callers on both routes", async () => {
     const reg = await server.inject({
       method: "POST",
       url: "/push/devices",
@@ -112,12 +111,9 @@ describe("push routes authz — device tokens and suppression", () => {
 
     const del = await server.inject({ method: "DELETE", url: "/push/devices", payload: { token: TOKEN } });
     expect(del.statusCode).toBe(401);
-
-    const sup = await server.inject({ method: "POST", url: "/push/suppress", payload: { eventIds: [WRAP] } });
-    expect(sup.statusCode).toBe(401);
   });
 
-  it("scopes deletion and suppression to the caller's own pubkey", async () => {
+  it("scopes deletion to the caller's own pubkey", async () => {
     const { pushService } = await import("../../src/services/pushService.js");
     await pushService.registerDevice({ pubkey: LUNA.pubkey, provider: "expo", token: TOKEN, platform: "ios" });
 
@@ -131,16 +127,6 @@ describe("push routes authz — device tokens and suppression", () => {
     expect(del.statusCode).toBe(200);
     expect(del.json().data.removed).toBe(false);
     expect(await pushService.devicesFor(LUNA.pubkey)).toHaveLength(1);
-
-    // /push/suppress is a deprecated no-op: authenticated 200, no state.
-    const sup = await server.inject({
-      method: "POST",
-      url: "/push/suppress",
-      headers: { "x-auth-pubkey": MARCUS.pubkey },
-      payload: { eventIds: [WRAP] },
-    });
-    expect(sup.statusCode).toBe(200);
-    expect(sup.json().data.deprecated).toBe(true);
   });
 });
 

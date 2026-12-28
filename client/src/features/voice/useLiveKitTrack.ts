@@ -13,19 +13,19 @@ import type { TileSource } from "@/types/calling";
  * re-attaches — a permanently black self-view.
  */
 export function useLiveKitTrack(
-  pubkey: string,
+  identity: string,
   source: TileSource,
   isLocal?: boolean,
 ): Track | null {
   const [track, setTrack] = useState<Track | null>(() =>
-    getParticipantTrack(pubkey, source, !!isLocal),
+    getParticipantTrack(identity, source, !!isLocal),
   );
 
   useEffect(() => {
-    const resolve = () => setTrack(getParticipantTrack(pubkey, source, !!isLocal));
+    const resolve = () => setTrack(getParticipantTrack(identity, source, !!isLocal));
     resolve();
     return onTrackTopologyChanged(resolve);
-  }, [pubkey, source, isLocal]);
+  }, [identity, source, isLocal]);
 
   return track;
 }

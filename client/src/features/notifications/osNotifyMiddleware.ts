@@ -1,6 +1,7 @@
 import type { Middleware } from "@reduxjs/toolkit";
 import {
   addNotification,
+  dndActive,
   type InAppNotification,
   type NotificationPreferences,
 } from "@/store/slices/notificationSlice";
@@ -15,9 +16,7 @@ interface NotificationsState {
 /** A banner or a sound is wanted: notifications on, Do Not Disturb off, and
  *  system notifications or Sound switched on. */
 function wantsOsNotifications(prefs: NotificationPreferences): boolean {
-  if (!prefs.enabled || !(prefs.browserNotifications || prefs.sound)) return false;
-  if (prefs.dnd && (!prefs.dndUntil || prefs.dndUntil > Date.now())) return false;
-  return true;
+  return prefs.enabled && (prefs.browserNotifications || prefs.sound) && !dndActive(prefs);
 }
 
 /**

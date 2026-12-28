@@ -1,3 +1,4 @@
+import { httpUrl } from "@ishtarservices/core";
 import type { NostrEvent } from "@/types/nostr";
 import type { CustomEmoji, EmojiSet } from "@/types/emoji";
 
@@ -5,15 +6,16 @@ import type { CustomEmoji, EmojiSet } from "@/types/emoji";
 export function parseEmojiSetEvent(event: NostrEvent): EmojiSet {
   const dTag = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
   const title = event.tags.find((t) => t[0] === "title")?.[1];
-  const image = event.tags.find((t) => t[0] === "image")?.[1];
+  const image = httpUrl(event.tags.find((t) => t[0] === "image")?.[1]);
   const description = event.tags.find((t) => t[0] === "description")?.[1];
 
   const emojis: CustomEmoji[] = [];
   for (const tag of event.tags) {
-    if (tag[0] === "emoji" && tag[1] && tag[2]) {
+    const url = httpUrl(tag[2]);
+    if (tag[0] === "emoji" && tag[1] && url) {
       emojis.push({
         shortcode: tag[1],
-        url: tag[2],
+        url,
         setAddress: tag[3],
       });
     }
@@ -41,10 +43,11 @@ export function parseUserEmojiListEvent(event: NostrEvent): {
   const setRefs: string[] = [];
 
   for (const tag of event.tags) {
-    if (tag[0] === "emoji" && tag[1] && tag[2]) {
+    const url = httpUrl(tag[2]);
+    if (tag[0] === "emoji" && tag[1] && url) {
       emojis.push({
         shortcode: tag[1],
-        url: tag[2],
+        url,
         setAddress: tag[3],
       });
     } else if (tag[0] === "a" && tag[1]?.startsWith("30030:")) {

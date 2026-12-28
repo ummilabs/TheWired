@@ -3,6 +3,7 @@ import { useListenTogether } from "./useListenTogether";
 import { useAudioPlayer } from "@/features/music/useAudioPlayer";
 import { useAppSelector } from "@/store/hooks";
 import { useProfile } from "@/features/profile/useProfile";
+import { CoverImage } from "@/features/music/CoverImage";
 import { getTrackImage } from "@/features/music/trackImage";
 import { useResolvedArtist } from "@/features/music/useResolvedArtist";
 import { ReactionOverlay } from "./ReactionOverlay";
@@ -35,7 +36,7 @@ export function CallNowPlaying() {
       {/* Album art background blur */}
       {imageUrl && (
         <div className="absolute inset-0 overflow-hidden opacity-20">
-          <img
+          <CoverImage
             src={imageUrl}
             alt=""
             className="h-full w-full object-cover blur-2xl scale-110"
@@ -46,7 +47,7 @@ export function CallNowPlaying() {
       <div className="relative flex items-center gap-3 px-4 py-2.5">
         {/* Album art */}
         {imageUrl ? (
-          <img
+          <CoverImage
             src={imageUrl}
             alt={currentTrack.title}
             className="h-10 w-10 rounded-lg object-cover shadow-md shrink-0"

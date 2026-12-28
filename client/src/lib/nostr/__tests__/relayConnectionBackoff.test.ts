@@ -466,7 +466,7 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
   it("uses a free slot when there is one, closing nothing", () => {
     const { conn, ws } = connected(100);
     for (let i = 1; i <= 99; i++) conn.subscribe(`bg-${i}`, [{ kinds: [9] }]);
-    conn.subscribe("page-1", [{ kinds: [1], limit: 30 }], { priority: true });
+    conn.subscribe("page-1", [{ kinds: [1], limit: 30 }], { priority: "page" });
     expect(reqIds(ws)).toContain("page-1");
     expect(closeIds(ws)).toEqual([]);
   });
@@ -476,7 +476,7 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
     for (let i = 1; i <= 100; i++) conn.subscribe(`bg-${i}`, [{ kinds: [9], "#h": [`g${i}`] }]);
     const before = ws.sent.length;
 
-    conn.subscribe("page-1", [{ kinds: [1], until: 1000, limit: 30 }], { priority: true });
+    conn.subscribe("page-1", [{ kinds: [1], until: 1000, limit: 30 }], { priority: "page" });
     // CLOSE first so the relay never sees more than its cap, then the REQ.
     expect(frameLog(ws).slice(before)).toEqual(["CLOSE bg-100", "REQ page-1"]);
     expect(conn.wasReqSent("page-1")).toBe(true);
@@ -514,7 +514,7 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
       seen = ws.sent.length;
     };
     for (let page = 1; page <= 8; page++) {
-      conn.subscribe(`page-${page}`, [{ kinds: [1], limit: 30 }], { priority: true });
+      conn.subscribe(`page-${page}`, [{ kinds: [1], limit: 30 }], { priority: "page" });
       replay();
       expect(live.has(`page-${page}`)).toBe(true);
       conn.closeSubscription(`page-${page}`);
@@ -528,14 +528,14 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
   it("parks the most recently opened standing sub, not the long-lived ones opened first", () => {
     const { conn, ws } = connected(5);
     for (const id of ["dm-inbox", "bg-chat", "feed", "profile-1", "engagement-9"]) conn.subscribe(id, [{ kinds: [1] }]);
-    conn.subscribe("page-1", [{ kinds: [1] }], { priority: true });
+    conn.subscribe("page-1", [{ kinds: [1] }], { priority: "page" });
     expect(closeIds(ws)).toEqual(["engagement-9"]);
   });
 
   it("the relay's acknowledgement of the parking CLOSE does not drop the sub", () => {
     const { conn, ws } = connected(5);
     for (let i = 1; i <= 5; i++) conn.subscribe(`bg-${i}`, [{ kinds: [9] }]);
-    conn.subscribe("page-1", [{ kinds: [1] }], { priority: true });
+    conn.subscribe("page-1", [{ kinds: [1] }], { priority: "page" });
     ws.simulateMessage(["CLOSED", "bg-5", ""]); // our relay answers every CLOSE this way
     expect(conn.hasSubscription("bg-5")).toBe(true);
     conn.closeSubscription("page-1");
@@ -549,7 +549,7 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
   it("an acknowledgement that arrives after the sub was already restored is ignored too", () => {
     const { conn, ws } = connected(5);
     for (let i = 1; i <= 5; i++) conn.subscribe(`bg-${i}`, [{ kinds: [9] }]);
-    conn.subscribe("page-1", [{ kinds: [1] }], { priority: true });
+    conn.subscribe("page-1", [{ kinds: [1] }], { priority: "page" });
     conn.closeSubscription("page-1"); // cancelled at once: bg-5 is back on the wire
     ws.simulateMessage(["CLOSED", "bg-5", ""]); // the ack of the earlier CLOSE, late
     expect(conn.hasSubscription("bg-5")).toBe(true);
@@ -558,7 +558,7 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
   it("a parked sub closed by the app meanwhile is not sent again, and gets no second CLOSE", () => {
     const { conn, ws } = connected(5);
     for (let i = 1; i <= 5; i++) conn.subscribe(`bg-${i}`, [{ kinds: [9] }]);
-    conn.subscribe("page-1", [{ kinds: [1] }], { priority: true });
+    conn.subscribe("page-1", [{ kinds: [1] }], { priority: "page" });
     conn.closeSubscription("bg-5");
     expect(closeIds(ws).filter((id) => id === "bg-5")).toHaveLength(1);
     conn.closeSubscription("page-1");
@@ -568,7 +568,7 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
   it("restores the parked sub ahead of subs that were already waiting for a slot", () => {
     const { conn, ws } = connected(5);
     for (let i = 1; i <= 8; i++) conn.subscribe(`bg-${i}`, [{ kinds: [9] }]); // bg-6..8 deferred
-    conn.subscribe("page-1", [{ kinds: [1] }], { priority: true });
+    conn.subscribe("page-1", [{ kinds: [1] }], { priority: "page" });
     expect(closeIds(ws)).toEqual(["bg-5"]); // the newest one that was on the wire
     conn.closeSubscription("page-1");
     expect(reqIds(ws).slice(-1)).toEqual(["bg-5"]); // back first, not bg-6
@@ -579,7 +579,7 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
   it("parks at most two subs; a third concurrent request waits at the front of the queue", () => {
     const { conn, ws } = connected(5);
     for (let i = 1; i <= 7; i++) conn.subscribe(`bg-${i}`, [{ kinds: [9] }]);
-    for (const id of ["page-1", "page-2", "page-3"]) conn.subscribe(id, [{ kinds: [1] }], { priority: true });
+    for (const id of ["page-1", "page-2", "page-3"]) conn.subscribe(id, [{ kinds: [1] }], { priority: "page" });
     expect(closeIds(ws)).toEqual(["bg-5", "bg-4"]);
     expect(reqIds(ws)).toContain("page-2");
     expect(reqIds(ws)).not.toContain("page-3");
@@ -595,7 +595,7 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
   it("re-sends a priority request first after a reconnect, with nothing left parked", () => {
     const { conn, ws } = connected(10);
     for (let i = 1; i <= 12; i++) conn.subscribe(`bg-${i}`, [{ kinds: [9] }]);
-    conn.subscribe("page-1", [{ kinds: [1] }], { priority: true });
+    conn.subscribe("page-1", [{ kinds: [1] }], { priority: "page" });
     vi.advanceTimersByTime(RECONNECT.STABLE_AFTER);
 
     ws.simulateClose();
@@ -614,14 +614,13 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
     expect(reqIds(ws2).slice(-1)).toEqual(["bg-10"]);
   });
 
-  it("re-queues a priority request the relay CLOSED for too-many-subscriptions at the front", () => {
+  it("asks again at once, in another sub's slot, when the relay CLOSED it for too many subscriptions", () => {
     const { conn, ws } = connected(10);
     for (let i = 1; i <= 12; i++) conn.subscribe(`bg-${i}`, [{ kinds: [9] }]);
-    conn.subscribe("page-1", [{ kinds: [1] }], { priority: true });
+    conn.subscribe("page-1", [{ kinds: [1] }], { priority: "page" });
     ws.simulateMessage(["CLOSED", "page-1", "error: too many subscriptions"]);
     expect(conn.hasSubscription("page-1")).toBe(true);
-    conn.closeSubscription("bg-1");
-    expect(reqIds(ws).slice(-1)).toEqual(["page-1"]); // ahead of everything else waiting
+    expect(frameLog(ws).slice(-2)).toEqual(["CLOSE bg-9", "REQ page-1"]);
   });
 
   it("does not park anything while the socket is down; the reconnect sorts it out", () => {
@@ -629,7 +628,7 @@ describe("RelayConnection — a user-initiated request on a relay whose cap is f
     conn.setMaxSubscriptions(3);
     conn.connect();
     for (let i = 1; i <= 3; i++) conn.subscribe(`bg-${i}`, [{ kinds: [9] }]);
-    conn.subscribe("page-1", [{ kinds: [1] }], { priority: true });
+    conn.subscribe("page-1", [{ kinds: [1] }], { priority: "page" });
     expect(latest().sent).toEqual([]);
     latest().simulateOpen();
     expect(reqIds(latest())).toEqual(["page-1", "bg-1", "bg-2"]);

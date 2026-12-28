@@ -13,3 +13,11 @@
 export function escapeMsFilter(value: string): string {
   return value.replace(/[\\"]/g, "");
 }
+
+/**
+ * Is there a word to search for? Punctuation and spaces are none to the engine,
+ * and to a query of nothing else (`%`, `"`) it answers with every document.
+ */
+export function hasSearchWords(query: string): boolean {
+  return /[^\p{P}\p{Z}\s]/u.test(query);
+}

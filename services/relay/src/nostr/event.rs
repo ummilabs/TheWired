@@ -58,11 +58,26 @@ pub fn is_ephemeral_kind(kind: i32) -> bool {
     (20000..30000).contains(&kind)
 }
 
+/// NIP-01 replaceable kinds: one event per key and kind.
+pub fn is_replaceable_kind(kind: i32) -> bool {
+    kind == 0 || kind == 3 || (10000..20000).contains(&kind)
+}
+
+/// NIP-01 addressable kinds: one event per key, kind and `d` tag.
+pub fn is_addressable_kind(kind: i32) -> bool {
+    (30000..40000).contains(&kind)
+}
+
 /// Kinds only the relay itself signs: NIP-29 group state (39000–39009). The
 /// relay writes these directly and never accepts one a client publishes.
 pub fn is_relay_generated_kind(kind: i32) -> bool {
     (39000..=39009).contains(&kind)
 }
+
+/// The backend's "this space's settings changed" nudge (`["d", spaceId]`,
+/// ephemeral). Accepted from the ingest keys only, and told to the space's
+/// members only (`connection.rs`).
+pub const KIND_SPACE_CONFIG_CHANGED: i32 = 20900;
 
 /// How far into the future an event's `created_at` may lie (seconds). Covers
 /// honest clock skew; a timestamp beyond it would sit at the top of every
@@ -103,6 +118,42 @@ pub fn size_limit_violation(event: &Event) -> Option<String> {
         ));
     }
     None
+}
+
+/// Kinds whose `p` tags notify the people they name: notes, reposts,
+/// reactions, chat, threads, picture and video posts, polls, comments, live
+/// chat. A cap on `p` tags applies to these only. Everything else may name as
+/// many people as it needs: a kind-3 follow list, the 10000/30000 lists, a
+/// gift wrap (the wrap gate has its own cap), NIP-29 management, and any kind
+/// this relay does not know.
+pub fn p_tags_capped(kind: i32) -> bool {
+    matches!(kind, 1 | 6 | 7 | 9 | 11 | 16 | 20 | 21 | 22 | 1068 | 1111 | 1311)
+}
+
+/// The `invalid:` reason for an event of a capped kind with more than `max`
+/// `p` tags, or `None`. A zero `max` never refuses.
+pub fn p_tag_violation(event: &Event, max: usize) -> Option<String> {
+    if max == 0 || !p_tags_capped(event.kind) {
+        return None;
+    }
+    let p_tags = event.tags.iter().filter(|t| t.first().is_some_and(|n| n == "p")).count();
+    (p_tags > max).then(|| format!("invalid: too many p tags (max {max})"))
+}
+
+/// The `invalid:` reason for an event with an `e` tag that names no event or a
+/// `p` tag that names no key: 64 lowercase hex characters each, as NIP-01
+/// spells them. Relays running strfry refuse such an event too. Replaceable and
+/// addressable events are left alone: they are a person's own lists, and one
+/// odd entry from another app must not keep them from saving the list again.
+pub fn hex_tag_violation(event: &Event) -> Option<String> {
+    if is_replaceable_kind(event.kind) || is_addressable_kind(event.kind) {
+        return None;
+    }
+    let malformed = event.tags.iter().find(|t| {
+        matches!(t.first().map(String::as_str), Some("e" | "p"))
+            && !t.get(1).is_some_and(|v| super::verify::is_lower_hex(v, 64))
+    })?;
+    Some(format!("invalid: {} tag is not 64 lowercase hex characters", malformed[0]))
 }
 
 #[cfg(test)]
@@ -266,9 +317,69 @@ mod tests {
     }
 
     #[test]
+    fn p_tag_cap_covers_notes_and_spares_lists_wraps_and_groups() {
+        let naming = |kind: i32, people: usize| Event {
+            kind,
+            tags: vec![vec!["p".to_string(), "a".repeat(64)]; people],
+            ..make_event()
+        };
+        for kind in [1, 6, 7, 9, 16, 1111] {
+            assert_eq!(p_tag_violation(&naming(kind, 100), 100), None, "kind {kind} at the cap");
+            assert_eq!(
+                p_tag_violation(&naming(kind, 101), 100).as_deref(),
+                Some("invalid: too many p tags (max 100)"),
+                "kind {kind}"
+            );
+            assert_eq!(p_tag_violation(&naming(kind, 2000), 0), None, "0 turns it off");
+        }
+        for kind in [3, 1059, 1984, 4291, 9000, 9001, 10000, 30000, 39002, 30078, 31683] {
+            assert_eq!(p_tag_violation(&naming(kind, 2000), 100), None, "kind {kind}");
+        }
+        // Other tags do not count.
+        let mut quoting = naming(1, 100);
+        quoting.tags.push(vec!["e".into(), "b".repeat(64)]);
+        assert_eq!(p_tag_violation(&quoting, 100), None);
+    }
+
+    #[test]
+    fn e_and_p_tags_name_an_event_and_a_key() {
+        let with = |kind: i32, name: &str, value: Option<&str>| Event {
+            kind,
+            tags: vec![std::iter::once(name).chain(value).map(String::from).collect()],
+            ..make_event()
+        };
+        let good = "ab".repeat(32);
+        for kind in [1, 5, 6, 7, 9, 1018, 1059, 1111, 9000, 9001, 9005, 9735, 20016] {
+            for name in ["e", "p"] {
+                assert_eq!(hex_tag_violation(&with(kind, name, Some(&good))), None);
+                for bad in [Some("npub1xyz"), Some(""), Some(good.to_uppercase().as_str()), Some(&good[1..]), None] {
+                    assert_eq!(
+                        hex_tag_violation(&with(kind, name, bad)),
+                        Some(format!("invalid: {name} tag is not 64 lowercase hex characters")),
+                        "kind {kind} {bad:?}"
+                    );
+                }
+            }
+            for (name, value) in [("a", "1:x:y"), ("q", "note1xyz"), ("h", "general"), ("E", "root"), ("emoji", "e")] {
+                assert_eq!(hex_tag_violation(&with(kind, name, Some(value))), None, "{name} is free");
+            }
+        }
+        // Every tag counts, not only the first of its name.
+        let mut second = with(1, "p", Some(&good));
+        second.tags.push(vec!["p".into(), "somebody".into()]);
+        assert!(hex_tag_violation(&second).is_some());
+        // A person's own lists.
+        for kind in [0, 3, 10000, 10003, 19999, 30000, 30078, 39999] {
+            for name in ["e", "p"] {
+                assert_eq!(hex_tag_violation(&with(kind, name, Some("npub1xyz"))), None, "kind {kind}");
+            }
+        }
+    }
+
+    #[test]
     fn ephemeral_kind_range_is_20000_to_29999() {
         assert!(is_ephemeral_kind(20000));
-        assert!(is_ephemeral_kind(20900)); // backend space-config nudge
+        assert!(is_ephemeral_kind(KIND_SPACE_CONFIG_CHANGED));
         assert!(is_ephemeral_kind(29999));
         assert!(!is_ephemeral_kind(19999)); // replaceable range ends here
         assert!(!is_ephemeral_kind(30000)); // addressable range starts here

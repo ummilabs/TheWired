@@ -1,4 +1,4 @@
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { PLATFORM_WEB_HOSTS, PUBLIC_WEB_ORIGIN } from "@/lib/publicLinks";
 
 /**

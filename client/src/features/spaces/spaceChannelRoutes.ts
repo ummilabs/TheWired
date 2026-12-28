@@ -31,12 +31,14 @@ export const SPACE_CHANNEL_ROUTES: Record<SpaceChannelType, SpaceChannelRoute> =
   articles: {
     kinds: [EVENT_KINDS.LONG_FORM],
     filterMode: "authors",
+    spaceOnly: true,
     pageSize: 10,
     sortOrder: "desc",
   },
   music: {
     kinds: [EVENT_KINDS.MUSIC_TRACK, EVENT_KINDS.MUSIC_ALBUM],
     filterMode: "authors",
+    spaceOnly: true,
     pageSize: 30,
     sortOrder: "desc",
   },

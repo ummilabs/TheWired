@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, useCallback } from "react";
-import { attachVideoSource } from "@/lib/media/hls";
 import {
   Play,
   Pause,
@@ -10,12 +9,11 @@ import {
   Gauge,
   X,
   Heart,
-  Bookmark,
-  ThumbsUp,
-  ThumbsDown,
   Zap,
 } from "lucide-react";
 import { usePlaybackSpeed, VALID_SPEEDS } from "@/hooks/usePlaybackSpeed";
+import { useVideoSource } from "./useVideoSource";
+import { VideoError } from "./VideoError";
 
 interface EnhancedVideoPlayerProps {
   src: string;
@@ -26,6 +24,10 @@ interface EnhancedVideoPlayerProps {
   className?: string;
   /** When provided, shows a ⚡ button that zaps the video author. */
   onZap?: () => void;
+  /** Whether the person has liked the video's event. */
+  liked?: boolean;
+  /** When provided, shows the Like button. Publishes the like or takes it back. */
+  onLike?: () => Promise<void>;
 }
 
 const PLAYBACK_SPEEDS = VALID_SPEEDS;
@@ -45,6 +47,8 @@ export function EnhancedVideoPlayer({
   onClose,
   className,
   onZap,
+  liked = false,
+  onLike,
 }: EnhancedVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -59,20 +63,9 @@ export function EnhancedVideoPlayer({
   const [showControls, setShowControls] = useState(true);
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const [playbackRate, setPlaybackRate] = usePlaybackSpeed();
-  const [liked, setLiked] = useState(false);
-  const [disliked, setDisliked] = useState(false);
-  const [bookmarked, setBookmarked] = useState(false);
-  const [favorited, setFavorited] = useState(false);
-
-  // HLS / source setup
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !src) return;
-
-    const isHls = src.endsWith(".m3u8") || src.includes("m3u8");
-
-    return attachVideoSource(video, src, { isHls });
-  }, [src]);
+  const [liking, setLiking] = useState(false);
+  const [likeFailed, setLikeFailed] = useState(false);
+  const { failed, onError, retry } = useVideoSource(videoRef, src);
 
   // Sync playback rate
   useEffect(() => {
@@ -135,6 +128,19 @@ export function EnhancedVideoPlayer({
     }
   }
 
+  async function toggleLike() {
+    if (!onLike || liking) return;
+    setLiking(true);
+    setLikeFailed(false);
+    try {
+      await onLike();
+    } catch {
+      setLikeFailed(true);
+    } finally {
+      setLiking(false);
+    }
+  }
+
   function seek(e: React.MouseEvent<HTMLDivElement>) {
     const video = videoRef.current;
     if (!video || !duration) return;
@@ -191,16 +197,19 @@ export function EnhancedVideoPlayer({
         onPlay={onPlay}
         onPause={onPause}
         onEnded={onEnded}
+        onError={onError}
       />
 
       {/* Center play button when paused */}
-      {!playing && (
+      {!playing && !failed && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="rounded-full bg-black/50 p-4">
             <Play size={32} className="text-white" fill="white" />
           </div>
         </div>
       )}
+
+      {failed && <VideoError onRetry={retry} />}
 
       {/* Close button (top-right) */}
       {onClose && (
@@ -273,35 +282,25 @@ export function EnhancedVideoPlayer({
           {/* Spacer */}
           <div className="flex-1" />
 
-          {/* Social buttons */}
-          <button
-            onClick={() => setLiked((v) => { if (v) return false; setDisliked(false); return true; })}
-            className={`transition-colors ${liked ? "text-indigo-400" : "text-white/60 hover:text-white"}`}
-            title="Like"
-          >
-            <ThumbsUp size={15} fill={liked ? "currentColor" : "none"} />
-          </button>
-          <button
-            onClick={() => setDisliked((v) => { if (v) return false; setLiked(false); return true; })}
-            className={`transition-colors ${disliked ? "text-red-400" : "text-white/60 hover:text-white"}`}
-            title="Dislike"
-          >
-            <ThumbsDown size={15} fill={disliked ? "currentColor" : "none"} />
-          </button>
-          <button
-            onClick={() => setFavorited((v) => !v)}
-            className={`transition-colors ${favorited ? "text-red-400" : "text-white/60 hover:text-white"}`}
-            title="Favorite"
-          >
-            <Heart size={15} fill={favorited ? "currentColor" : "none"} />
-          </button>
-          <button
-            onClick={() => setBookmarked((v) => !v)}
-            className={`transition-colors ${bookmarked ? "text-yellow-400" : "text-white/60 hover:text-white"}`}
-            title="Add to Playlist"
-          >
-            <Bookmark size={15} fill={bookmarked ? "currentColor" : "none"} />
-          </button>
+          {onLike && (
+            <>
+              {likeFailed && (
+                <span role="alert" className="text-xs text-red-300">
+                  Not sent
+                </span>
+              )}
+              <button
+                onClick={() => void toggleLike()}
+                disabled={liking}
+                aria-label="Like"
+                aria-pressed={liked}
+                className={`transition-colors disabled:opacity-60 ${liked ? "text-pink-400" : "text-white/60 hover:text-white"}`}
+                title={liked ? "Unlike" : "Like"}
+              >
+                <Heart size={15} fill={liked ? "currentColor" : "none"} />
+              </button>
+            </>
+          )}
           {onZap && (
             <button
               onClick={onZap}

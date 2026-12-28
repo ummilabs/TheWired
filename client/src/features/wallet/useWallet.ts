@@ -6,7 +6,6 @@ import {
   setDefaultWallet,
   reconnectWallet,
   refreshBalance,
-  payInvoice,
 } from "./walletManager";
 import type { WalletEntry } from "../../store/slices/walletSlice";
 
@@ -26,7 +25,6 @@ export interface UseWalletReturn {
   setDefaultWallet: typeof setDefaultWallet;
   reconnect: typeof reconnectWallet;
   refreshBalance: typeof refreshBalance;
-  payInvoice: typeof payInvoice;
 }
 
 export function useWallet(): UseWalletReturn {
@@ -58,6 +56,5 @@ export function useWallet(): UseWalletReturn {
     setDefaultWallet,
     reconnect: reconnectWallet,
     refreshBalance,
-    payInvoice,
   };
 }

@@ -48,6 +48,7 @@ async function build(mode: GatewayAuthMode, secret = SECRET, nowSeconds = TS + 1
   server.post("/spaces", async (request) => echo(request as never));
   server.post("/reports", async (request) => echo(request as never));
   server.get("/spaces", async (request) => echo(request as never));
+  server.get("/music/track/:slug", async (request) => ({ pubkey: echo(request as never).pubkey }));
   await server.ready();
   return server;
 }
@@ -116,7 +117,34 @@ describe("GATEWAY_AUTH_MODE=warn", () => {
   });
 });
 
+describe("the warning", () => {
+  it("names the path but not the query, which can carry a media token", async () => {
+    const s = await build("warn");
+    await s.inject({ method: "GET", url: "/spaces?tk=secret-token", headers: { "x-auth-pubkey": PUBKEY } });
+    expect(warnings[0]).toContain("GET /spaces ");
+    expect(warnings[0]).not.toContain("secret-token");
+  });
+});
+
 describe("GATEWAY_AUTH_MODE=enforce", () => {
+  it("ignores whitespace around the secret, as the gateway does", async () => {
+    const s = await build("enforce", ` ${SECRET}\n`);
+    const res = await s.inject({
+      method: "POST",
+      url: "/spaces",
+      headers: { "x-auth-pubkey": PUBKEY, "x-gateway-auth": `${TS}.${VEC_PUBKEY}` },
+    });
+    expect(res.json<Echo>().pubkey).toBe(PUBKEY);
+  });
+
+  it("verifies over the path as written on the wire, encoded slash included", async () => {
+    const s = await build("enforce");
+    const signed = mac(TS, PUBKEY, "GET", "/music/track/a%2Fb%7Cc");
+    const headers = { "x-auth-pubkey": PUBKEY, "x-gateway-auth": signed };
+    expect((await s.inject({ method: "GET", url: "/music/track/a%2Fb%7Cc", headers })).json()).toEqual({ pubkey: PUBKEY });
+    expect((await s.inject({ method: "GET", url: "/music/track/other", headers })).json()).toEqual({ pubkey: null });
+  });
+
   it("accepts a valid MAC (the known-answer vector)", async () => {
     const s = await build("enforce");
     const res = await s.inject({

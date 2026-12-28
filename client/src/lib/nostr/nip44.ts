@@ -5,7 +5,8 @@ import { signingQueue } from "./signingQueue";
  * NIP-44 encryption abstraction.
  * Delegates to the active signer's NIP-44 implementation.
  * - NIP-07: window.nostr.nip44.encrypt/decrypt
- * - Tauri: Future keystore_nip44_encrypt/decrypt IPC (not yet implemented)
+ * - Desktop keystore: keystore_nip44_encrypt/decrypt over IPC
+ * - NIP-46: the remote signer
  */
 
 export async function nip44Encrypt(

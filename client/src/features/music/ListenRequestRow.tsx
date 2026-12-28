@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { formatDistanceToNow } from "date-fns";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
+import { TimeAgo } from "@/components/ui/TimeAgo";
 import { useProfile } from "@/features/profile/useProfile";
 import { getDisplayName } from "@/features/dm/dmUtils";
+import { formatRelativeVerbose } from "@/hooks/useRelativeTime";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import type { ListenRequestGroup } from "./listenRequestInbox";
 import { declineListenRequest, grantListenRequest } from "./listenRequests";
@@ -40,8 +41,6 @@ export function ListenRequestRow({ group }: { group: ListenRequestGroup }) {
     }
   };
 
-  const age = formatDistanceToNow(new Date(group.createdAt * 1000), { addSuffix: true });
-
   return (
     <div className="rounded-lg px-3 py-2 transition-colors hover:bg-surface">
       <div className="flex items-center gap-3">
@@ -52,7 +51,7 @@ export function ListenRequestRow({ group }: { group: ListenRequestGroup }) {
             <span className="text-soft"> wants to listen</span>
           </p>
           <p className="truncate text-xs text-muted">
-            {age}
+            <TimeAgo at={group.createdAt} format={formatRelativeVerbose} />
             {group.rowIds.length > 1 && ` · asked ${group.rowIds.length} times`}
             {spaceExclusive && " · Space exclusive, they'd need to join the space"}
           </p>

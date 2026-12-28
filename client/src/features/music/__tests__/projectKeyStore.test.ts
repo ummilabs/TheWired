@@ -2,8 +2,13 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
 const keychain = new Map<string, string>();
+/** Entries that can't be read. */
+const locked = new Set<string>();
 vi.mock("@/lib/nostr/secretStore", () => ({
-  getSecret: async (k: string) => keychain.get(k) ?? null,
+  getSecret: async (k: string) => {
+    if (locked.has(k)) throw "the keychain could not be read (-25308)";
+    return keychain.get(k) ?? null;
+  },
   setSecret: async (k: string, v: string) => void keychain.set(k, v),
   deleteSecret: async (k: string) => void keychain.delete(k),
 }));
@@ -27,9 +32,31 @@ function newKey(sentAt = Math.floor(Date.now() / 1000)) {
   return { secretKey, projectPubkey, coord: `33123:${projectPubkey}:d`, sentAt };
 }
 
-beforeEach(() => keychain.clear());
+beforeEach(() => {
+  keychain.clear();
+  locked.clear();
+});
 
 describe("project key store", () => {
+  it("does not lose the held keys to a new one when the index can't be read", async () => {
+    const held = newKey();
+    const added = newKey();
+    await saveProjectKey(ACCOUNT, held);
+    locked.add(projectKeyIndexSlot(ACCOUNT));
+    await expect(saveProjectKey(ACCOUNT, added)).rejects.toBeDefined();
+    await expect(forgetProjectKey(ACCOUNT, added.projectPubkey)).rejects.toBeDefined();
+    locked.clear();
+    expect(Object.keys(await listProjectKeys(ACCOUNT))).toEqual([held.projectPubkey]);
+  });
+
+  it("lists the other keys when one can't be read", async () => {
+    const [one, two] = [newKey(), newKey()];
+    await saveProjectKey(ACCOUNT, one);
+    await saveProjectKey(ACCOUNT, two);
+    locked.add(projectKeySlot(ACCOUNT, one.projectPubkey));
+    expect(await listProjectKeys(ACCOUNT)).toEqual({ [two.projectPubkey]: two.coord });
+  });
+
   it("stores the slot + index under the shared entry names and reads them back", async () => {
     const key = newKey();
     expect(await saveProjectKey(ACCOUNT, key)).toBe("stored");

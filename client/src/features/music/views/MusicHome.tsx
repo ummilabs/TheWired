@@ -6,6 +6,7 @@ import {
   addAlbums,
   setTrendingTrackIds,
   setTrendingAlbumIds,
+  setNewReleaseIds,
   setExploreGenres,
   setActiveGenre,
   setActiveTag,
@@ -15,12 +16,13 @@ import {
 import { selectLibraryTracks, selectLibraryAlbums } from "../musicSelectors";
 import { getGenres, browseMusic, browseAlbums as browseAlbumsApi } from "@/lib/api/music";
 import { processIncomingEvent } from "@/lib/nostr/eventPipeline";
+import { selectMuteRules } from "@/lib/content/muted";
 import { parseTrackEvent } from "../trackParser";
 import { parseAlbumEvent } from "../albumParser";
 import { TrackCard } from "../TrackCard";
 import { AlbumCard } from "../AlbumCard";
 import { MusicGetStarted } from "../MusicGetStarted";
-import { byInteraction, collectionWall, mixExplore, type ExploreItem } from "../exploreMix";
+import { byInteraction, collectionWall, mixExplore, mixRanked, type ExploreItem } from "../exploreMix";
 import { useIsMine } from "../sharedKey/ownership";
 import { ChevronRight } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
@@ -31,6 +33,7 @@ import { useScenes } from "@/features/discover/useScenes";
 import { sceneChips } from "@/features/discover/taxonomy";
 import { FacetChip, FacetList, FacetRow } from "../Facets";
 import { spaceShelf } from "../spaceMusic";
+import { EVENT_KINDS } from "@/types/nostr";
 
 const GRID = "grid grid-cols-[repeat(auto-fill,minmax(164px,1fr))] gap-x-5 gap-y-8";
 /** Three rows on a wide window; the rest sits behind "Show all". */
@@ -55,7 +58,7 @@ export function MusicHome() {
   const spaceChannels = useAppSelector((s) => s.spaces.channels);
   const { selectSpace } = useSpace();
   const scenes = useScenes();
-  const muteList = useAppSelector((s) => s.identity.muteList);
+  const muted = useAppSelector(selectMuteRules);
 
   const libraryTracksSelector = useMemo(() => selectLibraryTracks(pubkey), [pubkey]);
   const libraryAlbumsSelector = useMemo(() => selectLibraryAlbums(pubkey), [pubkey]);
@@ -70,13 +73,25 @@ export function MusicHome() {
         .catch((err) => console.debug("[music] Failed to load genres:", err));
     }
 
-    // Fetch trending tracks
-    if (trendingTrackIds.length === 0) {
+    // The server ends a short trending list with the newest releases. Those do
+    // not trend and go under "Recent". An older server sends no count: there,
+    // all of the list is taken as trending.
+    const trendingOf = (ids: string[], engaged = ids.length) => {
+      dispatch((_, getState) => {
+        const known = getState().music.discovery.newReleaseIds;
+        dispatch(setNewReleaseIds([...new Set([...known, ...ids.slice(engaged)])]));
+      });
+      return ids.slice(0, engaged);
+    };
+    const have = (kind: number) =>
+      [...trendingTrackIds, ...trendingAlbumIds, ...newReleaseIds].some((id) => id.startsWith(`${kind}:`));
+
+    if (!have(EVENT_KINDS.MUSIC_TRACK)) {
       browseMusic({ sort: "trending", limit: 12 })
         .then((res) => {
           const parsed = res.data.tracks.map((evt: any) => parseTrackEvent(evt));
           dispatch(addTracks(parsed));
-          dispatch(setTrendingTrackIds(parsed.map((t) => t.addressableId)));
+          dispatch(setTrendingTrackIds(trendingOf(parsed.map((t) => t.addressableId), res.data.engaged)));
           for (const evt of res.data.tracks) {
             processIncomingEvent(evt, "browse").catch(() => {});
           }
@@ -84,35 +99,19 @@ export function MusicHome() {
         .catch((err) => console.debug("[music] Failed to load trending tracks:", err));
     }
 
-    // Fetch trending albums
-    if (trendingAlbumIds.length === 0) {
+    if (!have(EVENT_KINDS.MUSIC_ALBUM)) {
       browseAlbumsApi({ sort: "trending", limit: 8 })
         .then((res) => {
           const parsed = res.data.albums.map((evt: any) => parseAlbumEvent(evt));
           dispatch(addAlbums(parsed));
-          dispatch(setTrendingAlbumIds(parsed.map((a) => a.addressableId)));
+          dispatch(setTrendingAlbumIds(trendingOf(parsed.map((a) => a.addressableId), res.data.engaged)));
           for (const evt of res.data.albums) {
             processIncomingEvent(evt, "browse").catch(() => {});
           }
         })
-        .catch((err) => console.debug("[music] Failed to load trending albums:", err));
+        .catch((err) => console.debug("[music] Failed to load trending projects:", err));
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const trendingTracks = useMemo(
-    () => trendingTrackIds.map((id) => tracks[id]).filter(Boolean),
-    [trendingTrackIds, tracks],
-  );
-
-  const trendingAlbums = useMemo(
-    () => trendingAlbumIds.map((id) => albums[id]).filter(Boolean),
-    [trendingAlbumIds, albums],
-  );
-
-  const newReleases = useMemo(
-    () => newReleaseIds.map((id) => albums[id]).filter(Boolean),
-    [newReleaseIds, albums],
-  );
 
   // The viewer's own collection: what they uploaded or saved, each release
   // once, ordered by when they last touched it (played, saved, or published).
@@ -126,31 +125,32 @@ export function MusicHome() {
       }),
     [libraryAlbums, libraryTracks, albums, playedAt, savedStamps, isMine, tracksByAlbum],
   );
-  // What's moving elsewhere, minus anything already in the collection.
-  const trending = useMemo(() => {
+  // What's moving elsewhere, and what is only new there, minus anything
+  // already in the collection.
+  const [trending, recent] = useMemo(() => {
     const mine = new Set(collection.map((i) => i.id));
-    const seen = new Set<string>();
-    const projects = [...trendingAlbums, ...newReleases].filter((a) => {
-      if (seen.has(a.addressableId)) return false;
-      seen.add(a.addressableId);
-      return true;
-    });
-    return mixExplore(projects, trendingTracks).filter((i) => !mine.has(i.id));
-  }, [collection, trendingAlbums, newReleases, trendingTracks]);
+    const theirs = (items: ExploreItem[]) => items.filter((i) => !mine.has(i.id));
+    const tracksOf = (ids: string[]) => ids.map((id) => tracks[id]).filter(Boolean);
+    const albumsOf = (ids: string[]) => ids.map((id) => albums[id]).filter(Boolean);
+    // A new track of a project that trends is on the page as that project.
+    const newTracks = tracksOf(newReleaseIds).filter((t) => !t.albumRef || !trendingAlbumIds.includes(t.albumRef));
+    return [
+      theirs(mixRanked(albumsOf(trendingAlbumIds), tracksOf(trendingTrackIds))),
+      theirs(mixExplore(albumsOf(newReleaseIds), newTracks)),
+    ];
+  }, [collection, tracks, albums, trendingTrackIds, trendingAlbumIds, newReleaseIds]);
 
   // Space-only releases from the spaces this account is in. They arrive in
   // the background (groupSubscriptions.backfillSpaceMusic); nothing is fetched
   // here.
   const fromSpaces = useMemo(() => {
-    const mutedSet = new Set<string>();
-    for (const m of muteList) if (m.type === "pubkey") mutedSet.add(m.value);
     return spaceShelf(albums, tracks, {
       joined: new Set(spaces.map((s) => s.id)),
       isMine,
-      muted: mutedSet,
+      muted,
       exclude: new Set(collection.map((i) => i.id)),
     });
-  }, [albums, tracks, spaces, isMine, muteList, collection]);
+  }, [albums, tracks, spaces, isMine, muted, collection]);
 
   const [showAll, setShowAll] = useState(false);
 
@@ -206,13 +206,12 @@ export function MusicHome() {
   // invitation, or carries it as a strip above the trending content.
   const libraryEmpty = collection.length === 0;
 
-  if (libraryEmpty && trending.length === 0 && fromSpaces.length === 0) {
+  if (libraryEmpty && trending.length + recent.length + fromSpaces.length === 0) {
     return <MusicGetStarted />;
   }
 
   const shownCollection = showAll ? collection : collection.slice(0, COLLECTION_PREVIEW);
   const collectionTrackIds = collection.filter((i) => i.kind === "track").map((i) => i.id);
-  const trendingTrackQueue = trending.filter((i) => i.kind === "track").map((i) => i.id);
   const spaceTrackQueue = fromSpaces.filter((i) => i.kind === "track").map((i) => i.id);
 
   const handleGenreClick = (genre: string) => {
@@ -238,6 +237,11 @@ export function MusicHome() {
   };
 
   const hasBrowse = musicSpaces.length > 0 || sceneOptions.length > 0 || exploreGenres.length > 0;
+
+  const elsewhere = [
+    { title: "Trending", items: trending },
+    { title: "Recent", items: recent },
+  ].filter((shelf) => shelf.items.length > 0);
 
   const renderItem = (item: ExploreItem, queue: string[]) =>
     item.kind === "project" ? (
@@ -306,39 +310,45 @@ export function MusicHome() {
         </section>
       )}
 
-      {/* Trending: the whole page for a new account, one short row otherwise */}
-      {trending.length > 0 && (
-        <section className="mb-10">
-          {libraryEmpty ? (
-            <h1 className="mb-6 text-2xl font-semibold tracking-[-0.02em] text-heading">Trending</h1>
-          ) : (
-            <div className="mb-4 flex items-baseline gap-4 border-t border-border-light pt-6">
-              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-heading">Trending</h2>
-              <button
-                onClick={() => dispatch(setMusicView("explore"))}
-                className="rounded-sm text-[13px] text-muted transition-colors hover:text-heading"
-              >
-                Explore
-              </button>
-            </div>
-          )}
-          {libraryEmpty ? (
-            <div className={GRID}>
-              {trending.map((item) => (
-                <div key={item.id}>{renderItem(item, trendingTrackQueue)}</div>
-              ))}
-            </div>
-          ) : (
-            <div className="-mx-1 flex gap-5 overflow-x-auto px-1 pb-3 pt-1">
-              {trending.slice(0, 12).map((item) => (
-                <div key={item.id} className="w-40 shrink-0">
-                  {renderItem(item, trendingTrackQueue)}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
+      {/* From elsewhere: the whole page for a new account, short rows otherwise */}
+      {elsewhere.map(({ title, items }, i) => {
+        const Heading = libraryEmpty && i === 0 ? "h1" : "h2";
+        const queue = items.filter((item) => item.kind === "track").map((item) => item.id);
+        return (
+          <section key={title} className="mb-10">
+            {libraryEmpty ? (
+              <Heading className="mb-6 text-2xl font-semibold tracking-[-0.02em] text-heading">{title}</Heading>
+            ) : (
+              <div className="mb-4 flex items-baseline gap-4 border-t border-border-light pt-6">
+                <Heading className="text-[15px] font-semibold tracking-[-0.01em] text-heading">{title}</Heading>
+                {i === 0 && (
+                  <button
+                    onClick={() => dispatch(setMusicView("explore"))}
+                    className="rounded-sm text-[13px] text-muted transition-colors hover:text-heading"
+                  >
+                    Explore
+                  </button>
+                )}
+              </div>
+            )}
+            {libraryEmpty ? (
+              <div className={GRID}>
+                {items.map((item) => (
+                  <div key={item.id}>{renderItem(item, queue)}</div>
+                ))}
+              </div>
+            ) : (
+              <div className="-mx-1 flex gap-5 overflow-x-auto px-1 pb-3 pt-1">
+                {items.slice(0, 12).map((item) => (
+                  <div key={item.id} className="w-40 shrink-0">
+                    {renderItem(item, queue)}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })}
 
       {/* Browse: ways in, not content. Folded away by default. */}
       {hasBrowse && (

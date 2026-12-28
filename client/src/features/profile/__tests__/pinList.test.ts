@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { applyPinOps, isNewerEvent, newerOf, pinnedIdsFromTags, sameTags } from "../pinList";
+import { isNewerEvent } from "@/lib/nostr/replaceable";
+import { pinnedIdsFromTags } from "../pinList";
+import { applyPinOps } from "../pinListWrite";
 import type { NostrEvent } from "@/types/nostr";
 
 const id = (c: string) => c.repeat(64);
@@ -38,8 +40,6 @@ describe("replaceable order", () => {
     expect(isNewerEvent(tieLow, old)).toBe(true);
     expect(isNewerEvent(tieLow, tieHigh)).toBe(true);
     expect(isNewerEvent(tieHigh, tieLow)).toBe(false);
-    expect(newerOf(null, old)).toBe(old);
-    expect(newerOf(old, tieLow)).toBe(tieLow);
   });
 });
 
@@ -56,10 +56,5 @@ describe("applyPinOps", () => {
 
   it("drops every tag for an unpinned id", () => {
     expect(applyPinOps([...base, ["e", id("1")]], [{ id: id("1"), pin: false }])).toEqual([["client", "x"]]);
-  });
-
-  it("compares tag lists element-wise", () => {
-    expect(sameTags(base, base.map((t) => [...t]))).toBe(true);
-    expect(sameTags(base, [base[0]])).toBe(false);
   });
 });

@@ -3,7 +3,6 @@ import type { EventPipelineDeps, PipelineContext } from "./types";
 import { createBatching } from "./batching";
 import { createSpaceFeedIndexer } from "./spaceFeeds";
 import { createCallWrapHandlers } from "./callWraps";
-import { createFriendWrapHandlers } from "./friendWraps";
 import { createGiftWrapHandler } from "./giftWrapHandler";
 import { createDeletionIndexer } from "./deletionIndex";
 import { createModDeleteIndexer } from "./modDeleteIndex";
@@ -33,15 +32,12 @@ export function createEventPipeline(deps: EventPipelineDeps) {
   // stage is built before the stages that call it.
   const batching = createBatching(ctx);
   const { flushEventPipeline, resetEventPipelineCaches, forgetSeenEvents, __sweepForTest } = batching;
-  const { indexEventIntoSpaceFeeds } = createSpaceFeedIndexer(ctx, batching);
+  const { indexEventIntoSpaceFeeds, indexFeedAnswer } = createSpaceFeedIndexer(ctx, batching);
   const { indexDeletion } = createDeletionIndexer(ctx, batching);
-  const { indexModDelete } = createModDeleteIndexer(ctx, batching);
+  const { admitModDelete, indexModDelete } = createModDeleteIndexer(ctx, batching);
   const { indexEvent } = createEventIndexer(ctx, batching, { indexEventIntoSpaceFeeds, indexDeletion, indexModDelete });
-  const { processIncomingEvent, ingestOpenedSealedEvent } = createIngest(ctx, batching, { indexEvent });
-  const { handleGiftWrap } = createGiftWrapHandler(ctx, {
-    ...createFriendWrapHandlers(ctx),
-    ...createCallWrapHandlers(ctx),
-  });
+  const { processIncomingEvent, ingestOpenedSealedEvent } = createIngest(ctx, batching, { indexEvent, admitModDelete });
+  const { handleGiftWrap } = createGiftWrapHandler(ctx, createCallWrapHandlers(ctx));
 
   // The decrypt queue defers gift-wrap handling with bounded concurrency; wire the
   // real handler once.
@@ -50,6 +46,7 @@ export function createEventPipeline(deps: EventPipelineDeps) {
   return {
     processIncomingEvent,
     ingestOpenedSealedEvent,
+    indexFeedAnswer,
     flushEventPipeline,
     resetEventPipelineCaches,
     forgetSeenEvents,

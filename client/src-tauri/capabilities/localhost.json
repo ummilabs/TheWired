@@ -25,14 +25,9 @@
     "notification:allow-remove-listener",
     "opener:default",
     "process:default",
-    "fs:allow-read-file",
     {
       "identifier": "http:default",
       "allow": [
-        { "url": "https://blossom.primal.net/**" },
-        { "url": "https://cdn.satellite.earth/**" },
-        { "url": "https://blossom.oxtr.dev/**" },
-        { "url": "https://files.v0l.io/**" },
         { "url": "https://**" }
       ]
     }

@@ -1,11 +1,13 @@
 import type { UnsignedEvent } from "@ishtarservices/shared-types";
 
-/** Build an unsigned kind:3 follow list event (NIP-02).
+/** Build an unsigned kind:3 follow list event (NIP-02) from keys alone.
+ *
+ *  Not for changing a list that exists: relay hints, pet names, other tags and
+ *  the content are not in it, and publishing it erases them. Edit the tags of
+ *  the newest signed copy instead.
  *
  *  Throws if the follow list is empty — publishing an empty kind:3
- *  permanently wipes the user's contact list on all relays. This is the
- *  builder-level half of the wipe guard; callers (follow/unfollow) hold the
- *  other half (refusing when the current list looks unloaded). */
+ *  permanently wipes the user's contact list on all relays. */
 export function buildFollowListEvent(
   pubkey: string,
   follows: string[],

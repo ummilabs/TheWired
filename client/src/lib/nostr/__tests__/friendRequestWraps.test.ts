@@ -40,7 +40,9 @@ vi.mock("@/lib/nostr/follow", () => ({ followUser: vi.fn(async () => {}), unfoll
 
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
-import { sendFriendRequest } from "../friendRequest";
+import { addFriendRequest } from "@/store/slices/friendRequestSlice";
+import { followUser, unfollowUser } from "../follow";
+import { acceptFriendRequestAction, removeFriendAction, sendFriendRequest } from "../friendRequest";
 import { BOOTSTRAP_RELAYS } from "../constants";
 
 const ME = "a".repeat(64);
@@ -90,5 +92,33 @@ describe("friend-request wraps — same relay rules as a DM", () => {
     recipientAnswer = async () => null;
     await sendFriendRequest(PEER);
     expect(publishSpy).toHaveBeenCalledWith(expect.objectContaining({ id: "f1".padEnd(64, "0") }), BOOTSTRAP_RELAYS);
+  });
+});
+
+describe("a friendship and the follow list", () => {
+  const never = () => new Promise<boolean>(() => {}); // a slow relay, or a signer that asks
+  const friendRequest = (status: "pending" | "accepted") =>
+    store.dispatch(addFriendRequest({ id: "fr", pubkey: PEER, message: "", createdAt: 1, status, direction: "incoming" }));
+
+  it("accepting follows them without waiting for it; whoever clicked is told if that fails", async () => {
+    friendRequest("pending");
+    vi.mocked(followUser).mockReturnValueOnce(never());
+    await acceptFriendRequestAction(PEER);
+    expect(followUser).toHaveBeenLastCalledWith(PEER, { keepTrying: false });
+    expect(store.getState().friendRequests.requests[0].status).toBe("accepted");
+  });
+
+  it("an answer the app gives by itself keeps trying instead", async () => {
+    friendRequest("accepted");
+    await acceptFriendRequestAction(PEER, false);
+    expect(followUser).toHaveBeenLastCalledWith(PEER, { keepTrying: true });
+  });
+
+  it("removing a friend does not wait until the follow list is saved", async () => {
+    friendRequest("accepted");
+    vi.mocked(unfollowUser).mockReturnValueOnce(never());
+    await removeFriendAction(PEER);
+    expect(unfollowUser).toHaveBeenCalledWith(PEER);
+    expect(store.getState().friendRequests.requests).toEqual([]);
   });
 });

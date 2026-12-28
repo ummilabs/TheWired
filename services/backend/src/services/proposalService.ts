@@ -1,7 +1,9 @@
-import { eq, and, desc, sql } from "drizzle-orm";
+import type { LISTEN_REQUEST_COOLDOWN_SEC } from "@ishtarservices/shared-types";
+import { eq, and, desc, inArray, lte, or, sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { musicProposals } from "../db/schema/proposals.js";
 import { nanoid } from "../lib/id.js";
+import { getRedis } from "../lib/redis.js";
 import { fetchLatestByAddressableId, isEventVisibleTo } from "./musicVisibility.js";
 
 interface NostrEvent {
@@ -21,16 +23,30 @@ interface NostrEvent {
 // event. These gates decide what reaches an owner's inbox. The relay's limits
 // are per connection and keys are free, so the inbox has to protect itself.
 
-/** A declined requester may ask again after this long. */
-export const ACCESS_REQUEST_COOLDOWN_SEC = 7 * 24 * 60 * 60;
-/** Open listen requests one account may have across all owners. */
+/** A declined requester may ask again after this long. The apps count with the
+ *  shared number; a different one here does not compile. */
+export const ACCESS_REQUEST_COOLDOWN_SEC: typeof LISTEN_REQUEST_COOLDOWN_SEC = 604_800;
+/** Open listen requests one account may have with one artist. A request nobody
+ *  answers stays open for good, so a limit over all artists would run out. */
 export const MAX_OPEN_ACCESS_REQUESTS = 25;
 /** Rows the owner's inbox route returns (newest first). */
 export const INCOMING_LIMIT = 200;
+/** Rows a proposer's own list returns (newest first). */
+export const OUTGOING_LIMIT = 200;
 
 const ACCESS_TARGET = /^(31683|33123):[0-9a-f]{64}:.+$/;
 const GRANT_ACCESS_JSON = JSON.stringify([{ type: "grant_access" }]);
 const isGrantAccessRow = sql`${musicProposals.changes} @> ${GRANT_ACCESS_JSON}::jsonb`;
+
+/** Seconds left before a declined requester may ask again; 0 when they may. */
+function cooldownLeft(row: { status: string; resolvedAt: number | null }, now: number): number {
+  if (row.status !== "rejected") return 0;
+  return Math.max(0, (row.resolvedAt ?? 0) + ACCESS_REQUEST_COOLDOWN_SEC - now);
+}
+
+/** Holds the cooldowns of the declined requests whose rows their sender has
+ *  deleted: a hash of target → when it ends. */
+const cooldownKey = (proposer: string) => `listen_request_waits:${proposer}`;
 
 export function isAccessRequestChanges(changes: unknown): boolean {
   return (
@@ -52,8 +68,13 @@ async function admitAccessTarget(targetRef: string, ownerPubkey: string, propose
 }
 
 /** Per-requester state across d-tags: is one already waiting, were they
- *  declined recently, and are they at the open cap? */
-async function accessRequestBlocked(proposer: string, targetRef: string, now: number): Promise<boolean> {
+ *  declined recently, and are they at the open cap with this artist? */
+async function accessRequestBlocked(
+  proposer: string,
+  ownerPubkey: string,
+  targetRef: string,
+  now: number,
+): Promise<boolean> {
   const sameTarget = await db
     .select({ status: musicProposals.status, resolvedAt: musicProposals.resolvedAt })
     .from(musicProposals)
@@ -64,14 +85,19 @@ async function accessRequestBlocked(proposer: string, targetRef: string, now: nu
         isGrantAccessRow,
       ),
     );
-  if (sameTarget.some((r) => r.status === "open")) return true;
-  if (sameTarget.some((r) => r.status === "rejected" && (r.resolvedAt ?? 0) > now - ACCESS_REQUEST_COOLDOWN_SEC)) {
-    return true;
-  }
+  if (sameTarget.some((r) => r.status === "open" || cooldownLeft(r, now) > 0)) return true;
+  if (Number(await getRedis().hget(cooldownKey(proposer), targetRef)) > now) return true;
   const [{ open }] = await db
     .select({ open: sql<number>`count(*)::int` })
     .from(musicProposals)
-    .where(and(eq(musicProposals.proposerPubkey, proposer), eq(musicProposals.status, "open"), isGrantAccessRow));
+    .where(
+      and(
+        eq(musicProposals.proposerPubkey, proposer),
+        eq(musicProposals.ownerPubkey, ownerPubkey),
+        eq(musicProposals.status, "open"),
+        isGrantAccessRow,
+      ),
+    );
   return open >= MAX_OPEN_ACCESS_REQUESTS;
 }
 
@@ -137,8 +163,8 @@ export const proposalService = {
       if (access && existing.status !== "open") {
         // Asking again after a decline waits out the cooldown, and a reopen
         // counts against the requester's open cap like a new request.
-        if (existing.status === "rejected" && (existing.resolvedAt ?? 0) > now - ACCESS_REQUEST_COOLDOWN_SEC) return;
-        if (await accessRequestBlocked(event.pubkey, targetAlbum, now)) return;
+        if (cooldownLeft(existing, now) > 0) return;
+        if (await accessRequestBlocked(event.pubkey, ownerPubkey, targetAlbum, now)) return;
       }
       await db
         .update(musicProposals)
@@ -147,7 +173,7 @@ export const proposalService = {
       return;
     }
 
-    if (access && (await accessRequestBlocked(event.pubkey, targetAlbum, now))) return;
+    if (access && (await accessRequestBlocked(event.pubkey, ownerPubkey, targetAlbum, now))) return;
 
     await db
       .insert(musicProposals)
@@ -187,6 +213,70 @@ export const proposalService = {
       )
       .orderBy(desc(musicProposals.createdAt))
       .limit(INCOMING_LIMIT);
+  },
+
+  /** What this account proposed, and the listen requests it got an answer to:
+   *  the only place to learn of a decline. One still open is left out. Only a
+   *  request that was admitted has a row (admitAccessTarget), and until the
+   *  artist answers, the list has to read the same for one that was not. */
+  async getOutgoingProposals(proposerPubkey: string) {
+    return db
+      .select()
+      .from(musicProposals)
+      .where(
+        and(
+          eq(musicProposals.proposerPubkey, proposerPubkey),
+          sql`NOT (${isGrantAccessRow} AND ${musicProposals.status} = 'open')`,
+        ),
+      )
+      .orderBy(desc(musicProposals.createdAt))
+      .limit(OUTGOING_LIMIT);
+  },
+
+  /**
+   * The proposer deleted these with a kind 5: their rows go. An address covers
+   * the versions up to the deletion, an event id exactly that version. What
+   * is left of a declined listen request's wait is kept, or deleting the
+   * request would be a way to ask again at once.
+   */
+  async withdraw(
+    proposerPubkey: string,
+    targets: { addresses: string[]; eventIds: string[] },
+    deletedAt: number,
+  ): Promise<void> {
+    if (targets.addresses.length === 0 && targets.eventIds.length === 0) return;
+    const gone = await db
+      .delete(musicProposals)
+      .where(
+        and(
+          eq(musicProposals.proposerPubkey, proposerPubkey),
+          or(
+            targets.addresses.length > 0
+              ? and(inArray(musicProposals.addressableId, targets.addresses), lte(musicProposals.createdAt, deletedAt))
+              : undefined,
+            targets.eventIds.length > 0 ? inArray(musicProposals.eventId, targets.eventIds) : undefined,
+          ),
+        ),
+      )
+      .returning();
+    const now = Math.floor(Date.now() / 1000);
+    const key = cooldownKey(proposerPubkey);
+    for (const row of gone) {
+      const wait = isAccessRequestChanges(row.changes) ? cooldownLeft(row, now) : 0;
+      if (wait === 0) continue;
+      await getRedis().hset(key, row.targetAlbum, now + wait);
+      // No wait is longer, so the hash outlives every one it holds.
+      await getRedis().expire(key, ACCESS_REQUEST_COOLDOWN_SEC);
+    }
+  },
+
+  /** The release is gone, and with it what its artist could answer. Declined
+   *  requests stay: they hold back the next one, should the address be used
+   *  again. */
+  async releaseDeleted(targetRef: string): Promise<void> {
+    await db
+      .delete(musicProposals)
+      .where(and(eq(musicProposals.targetAlbum, targetRef), eq(musicProposals.status, "open"), isGrantAccessRow));
   },
 
   async resolveProposal(id: string, status: "accepted" | "rejected", requesterPubkey: string) {

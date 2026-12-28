@@ -3,7 +3,7 @@
   "compilerOptions": {
     "outDir": "./dist",
     "rootDir": "./src",
-    "lib": ["ES2021"],
+    "lib": ["ES2021", "ES2024.String"],
     "types": ["node"]
   },
   "include": ["src"]

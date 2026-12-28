@@ -1,8 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const keychain = new Map<string, string>();
+let locked = false;
 vi.mock("@/lib/nostr/secretStore", () => ({
-  getSecret: async (k: string) => keychain.get(k) ?? null,
+  getSecret: async (k: string) => {
+    if (locked) throw "the keychain could not be read (-25308)";
+    return keychain.get(k) ?? null;
+  },
   setSecret: async (k: string, v: string) => void keychain.set(k, v),
   deleteSecret: async (k: string) => void keychain.delete(k),
 }));
@@ -37,6 +41,14 @@ describe("spaceKeyStore", () => {
     expect([...keychain.keys()].sort()).toEqual(
       [spaceKeySlot(ME, "s1"), spaceKeySlot(ME, "s2"), spaceKeyIndexSlot(ME), spaceKeySlot(OTHER, "s1"), spaceKeyIndexSlot(OTHER)].sort(),
     );
+  });
+
+  it("does not lose the older keys to a new one when they can't be read", async () => {
+    await saveSpaceKey(ME, "s1", epochId(1), keyHex(1));
+    locked = true;
+    await expect(saveSpaceKey(ME, "s1", epochId(2), keyHex(2))).rejects.toBeDefined();
+    locked = false;
+    expect(await loadSpaceKeys(ME, "s1")).toEqual({ [epochId(1)]: keyHex(1) });
   });
 
   it("does not lose keys when grants land at the same time", async () => {

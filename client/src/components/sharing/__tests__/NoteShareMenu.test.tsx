@@ -92,6 +92,17 @@ describe("NoteShareMenu", () => {
     expect(decoded.type === "nevent" && decoded.data).toMatchObject({ id: ID, kind: 1068 });
   });
 
+  it("copies the nostr: ref for a note posted in a space, with the space's relay", () => {
+    openMenu({ event: event({ tags: [["h", "space-1"]] }), relays: ["ws://192.168.1.4:7787"] });
+    expect(screen.queryByText("Copy note ID")).toBeNull();
+    fireEvent.click(screen.getByText("Copy link"));
+    const decoded = decodeLast("nostr:");
+    expect(decoded.type === "nevent" && decoded.data).toMatchObject({
+      id: ID,
+      relays: ["ws://192.168.1.4:7787", PUBLIC_RELAY_HINT],
+    });
+  });
+
   it("keeps a space's host relay in the note id even when it isn't public", () => {
     openMenu({ relays: ["ws://192.168.1.4:7787"] });
     fireEvent.click(screen.getByText("Copy note ID"));

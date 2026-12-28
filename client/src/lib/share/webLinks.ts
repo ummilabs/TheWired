@@ -1,4 +1,4 @@
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import {
   PUBLIC_RELAY_HINT,
   PUBLIC_WEB_ORIGIN,
@@ -18,22 +18,25 @@ export { isPublicWssRelay };
  * and read by other nostr web clients. The NIP-19 entity carries the author,
  * the kind and relay hints so whoever opens it knows where to look.
  *
- * Only kinds the share page draws get a web link; anything else would always
+ * Only what the share page shows gets a web link; anything else would always
  * open its "nothing to see here" page, so it is shared as its `nostr:` ref.
  */
 
 /**
  * The kinds the public share pages render. Source of truth: `RENDERABLE_KINDS`
- * in services/backend/src/services/publicEvents.ts; keep the two lists equal.
- * Profiles, notes, reposts, pictures, videos, articles and music.
+ * in services/backend/src/services/publicEvents.ts; a test keeps the two lists
+ * equal. Profiles, notes, reposts, pictures, videos, articles and music.
  */
 export const WEB_PAGE_KINDS: ReadonlySet<number> = new Set([
   0, 1, 6, 16, 20, 21, 22, 30023, 31683, 33123, 30119, 34235, 34236,
 ]);
 
-/** Does a web link to an event of this kind show it? */
-export function hasWebPage(kind: number): boolean {
-  return WEB_PAGE_KINDS.has(kind);
+/**
+ * Does a web link to this event show it? The share pages refuse anything with
+ * an `h` or `visibility` tag: posted in a space, unlisted or private.
+ */
+export function hasWebPage({ kind, tags }: { kind: number; tags?: string[][] }): boolean {
+  return WEB_PAGE_KINDS.has(kind) && !tags?.some(([name]) => name === "h" || name === "visibility");
 }
 
 /** At most this many public relay hints in a shared link. */
@@ -94,7 +97,12 @@ export interface AddressCoordinate {
 function eventEntity(event: ShareableEvent, relays: string[]): string {
   if (isAddressable(event.kind)) {
     const identifier = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
-    return nip19.naddrEncode({ kind: event.kind, pubkey: event.pubkey, identifier, relays });
+    try {
+      return nip19.naddrEncode({ kind: event.kind, pubkey: event.pubkey, identifier, relays });
+    } catch {
+      // An naddr holds 255 bytes of identifier. With a longer one the event
+      // goes by its id.
+    }
   }
   return nip19.neventEncode({ id: event.id, author: event.pubkey, kind: event.kind, relays });
 }
@@ -117,9 +125,9 @@ export function eventNostrRef(event: ShareableEvent, seen: RelayCandidates, pinn
   return `nostr:${eventEntity(event, refHints(seen, pinned))}`;
 }
 
-/** What "Copy link" copies: the web link when the share page shows this kind, the `nostr:` ref otherwise. */
+/** What "Copy link" copies: the web link when the share page shows this event, the `nostr:` ref otherwise. */
 export function eventShareLink(event: ShareableEvent, seen: RelayCandidates, pinned: readonly string[] = []): string {
-  return hasWebPage(event.kind) ? eventWebLink(event, seen) : eventNostrRef(event, seen, pinned);
+  return hasWebPage(event) ? eventWebLink(event, seen) : eventNostrRef(event, seen, pinned);
 }
 
 /** The web link to an addressable coordinate. */
@@ -138,5 +146,5 @@ export function addressNostrRef(addr: AddressCoordinate, seen: RelayCandidates =
 
 /** "Copy link" for a coordinate (e.g. a music annotation): web link or `nostr:` ref, as for an event. */
 export function addressShareLink(addr: AddressCoordinate, seen: RelayCandidates = []): string {
-  return hasWebPage(addr.kind) ? addressWebLink(addr, seen) : addressNostrRef(addr, seen);
+  return hasWebPage(addr) ? addressWebLink(addr, seen) : addressNostrRef(addr, seen);
 }

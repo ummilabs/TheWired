@@ -7,14 +7,19 @@ import { previewDiscoverSpace, setSidebarMode } from "@/store/slices/uiSlice";
 import { setLastChannel } from "@/lib/db/lastChannelCache";
 import { getSpace } from "@/lib/api/spaces";
 import { parseDiscoverSpaces } from "@/lib/api/discover";
+import { loadChannelLayout } from "@/store/thunks/channelLayout";
+import { isBackendBacked } from "./spaceType";
 import { useSpace } from "./useSpace";
+
+/** How long a link waits for the space's channel list before it opens anyway. */
+const LIST_WAIT_MS = 4_000;
 
 /**
  * `/space/:spaceId[/channel/:channelId]`: a space link from content
  * (thewired.app or soot.win) opened inside the app. A member lands in the
- * space, on the linked channel when it has one; anyone else gets the Discover
- * preview, with its Join button. A space the backend won't describe (private,
- * or gone) says so.
+ * space, on the linked channel when it has one, else where they last were;
+ * anyone else gets the Discover preview, with its Join button. A space the
+ * backend won't describe (private, or gone) says so.
  */
 export function SpaceLinkResolver() {
   const { spaceId, channelId } = useParams<{ spaceId: string; channelId?: string }>();
@@ -24,26 +29,42 @@ export function SpaceLinkResolver() {
   const mine = useAppSelector((s) => (spaceId ? s.spaces.list.find((x) => x.id === spaceId) : undefined));
   const channels = useAppSelector((s) => (spaceId ? s.spaces.channels[spaceId] : undefined));
   const [missing, setMissing] = useState(false);
+  const key = `${spaceId}/${channelId ?? ""}`;
   // One resolution per link: selecting the space changes the state read above.
   const handled = useRef<string | null>(null);
+
+  // The channel list here can be older than the linked channel, or not loaded
+  // yet: when it lacks the channel, the current one is asked for, once.
+  const listed = !!channelId && !!channels?.some((c) => c.id === channelId);
+  const [asked, setAsked] = useState<string | null>(null);
+  const asking = !!channelId && !listed && !!mine && isBackendBacked(mine) && asked !== key;
+
+  useEffect(() => {
+    if (!asking || !spaceId) return;
+    let current = true;
+    const answered = () => {
+      if (current) setAsked(key);
+    };
+    dispatch(loadChannelLayout(spaceId)).then(answered, answered);
+    const timer = setTimeout(answered, LIST_WAIT_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [asking, spaceId, key, dispatch]);
 
   useEffect(() => {
     if (!spaceId) {
       setMissing(true);
       return;
     }
-    const key = `${spaceId}/${channelId ?? ""}`;
-    if (handled.current === key) return;
+    if (asking || handled.current === key) return;
     handled.current = key;
 
     if (mine) {
       // selectSpace restores the space's last channel: make that the linked
-      // one. With no channels loaded yet the channel list restores it once
-      // they arrive (and falls back to the default if the space has no such
-      // channel); a loaded list that lacks it rules it out.
-      if (channelId && (!channels?.length || channels.some((c) => c.id === channelId))) {
-        setLastChannel(spaceId, channelId);
-      }
+      // one, if the space has it.
+      if (listed) setLastChannel(spaceId, channelId);
       dispatch(setSidebarMode("spaces"));
       selectSpace(spaceId);
       navigate("/", { replace: true });
@@ -70,7 +91,7 @@ export function SpaceLinkResolver() {
       cancelled = true;
       handled.current = null;
     };
-  }, [spaceId, channelId, mine, channels, dispatch, navigate, selectSpace]);
+  }, [spaceId, channelId, key, mine, listed, asking, dispatch, navigate, selectSpace]);
 
   if (!missing) {
     return (

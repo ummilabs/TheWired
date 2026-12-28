@@ -159,17 +159,12 @@ production bundle.
   per author), and the chat subscription still asks for one page: a list only
   gets as long as what the client holds.
 
-### 2. Unmemoized `articles` selector → re-render warning
+### 2. Unmemoized `articles` selector → re-render warning (SHIPPED)
 
-**Why:** React-Redux logs *"Selector unknown returned a different result when
-called with the same parameters"*. The `articles` view in `useProfileFeed`
-returns `result.map(parseLongFormEvent)`, minting new objects every call, so the
-`shallowEqual` equality check can never stabilize it → unnecessary re-renders
-(dev-only warning, but real churn).
-
-**Where:** `client/src/features/profile/useProfileNotes.ts` — memoize the parsed
-article objects (e.g. cache `parseLongFormEvent` by event id, or select raw
-events and parse in a `useMemo`).
+`useProfileNotes` selects the article events with a stable array and parses them
+in a `useMemo`. No component selects the whole event map any more: use
+`useEventsByIds` or `selectEventByAddress`. `eventStoreRenders.test.tsx` counts
+the renders and fails on a new whole-map selector.
 
 ### 3. Account-switch freeze (PARTLY SHIPPED — the longest task remains)
 
@@ -259,47 +254,123 @@ relays produced 97 fan-out dials in 150 s with no end in sight.
   now expires on its own. Dead relays used to hold every healthy relay's
   reconnect to the 10 s storm cooldown.
 
+- **Idle sockets are closed.** A transient relay that no subscription names any
+  more is hung up after `IDLE_CLOSE_AFTER` (2 min), and a socket that carried
+  only wraps to a DM recipient's inbox after `PEER_IDLE_CLOSE_AFTER` (30 s).
+  Subscriptions that go to every read relay ride along on such a socket but do
+  not keep it open, and neither do lookups once they are over. Nothing unsent is thrown away, the relay is not marked
+  dropped (it is dialed again when something names it), and no other tier is
+  ever closed for being idle. The search relay is not closed either once we AUTH
+  to it: each new connection costs a signature, and a browser extension asks the
+  person for every one.
+- **No sign-in where nobody chose the relay.** A transient relay, the search relay
+  aside, gets no answer to its AUTH challenge, and the person is not asked
+  (`relayManager.isForeign`): it would learn who is reading. A read that it keeps
+  back for that (`auth-required:`) ends at once, empty. It is signed in to from the
+  moment it becomes a relay of the person's own: one in their relay list or
+  message inbox, the host or a mirror of a space they are in (`pinRelay`, at login
+  and when an admin adds one), the relay of a group they import. What it kept back
+  is asked for again then. A vote reaches a poll's relays as a wrap reaches an
+  inbox (`connectPeer`): nothing else of the person's goes there.
+- **A relay that asked for AUTH is remembered** for the session. Its next
+  connection holds the REQs until the AUTH is answered, so the first one is not
+  spent on a relay that hides what we may read. A space's REQ (`#h`) that did
+  go out before the AUTH is sent again after it. The signer gets one question
+  per relay at a time, however many reads the relay refuses and however many
+  challenges it sends meanwhile, and three at most on one connection. After a
+  no nothing is asked any more, and nothing is held.
+- **Few relays per post, and for all posts together.** For what its text refers
+  to, a post gets six, three for one reference (`parseContent`), and one more for
+  the note it quotes in a tag. Embeds and the votes of a poll load by themselves,
+  so all of them together keep twelve connections open to such relays
+  (`relayManager.dialNamed`): one that nothing uses any more makes room, and with
+  none the relay is not asked and nobody waits for it. What the person opens (a
+  profile, an article, a note) is always dialed.
+- **Six of a longer list.** Of an author's write relays, a poll's relays and a
+  recipient's message relays the app uses six: connected ones first, dead ones
+  last, picked again on each visit or message (`pickNamedRelays`). A space has six
+  mirrors at most.
+- A group-import preview dials its relay as transient and hangs up when the
+  dialog closes without a join (`relayManager.release`).
+
 **Left as is:** a dead relay in the user's own list is still dialed (at most
 once a minute, as before) and still logs each attempt; that is the price of
-never dropping a relay the user chose. A relay dialed for a group-import
-preview is treated as chosen, not transient.
+never dropping a relay the user chose.
 
 ### 5. "Load more" on accounts with many joined spaces (SHIPPED)
 
-The pagination REQ from `loadMoreSpaceFeed` was an ordinary subscription. When
-an account's standing subs filled a relay's cap, the REQ went to the back of
-`deferredSubs`, nothing was sent, and the button spun for the 30 s timeout and
-then silently went back to "Load more".
+The REQ behind "Load more" was an ordinary subscription. When an account's
+standing subs filled a relay's cap, the REQ went to the back of `deferredSubs`,
+nothing was sent, and the button spun for the 30 s timeout and then silently went
+back to "Load more".
 
 **Shipped:**
-- **Priority requests borrow a slot** (`relayConnection.ts`). Standing subs
-  keep the relay's whole cap. When a priority subscription finds the relay
-  full, the connection CLOSEs one standing sub (the most recently opened one
-  on the wire), sends the priority REQ in its place, and re-sends the parked
-  sub the moment a slot frees — normally when the one-shot closes, well under
-  a second later. At most two subs are parked at a time; a third concurrent
-  priority request waits at the front of the deferred queue. On reconnect
-  priority subs are re-sent first.
-- **"Load more" is priority** (`groupSubscriptions.ts`, `fetchPage`), for space
-  feeds and the friends feed. Refreshes (including the automatic first fetch
-  of a feed) stay ordinary subscriptions so they cannot crowd it out.
-- **Error and retry.** `subscribeOnce` now reports how many relays the REQ was
-  actually written to. If no read relay is connected (after a 4 s grace for a
-  reconnect) or the request never left the client, the feed shows "Couldn't
-  reach a relay to load more." with a Retry button; a request that was sent
-  but not answered in time shows "The relays took too long to answer." State
-  lives in `feed.meta[contextId].loadMoreError`.
+- **"Load more" is the top class** (`page`; `feedPager.ts`, for feeds and for the
+  profile page), so on a full relay it takes a slot from a lookup or a background
+  sub and gives it back once that relay has answered, however long the others take.
+  The classes and who yields to whom are in #8. Refreshes (including the automatic
+  first fetch of a feed) rank as the view on screen, one below, so they cannot
+  crowd it out.
+- **Error and retry.** If the relays the list waits for are not connected (after
+  a 4 s grace for a reconnect), the feed shows "Couldn't reach a relay to load
+  more." with a Retry button; if they are and did not answer in time, it shows
+  "The relays took too long to answer." State lives in
+  `feed.meta[contextId].loadMoreError`.
 
 **Trade-off:** the parked sub misses live events while it is closed. It is
 re-sent with its original filters, so stored events inside its `since`/`limit`
 window come back; a sub that only wants events newer than "now" can miss what
 arrived in that gap.
 
-**Not covered:** refresh on a saturated relay still waits for a slot, as it
-always did. The profile page's older-notes fetch (`useProfileNotes`) is a
-separate path and still uses plain subscriptions. Which standing subs win the
-slots when an account is over the cap is still decided in insertion order —
-see #8.
+#### It also left posts out (SHIPPED)
+
+A feed had one position for all relays: the oldest post it had. "Load more" asked
+every relay for what is older than that. A small relay with ten posts from three
+years put the position three years back, and everything the other relays held in
+between was skipped. The same happened between the filters of one request, and any
+event that reached the app moved the position: a profile visit, a quoted old note,
+a Discover result. "Refresh" went on from the newest one in the same way. With one
+relay that holds 200 posts and one that holds ten old ones, a reader could reach
+40 of the 210.
+
+**Shipped** (`feedPager.ts`, `feedPosition.ts`):
+- **One position per relay and filter**, moved only by that relay's own answers to
+  the feed's own requests. They are read where the subscription receives them,
+  before duplicates are dropped.
+- **The list ends where it is complete** (`feed.meta[contextId].loadedTo`) while
+  there is more to load. Older posts may be in the store already; they show when
+  the reader gets there, so a new page always appears below.
+- **The end is an empty answer from every relay.** A short one proves nothing,
+  because relays have limits of their own. A silent relay is not at its end: the
+  message and Retry stay, a second try goes on without it, and its posts are filled
+  in when it is back. Only a relay that has been down since before the feed was
+  opened is not waited for, or a dead one would hold every feed. What it has is
+  filled in too, once it is back.
+- **A refresh, a reconnect or coming back to a channel** asks for the newest posts
+  again and closes the gap to what was loaded before. An answer that does not say
+  what is new (only posts dated far ahead, a group of authors that got nothing next
+  to a busy one) is asked for again. If the relay goes silent before the gap is
+  closed, the message shows.
+- **A changed request** (somebody followed, reposts switched on) starts every relay
+  at the top and brings it down to where the list ended, so the change is filled in
+  there too.
+- **What was not asked for, or is not what its signature says, counts as not sent.**
+  A relay that lies spoils only its own position.
+- Feed indexes keep the newest 2,000 posts by date. They kept the 500 that arrived
+  last, so a long feed lost its newest ones.
+
+**Not covered:**
+- Beyond 2,000 posts in one list, "Load more" brings nothing visible.
+- A second that holds more posts than a relay hands out at a time cannot be paged
+  through. The rest of it is lost, the feed goes on below.
+- A post that reaches a relay late, with an old date, while the app is offline is
+  not found by a refresh if the list was already loaded past that date.
+- A relay that refuses reads for good never proves that it is at its end, so "Load
+  more" stays.
+- `longform.global`, which the articles on a profile are read from, still keeps the
+  500 that arrived last, over all authors.
+- The music channel shows what it has and has no end line: the reader picks the
+  order of that list.
 
 ### 6. Media-feed video thumbnails — re-seek caching (SHIPPED, with residual)
 
@@ -330,32 +401,48 @@ universal fallback is **B2 — a bounded mounted-`<video>` LRU** (keep the N
 most-recently-seeked tiles mounted; no canvas/CORS, but a smaller cap since a live
 `<video>` costs more than a JPEG).
 
-### 8. APP_RELAY subscription-cap relief (Phase 2 of the v0.6.3 churn fix)
+### 8. APP_RELAY subscription-cap relief (PARTLY SHIPPED)
 
-**Why:** v0.6.3 stopped the platform relay (`relay.thewired.app` / `APP_RELAY`)
-from being *churned* by relay-list reconciliation (it's now sticky in
-`reconcileUserRelays` — see `project_app_relay_sticky_contract`). That killed the
-connect/disconnect death spiral, but the **underlying pressure remains**:
-`APP_RELAY` is in both `PROFILE_RELAYS` and `BOOTSTRAP_RELAYS` and is the
-broadcast target for the feed *plus* every joined space/channel, engagement,
-profile, and DM sub, so a busy account (large follow list / many spaces) still
-exceeds its NIP-11 `max_subscriptions` (100). Overflow sits in
-`relayConnection.deferredSubs` and is only sent as slots free, and `resubscribe()`
-re-decides the deferred set "from scratch" in `Map`-iteration order — so *which*
-subs win the 100 slots isn't prioritized by importance, and a background sub
-(e.g. an active space's chat) can silently never subscribe. Without the churn this
-is now a stable one-time deferral rather than a per-second thrash, so it's a
-correctness edge, not an outage.
+**Why:** the platform relay (`APP_RELAY`) is in both `PROFILE_RELAYS` and
+`BOOTSTRAP_RELAYS` and is the broadcast target for the feed *plus* every joined
+space/channel, engagement, profile, and DM sub, so a busy account (large follow
+list / many spaces) exceeds its NIP-11 `max_subscriptions` (100). Which subs won
+the slots used to be the order they were opened in, so the chat on screen could
+silently never subscribe behind profile and engagement lookups.
 
-**Where:**
-- `relayConnection.ts` (`DEFAULT_MAX_SUBS`, `subscribe`/`resubscribe`/
-  `deferredSubs`/`drainDeferred`) — prioritize critical subs (active channel chat,
-  the user's own feed) ahead of background ones so they're never the deferred ones.
-- `relayManager.ts` broadcast fan-out (`subscribe` with no `relayUrls`) — stop
+**Shipped: classes** (`subClass.ts`, scheduled per socket in
+`relayConnection.ts`). Every subscription has one, `background` unless its caller
+says otherwise:
+
+| class | what | on a full relay |
+|---|---|---|
+| `page` | a page the reader asked for ("load more") | takes a slot at once: from a lookup, else a background sub, else an alert |
+| `view` | the chat, feed, thread or article on screen | takes a slot at once: from a lookup, else a background sub. Never loses its own |
+| `alert` | background chat, gift wraps, mentions, space keys | takes a slot from a lookup; from background only when more than two of those are live |
+| `background` | everything else, live reactions and poll votes among it | takes a slot from a lookup, but leaves lookups two |
+| `lookup` | one-shot fetches: reaction history, profiles, quotes, follow lists | takes turns, see below |
+
+- **No starvation.** A lookup or page the relay has answered (EOSE) is the first
+  to yield, and a lookup that closes passes its slot to the next, so lookups move
+  through a slot one after the other. When higher classes
+  fill the relay, up to two settled background subs lend their slots to
+  lookups; if only alerts and views are live, an alert lends one, at most every
+  10 s. A sub that gave up its slot goes back to the front of its class.
+- **A view waits only behind other views and pages**, i.e. only when those alone
+  fill the relay.
+- **The cap is what the relay does, not only what it says.** A `CLOSED … too
+  many subscriptions` lowers the cap for that socket to what was live when
+  the REQ went out, and the refused sub waits its turn.
+- **After a reconnect** REQs go out in class order.
+
+**Trade-off:** a sub that lent its slot misses live events for that time; it is
+re-sent with its original filters, as in #5.
+
+**Still open:**
+- `relayManager.ts` broadcast fan-out (`subscribe` with no `relayUrls`): stop
   blasting every broadcast sub at `APP_RELAY`; route by need.
-- `engagementCollector.ts` / `groupSubscriptions.ts` — consolidate engagement and
+- `engagementCollector.ts` / `groupSubscriptions.ts`: consolidate engagement and
   per-space subs to lower the raw sub count on a single relay.
-- Same cap is behind #5 ("load more" on many-spaces accounts).
 
 ### 9. Cold-start main-thread freeze (~5.5s on initial login)
 
@@ -538,7 +625,8 @@ If/when the transport layer is refactored, these seams from the perf work are
    `subscriptionManager.subscribe/close` + `relayManager.onReconnect/
    closeSubscription`, and map cleanly to `req()` + `AbortSignal` (abort = close):
    - `engagementCollector.ts` (`EngagementWindow` — open/close per scroll chunk; the poster child for AbortSignal)
-   - `groupSubscriptions.ts` (host-relay bg chat subs, per-channel subs, pagination)
+   - `groupSubscriptions.ts` (host-relay bg chat subs, per-channel subs)
+   - `feedPager.ts` (feeds and profile tabs: the live subs and "Load more")
    - `useProfileNotes.ts` `useAuthorWriteRelays` (one-shot NIP-65 lookup)
    - `profileCache.ts` `relayFetch` (batched kind:0)
 

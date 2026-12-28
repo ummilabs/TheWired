@@ -13,6 +13,7 @@ import {
   useMediaGrant,
 } from "@/lib/media/mediaGrant";
 import { fetchAuthorServers } from "@/lib/media/authorServers";
+import { loadSettings } from "@/features/settings/appSettingsStore";
 
 /** Where a failed media URL may be retried (docs/MEDIA_STORAGE.md §5). */
 export interface MediaFallbackSources {
@@ -53,7 +54,8 @@ function hasGrantParam(url: string): boolean {
 /**
  * The load-error chain for one media URL:
  *  1. members-only own-server blob → re-mint the grant, retry once with it;
- *  2. by-hash candidates: imeta `fallback`, our server, the author's 10063;
+ *  2. by-hash candidates: imeta `fallback`, our server, the author's 10063
+ *     (the last only while media loads automatically);
  *  3. `failed` → the caller shows a "media unavailable" tile.
  * Also holds a not-yet-tokened members-only URL briefly while the grant mints.
  */
@@ -123,7 +125,9 @@ export function useMediaFallback(url: string, sources: MediaFallbackSources = {}
       // 2. The same bytes by hash elsewhere.
       let candidates = s.candidates;
       if (!candidates) {
-        const authorServers = author ? await fetchAuthorServers(author) : [];
+        // Loaded by a click: that was for the hosts the button named, and the
+        // servers on the author's own list were not among them.
+        const authorServers = author && loadSettings().autoLoadMedia ? await fetchAuthorServers(author) : [];
         if (!stillCurrent()) return;
         const token = gated ? getMediaGrant() : null;
         candidates = blobFallbackCandidates(plain, { fallbacks, ownOrigin, authorServers }).map((c) =>

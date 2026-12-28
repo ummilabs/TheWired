@@ -1,4 +1,13 @@
-import { useCallback, useContext, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { ReactReduxContext } from "react-redux";
 import { LRUCache } from "lru-cache";
 import type { RootState } from "@/store";
@@ -9,6 +18,9 @@ import type { RootState } from "@/store";
  * on reload.
  */
 const retained = new LRUCache<string, { value: unknown }>({ max: 2000 });
+
+/** The setters of the components that show a slot right now. */
+const showing = new Map<string, Set<(next: never) => void>>();
 
 /** One account's slot for a key. A pubkey is hex, so the separator is safe. */
 function slotOf(account: string | null, key: string): string {
@@ -24,6 +36,27 @@ export function peekRetained<T>(account: string | null, key: string): T | undefi
 export function retain(account: string | null, key: string, value: unknown): void {
   if (value === undefined) retained.delete(slotOf(account, key));
   else retained.set(slotOf(account, key), { value });
+}
+
+/** Where a slot has gone, for each move so far. */
+const moves: ((slot: string) => string)[] = [];
+
+/** What was left under a key that ends with `from` is under `to` from now on,
+ *  and so is what comes late for it: from a send or an upload still running. */
+export function moveRetained(account: string | null, from: string, to: string): void {
+  const move = (slot: string) =>
+    slot.startsWith(slotOf(account, "")) && slot.endsWith(`:${from}`) ? slot.slice(0, -from.length) + to : slot;
+  moves.push(move);
+  for (const slot of [...retained.keys()]) {
+    if (move(slot) === slot) continue;
+    retained.set(move(slot), retained.get(slot)!);
+    retained.delete(slot);
+  }
+}
+
+/** Forget what an account that logged out left or, without one, everything. */
+export function forgetRetained(account = ""): void {
+  for (const slot of [...retained.keys()]) if (slot.startsWith(account)) retained.delete(slot);
 }
 
 const noSubscription = () => () => {};
@@ -74,20 +107,45 @@ export function useRetainedState<T>(key: string | null, initial: T): [T, Dispatc
     setState({ slot, value });
   }
 
-  const set = useCallback<Dispatch<SetStateAction<T>>>(
-    (next) => {
-      setState((prev) => {
-        const current = prev.slot === slot ? prev.value : read(slot, first);
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+
+  const set = useMemo<Dispatch<SetStateAction<T>>>(() => {
+    const movesBefore = moves.length;
+    return (next) => {
+      // Only a move since then: after one, the key can be used for something else.
+      const at = slot && moves.slice(movesBefore).reduce((now, move) => move(now), slot);
+      const keep = (current: T) => {
         const resolved = typeof next === "function" ? (next as (p: T) => T)(current) : next;
-        if (slot !== null) {
-          if (Object.is(resolved, first)) retained.delete(slot);
-          else retained.set(slot, { value: resolved });
+        if (at !== null) {
+          if (Object.is(resolved, first)) retained.delete(at);
+          else retained.set(at, { value: resolved });
         }
-        return { slot, value: resolved };
-      });
-    },
-    [slot, first],
-  );
+        return { slot: at, value: resolved };
+      };
+      if (!gone.current) setState((prev) => keep(prev.slot === at ? prev.value : read(at, first)));
+      // React drops the updates of a component that is gone. One that comes
+      // late (a send that failed after its view was left) goes to the view that
+      // has been opened again since, or else is kept until one is.
+      else if (at !== null && showing.has(at)) for (const show of showing.get(at)!) (show as typeof set)(next);
+      else keep(read(at, first));
+    };
+  }, [slot, first]);
+
+  useEffect(() => {
+    if (slot === null) return;
+    const here = showing.get(slot) ?? new Set();
+    showing.set(slot, here.add(set));
+    return () => {
+      here.delete(set);
+      if (here.size === 0) showing.delete(slot);
+    };
+  }, [slot, set]);
 
   return [value, set];
 }

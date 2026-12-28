@@ -51,8 +51,6 @@ vi.mock("../FeedToolbar", () => ({ FeedToolbar: () => null }));
 vi.mock("@/hooks/usePlaybackBarSpacing", () => ({
   usePlaybackBarSpacing: () => ({ scrollPaddingClass: "" }),
 }));
-vi.mock("@/hooks/useIsBlocked", () => ({ useIsBlocked: () => false }));
-vi.mock("@/hooks/useUnblock", () => ({ useUnblock: () => () => {} }));
 vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: null }) }));
 vi.mock("@/features/profile/UserPopoverContext", () => ({
   useUserPopover: () => ({ openUserPopover: () => {}, closeUserPopover: () => {} }),

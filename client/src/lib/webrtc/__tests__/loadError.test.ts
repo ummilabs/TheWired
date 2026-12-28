@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { isMediaEngineLoadError, MediaEngineLoadError, MEDIA_ENGINE_LOAD_MESSAGE } from "../loadError";
 import { describeMediaError } from "../mediaDevices";
+import { ApiRequestError } from "@/lib/api/client";
 
 describe("MediaEngineLoadError", () => {
   it("carries the user-facing sentence and keeps the engine's error as its cause", () => {
@@ -46,6 +47,15 @@ describe("describeMediaError", () => {
         MEDIA_ENGINE_LOAD_MESSAGE,
       );
     }
+  });
+
+  it("shows what the server says when it is the server that refused", () => {
+    const refused = new ApiRequestError(503, "VOICE_UNAVAILABLE", "Calls are not available right now. Try again in a moment.");
+    for (const kind of ["media", "microphone", "camera"] as const) {
+      expect(describeMediaError(refused, kind)).toBe("Calls are not available right now. Try again in a moment.");
+    }
+    // A proxy in between may have no words for it.
+    expect(describeMediaError(new ApiRequestError(502, "UNKNOWN", ""))).toBe("The server did not answer. Try again in a moment.");
   });
 
   it("still describes device errors as before", () => {

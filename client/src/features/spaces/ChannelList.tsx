@@ -28,7 +28,7 @@ import { isNip29Native } from "./spaceType";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { VoiceChannelPreview } from "../voice/VoiceChannelPreview";
 import { useVoiceRoomPresence } from "../voice/useVoiceRoomPresence";
-import { selectIsInChannel, selectVoiceParticipantCount, selectChannelPresence } from "../voice/voiceSelectors";
+import { selectIsInChannel, selectOtherPeopleCount, selectChannelPresence } from "../voice/voiceSelectors";
 import { FRIENDS_FEED_ID, FRIENDS_FEED_CHANNELS } from "../friends/friendsFeedConstants";
 import { channelDisplayName, channelKind, channelKindLabel, channelKindSummary } from "./channelKinds";
 import type { SpaceChannel } from "../../types/space";
@@ -629,14 +629,14 @@ const ChannelButton = memo(function ChannelButton({
   const isMuted = useChannelMuted(channelId);
   const hasUnread = unread > 0 || mentions > 0;
 
-  // Voice/video channel: show participant count from local LiveKit or API presence
+  // Voice/video channel: show how many people are in it, from local LiveKit or API presence
   const isConnectedToThis = useAppSelector(selectIsInChannel(spaceId, rawChannelId));
-  const voiceParticipantCount = useAppSelector(selectVoiceParticipantCount);
+  const otherPeopleCount = useAppSelector(selectOtherPeopleCount);
   const channelPresence = useAppSelector(selectChannelPresence(rawChannelId));
 
   // When connected: use local LiveKit count (+1 for self). Otherwise: use API presence.
   const effectiveCount = isConnectedToThis
-    ? voiceParticipantCount + 1
+    ? otherPeopleCount + 1
     : channelPresence?.participantCount ?? 0;
   const showVoiceCount = isVoiceType && effectiveCount > 0;
 

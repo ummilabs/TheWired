@@ -715,7 +715,7 @@ describe("relayManager — user-initiated requests get through a saturated cap",
     expect(reqIds(ws)).not.toContain(standing);
     expect(relayManager.getSubscriptionDelivery(standing)).toMatchObject({ relays: 1, sent: 0, sentUrls: [] });
 
-    const page = relayManager.subscribe({ filters: [{ kinds: [1], until: 1000, limit: 30 }], onEvent: noop, priority: true });
+    const page = relayManager.subscribe({ filters: [{ kinds: [1], until: 1000, limit: 30 }], onEvent: noop, priority: "page" });
     expect(reqIds(ws)).toContain(page);
     expect(relayManager.getSubscriptionDelivery(page)).toMatchObject({ relays: 1, sent: 1 });
     expect(relayManager.getSubscriptionDelivery(page).sentUrls).toHaveLength(1);
@@ -744,7 +744,7 @@ describe("relayManager — user-initiated requests get through a saturated cap",
     replay();
     const standing = new Set(live);
     for (let n = 0; n < 10; n++) {
-      const page = relayManager.subscribe({ filters: [{ kinds: [1], until: 1000 - n, limit: 30 }], onEvent: noop, priority: true });
+      const page = relayManager.subscribe({ filters: [{ kinds: [1], until: 1000 - n, limit: 30 }], onEvent: noop, priority: "page" });
       replay();
       expect(live.has(page)).toBe(true);
       relayManager.closeSubscription(page);
@@ -756,7 +756,7 @@ describe("relayManager — user-initiated requests get through a saturated cap",
   });
 
   it("keeps the priority when the request is forwarded to a relay that connects later", () => {
-    const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], relayUrls: [HOST], onEvent: noop, priority: true });
+    const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], relayUrls: [HOST], onEvent: noop, priority: "page" });
     const conn = relayManager.getAllConnections().get(HOST)!;
     conn.setMaxSubscriptions(10);
     for (let i = 0; i < 20; i++) {
@@ -770,22 +770,8 @@ describe("relayManager — user-initiated requests get through a saturated cap",
   });
 
   it("reports sent: 0 when no relay is connected to take the request", () => {
-    const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], onEvent: noop, priority: true });
+    const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], onEvent: noop, priority: "page" });
     expect(relayManager.getSubscriptionDelivery(page)).toEqual({ relays: 0, sent: 0, sentUrls: [] });
-  });
-
-  it("waitForReadRelay: true at once when connected, true when one connects in time, false otherwise", async () => {
-    const none = relayManager.waitForReadRelay(1000);
-    vi.advanceTimersByTime(1000);
-    await expect(none).resolves.toBe(false);
-
-    relayManager.connect(HOST);
-    const later = relayManager.waitForReadRelay(1000);
-    vi.advanceTimersByTime(300);
-    lastSocket(HOST).open();
-    await expect(later).resolves.toBe(true);
-
-    await expect(relayManager.waitForReadRelay(1000)).resolves.toBe(true);
   });
 });
 
@@ -839,7 +825,7 @@ describe("relayManager — the app relay is left alone (sticky-contract regressi
 
   it("a priority request with room to spare closes none of its subscriptions", () => {
     const { app, subs } = session(); // 12 subs on a cap of 100
-    const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], onEvent: noop, priority: true });
+    const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], onEvent: noop, priority: "page" });
     expect(reqIds(app)).toContain(page);
     expect(frames(app, "CLOSE")).toEqual([]);
     relayManager.closeSubscription(page);
@@ -856,7 +842,7 @@ describe("relayManager — the app relay is left alone (sticky-contract regressi
     const liveBefore = reqIds(app); // the 100 that fit
     expect(liveBefore).toHaveLength(100);
 
-    const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], onEvent: noop, priority: true });
+    const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], onEvent: noop, priority: "page" });
     const closed = frames(app, "CLOSE").map((m) => m[1] as string);
     expect(closed).toHaveLength(1); // one standing sub parked, no more
     expect(liveBefore).toContain(closed[0]);
@@ -874,10 +860,10 @@ describe("relayManager — the app relay is left alone (sticky-contract regressi
     expect(app.readyState).toBe(MockWebSocket.OPEN);
   });
 
-  it("reconcile, pruning and repeated connect() calls still never recreate it", () => {
+  it("reconcile and repeated connect() calls still never recreate it", () => {
     const { app, subs } = session();
-    relayManager.reconcileUserRelays([{ url: "wss://mine.example", mode: "read+write" }], { pruneBootstrap: true });
-    relayManager.reconcileUserRelays([{ url: APP_RELAY, mode: "read" }], { pruneBootstrap: true });
+    relayManager.reconcileUserRelays([{ url: "wss://mine.example", mode: "read+write" }]);
+    relayManager.reconcileUserRelays([{ url: APP_RELAY, mode: "read" }]);
     for (let i = 0; i < 10; i++) relayManager.connect(APP_RELAY, "read+write");
     relayManager.pinRelay(APP_RELAY);
     vi.advanceTimersByTime(5000);
@@ -904,16 +890,13 @@ describe("relayManager — account-switch redial (teardown, then everything at o
   function relogin() {
     relayManager.disconnectAll();
     relayManager.connectToBootstrap();
-    relayManager.reconcileUserRelays(
-      [
-        { url: "wss://read-a.example", mode: "read" },
-        { url: "wss://mine-1.example", mode: "read+write" },
-        { url: "wss://read-b.example", mode: "read" },
-        { url: "wss://mine-2.example", mode: "write" },
-        { url: "wss://mine-3.example", mode: "read+write" },
-      ],
-      { pruneBootstrap: false },
-    );
+    relayManager.reconcileUserRelays([
+      { url: "wss://read-a.example", mode: "read" },
+      { url: "wss://mine-1.example", mode: "read+write" },
+      { url: "wss://read-b.example", mode: "read" },
+      { url: "wss://mine-2.example", mode: "write" },
+      { url: "wss://mine-3.example", mode: "read+write" },
+    ]);
     // Outbox targets of whatever profile was on screen.
     relayManager.subscribe({
       filters: [{ kinds: [1], authors: ["a"] }],

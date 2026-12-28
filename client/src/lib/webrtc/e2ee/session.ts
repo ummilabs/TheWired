@@ -8,6 +8,8 @@ import { createE2EEWorker } from "./e2eeWorker";
 import { installCallKeys } from "./callKeys";
 import { ChannelKeyManager } from "./channelKeys";
 import { registerMediaKeyReceiver } from "./mediaKeyInbox";
+import { watchAppRelayGap } from "./appRelayGap";
+import { voiceIdentity } from "@ishtarservices/core";
 import { sendMediaKey } from "./mediaKeySender";
 import { createLogger } from "@/lib/debug/logger";
 
@@ -31,6 +33,8 @@ export interface E2EESession {
   onParticipantJoined(identity: string): Promise<void>;
   onParticipantLeft(identity: string): void;
   onReconnected(): Promise<void>;
+  /** The cryptor could not decrypt this participant's media. */
+  onCannotDecrypt(identity: string): void;
   dispose(): void;
 }
 
@@ -43,7 +47,7 @@ export interface E2EESessionDeps {
   /** Channels: a participant's sender key was accepted and handed to the
    *  cryptor. The room uses it to retire a "could not decrypt" banner that
    *  the late key has just made untrue. */
-  onRemoteKeyInstalled?: (sender: string) => void;
+  onRemoteKeyInstalled?: (identity: string) => void;
 }
 
 export function createE2EESession(
@@ -84,6 +88,8 @@ export function createE2EESession(
           peerPubkey: ctx.peerPubkey,
         });
       },
+      // Both keys are derived from the invite: there is nobody to ask for one.
+      onCannotDecrypt() {},
       dispose() {
         if (disposed) return;
         disposed = true;
@@ -104,10 +110,14 @@ export function createE2EESession(
   // Listen from the moment the session exists: a peer sees our
   // ParticipantConnected while we are still inside `room.connect()` and sends
   // its key right away; the manager installs remote keys before `start()`.
-  let unregister: (() => void) | null = registerMediaKeyReceiver((sender, env) => {
-    const outcome = manager.onRemoteKey(sender, env);
-    if (outcome === "installed") deps.onRemoteKeyInstalled?.(sender);
-    else log.warn(`media key from ${sender.slice(0, 8)} dropped: ${outcome}`);
+  let unregister: (() => void) | null = registerMediaKeyReceiver((sender, env, arrivedAt) => {
+    const outcome = manager.onRemoteKey(sender, env, arrivedAt);
+    if (outcome === "installed") deps.onRemoteKeyInstalled?.(voiceIdentity(sender, env.device));
+    else if (outcome !== "own") log.warn(`media key from ${sender.slice(0, 8)} dropped: ${outcome}`);
+  });
+  const unwatch = watchAppRelayGap(() => {
+    log.info("the app relay is back after a while: handing our key out again");
+    manager.onRelayBack();
   });
 
   return {
@@ -122,11 +132,13 @@ export function createE2EESession(
     onParticipantJoined: (identity) => manager.onParticipantJoined(identity),
     onParticipantLeft: (identity) => manager.onParticipantLeft(identity),
     onReconnected: () => manager.onReconnected(),
+    onCannotDecrypt: (identity) => manager.onCannotDecrypt(identity),
     dispose() {
       if (disposed) return;
       disposed = true;
       unregister?.();
       unregister = null;
+      unwatch();
       manager.dispose();
       worker.terminate();
     },

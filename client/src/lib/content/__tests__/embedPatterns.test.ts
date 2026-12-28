@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { matchEmbed } from "../embedPatterns";
+import { isFrameUrl, matchEmbed } from "../embedPatterns";
 
 const ID = "dQw4w9WgXcQ";
 
@@ -53,5 +53,31 @@ describe("matchEmbed", () => {
     for (const url of ["", `youtube.com/watch?v=${ID}`, `javascript:youtube.com/watch?v=${ID}`, "https://"]) {
       expect(matchEmbed(url)).toBeNull();
     }
+  });
+});
+
+describe("isFrameUrl", () => {
+  it("only ever builds a frame URL the frame accepts", () => {
+    for (const url of [
+      `https://youtu.be/${ID}`,
+      "https://x.com/jack/status/20",
+      "https://open.spotify.com/album/4uLU6hMCjMI75M1A2tKUQC",
+      "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+    ]) {
+      expect(isFrameUrl(matchEmbed(url)!.embedUrl)).toBe(true);
+    }
+  });
+
+  it.each([
+    null,
+    "http://www.youtube-nocookie.com/embed/x",
+    "https://evil.example/embed",
+    "https://www.youtube-nocookie.com.evil.example/embed/x",
+    "https://www.youtube-nocookie.com:8443/embed/x",
+    "https://user@www.youtube-nocookie.com/embed/x",
+    "javascript:alert(1)",
+    "data:text/html,hi",
+  ])("refuses %s", (url) => {
+    expect(isFrameUrl(url)).toBe(false);
   });
 });

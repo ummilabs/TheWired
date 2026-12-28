@@ -1,5 +1,7 @@
-import { describe, it, expect } from "vitest";
-import { parseRelayList, normalizeRelayUrl } from "../nip65";
+import { describe, it, expect, vi } from "vitest";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { fetchRelayList, parseRelayList, normalizeRelayUrl } from "../nip65";
+import { relayManager } from "../relayManager";
 import type { NostrEvent } from "@/types/nostr";
 
 function makeRelayListEvent(tags: string[][]): NostrEvent {
@@ -50,6 +52,13 @@ describe("normalizeRelayUrl", () => {
 // ─── parseRelayList ──────────────────────────────────────
 
 describe("parseRelayList", () => {
+  it("is quick with a list of very many relays: anybody can publish one", () => {
+    const tags = Array.from({ length: 20_000 }, (_, i) => ["r", `wss://relay${i}.example`]);
+    const from = performance.now();
+    expect(parseRelayList(makeRelayListEvent([...tags, ...tags]))).toHaveLength(20_000);
+    expect(performance.now() - from).toBeLessThan(2_000);
+  });
+
   it("parses r-tags with read+write default mode", () => {
     const event = makeRelayListEvent([["r", "wss://relay1.com"]]);
     const entries = parseRelayList(event);
@@ -104,6 +113,19 @@ describe("parseRelayList", () => {
     expect(entries).toHaveLength(1);
   });
 
+  it("takes a relay with a tag for reading and one for writing as one entry", () => {
+    const event = makeRelayListEvent([
+      ["r", "wss://relay1.com", "read"],
+      ["r", "wss://relay2.com", "write"],
+      ["r", "wss://relay1.com/", "write"],
+      ["r", "wss://relay2.com", "write"],
+    ]);
+    expect(parseRelayList(event)).toEqual([
+      { url: "wss://relay1.com", mode: "read+write" },
+      { url: "wss://relay2.com", mode: "write" },
+    ]);
+  });
+
   it("skips r-tags without a URL", () => {
     const event = makeRelayListEvent([["r"]]);
     const entries = parseRelayList(event);
@@ -123,5 +145,37 @@ describe("parseRelayList", () => {
     const event = makeRelayListEvent([["r", "wss://relay.com/"]]);
     const entries = parseRelayList(event);
     expect(entries[0].url).toBe("wss://relay.com");
+  });
+});
+
+describe("fetchRelayList — another person's list", () => {
+  const author = generateSecretKey();
+  const list = (urls: string[], signer = author) =>
+    finalizeEvent({ created_at: 1, kind: 10002, content: "", tags: urls.map((u) => ["r", u]) }, signer);
+
+  it("hands on only what that person has signed", () => {
+    const subscribe = vi.spyOn(relayManager, "subscribe").mockReturnValue("s");
+    const onResult = vi.fn();
+    fetchRelayList(getPublicKey(author), onResult);
+    const { onEvent } = subscribe.mock.calls[0][0];
+    const theirs = list(["wss://good.example"]);
+    onEvent(list(["wss://bad.example"], generateSecretKey()), "wss://x");
+    onEvent({ ...theirs, tags: [["r", "wss://bad.example"]] }, "wss://x");
+    expect(onResult).not.toHaveBeenCalled();
+    onEvent(theirs, "wss://x");
+    expect(onResult).toHaveBeenCalledExactlyOnceWith([{ url: "wss://good.example", mode: "read+write" }]);
+    subscribe.mockRestore();
+  });
+
+  it("never hands on an address inside the user's own network", () => {
+    const subscribe = vi.spyOn(relayManager, "subscribe").mockReturnValue("s");
+    const onResult = vi.fn();
+    fetchRelayList(getPublicKey(author), onResult);
+    const { onEvent } = subscribe.mock.calls[0][0];
+    onEvent(list(["ws://127.0.0.1:7787", "ws://192.168.1.10", "wss://good.example", "wss://router.local"]), "wss://x");
+    expect(onResult.mock.calls[0][0].map((e: { url: string }) => e.url)).toEqual(["wss://good.example"]);
+    onEvent(list(["ws://10.0.0.1"]), "wss://x");
+    expect(onResult).toHaveBeenCalledTimes(1);
+    subscribe.mockRestore();
   });
 });

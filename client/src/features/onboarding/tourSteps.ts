@@ -46,7 +46,7 @@ export const TOUR_STEPS: TourStep[] = [
     target: "discover-page",
     title: "Discover",
     description:
-      "Find new spaces to join, explore relay servers, and discover people to follow. There's always more to explore on The Wired.",
+      "Find new spaces to join, music and posts that others enjoy, and people to follow. There's always more to explore on The Wired.",
     beforeShow: { route: "/discover" },
     cardPosition: "center",
   },

@@ -1,4 +1,5 @@
 import type { RootState } from "@/store";
+import type { VoiceParticipant } from "@/types/calling";
 
 /** Whether the user is currently connected to a voice channel */
 export const selectIsInVoice = (s: RootState) => s.voice.connectedRoom !== null;
@@ -15,12 +16,22 @@ export const selectVoiceLocalState = (s: RootState) => s.voice.localState;
 /** All participants in the current voice channel */
 export const selectVoiceParticipants = (s: RootState) => s.voice.participants;
 
-/** Participant count */
-export const selectVoiceParticipantCount = (s: RootState) =>
-  Object.keys(s.voice.participants).length;
+/** The other people among the participants: someone here with two devices once,
+ *  and not ourselves for a device of our own. */
+export function otherPeople(
+  participants: Record<string, VoiceParticipant>,
+  myPubkey: string | null,
+): VoiceParticipant[] {
+  const people = new Map<string, VoiceParticipant>();
+  for (const p of Object.values(participants)) {
+    if (p.pubkey !== myPubkey && !people.has(p.pubkey)) people.set(p.pubkey, p);
+  }
+  return [...people.values()];
+}
 
-/** Active speakers (pubkeys) */
-export const selectActiveSpeakers = (s: RootState) => s.voice.activeSpeakers;
+/** How many people are in the channel with us */
+export const selectOtherPeopleCount = (s: RootState) =>
+  otherPeople(s.voice.participants, s.identity.pubkey).length;
 
 /** Connection quality */
 export const selectVoiceConnectionQuality = (s: RootState) => s.voice.connectionQuality;

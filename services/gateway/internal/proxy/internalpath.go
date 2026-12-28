@@ -40,7 +40,7 @@ func IsInternalBackendPath(backendPath string) bool {
 // turned into a different answer by a later layer.
 func InternalPathGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if backendPath, _ := stripAPIPrefix(r.URL); IsInternalBackendPath(backendPath) {
+		if _, backendPath := backendAPIPath(r.URL); IsInternalBackendPath(backendPath) {
 			metrics.InternalPathBlocked()
 			http.NotFound(w, r)
 			return

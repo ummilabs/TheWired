@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, onTestFinished, vi } from "vitest";
 import { wavBytes } from "../helpers/audio.js";
 import { createHash } from "crypto";
 import { existsSync } from "fs";
@@ -12,7 +12,11 @@ import { musicUploads } from "../../src/db/schema/music.js";
 import { blobs, blobOwners } from "../../src/db/schema/blobs.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { spaces } from "../../src/db/schema/spaces.js";
+import { musicPlayDaily, musicPlayListeners } from "../../src/db/schema/musicPlays.js";
+import { musicRevisions } from "../../src/db/schema/revisions.js";
+import { savedAlbumVersions } from "../../src/db/schema/savedVersions.js";
 import { config } from "../../src/config.js";
+import { getRedis } from "../../src/lib/redis.js";
 import { musicService } from "../../src/services/musicService.js";
 
 let server: FastifyInstance;
@@ -103,8 +107,8 @@ async function insertRelayEvent(opts: {
     .digest("hex");
 
   await db.execute(
-    sql`INSERT INTO relay.events (id, pubkey, kind, tags, content, created_at, sig)
-        VALUES (${id}, ${opts.pubkey}, 31683, ${JSON.stringify(tags)}::jsonb, '', ${Math.floor(Date.now() / 1000)}, ${"0".repeat(128)})
+    sql`INSERT INTO relay.events (id, pubkey, kind, tags, content, created_at, sig, d_tag)
+        VALUES (${id}, ${opts.pubkey}, 31683, ${JSON.stringify(tags)}::jsonb, '', ${Math.floor(Date.now() / 1000)}, ${"0".repeat(128)}, ${opts.slug})
         ON CONFLICT (id) DO NOTHING`,
   );
 }
@@ -317,6 +321,74 @@ describe("music upload + delete lifecycle", () => {
     expect((await db.select().from(blobOwners).where(sql`${blobOwners.sha256} = ${sha256}`)).length).toBe(0);
     expect((await db.select().from(blobs).where(sql`${blobs.sha256} = ${sha256}`)).length).toBe(0);
     expect(existsSync(join(BLOB_DIR, sha256))).toBe(false);
+  });
+
+  it("delete takes the release's plays, old versions and saved versions with it", async () => {
+    const slug = "delete-everything";
+    const address = `31683:${LUNA.pubkey}:${slug}`;
+    const seed = async () => {
+      await db.insert(musicRevisions).values({
+        id: `rev-${Date.now()}`, addressableId: address, kind: 31683, pubkey: LUNA.pubkey, version: 1,
+        eventId: "a".repeat(64), eventJson: { tags: [["title", "an old title"]] }, createdAt: 1,
+      });
+      await db.insert(savedAlbumVersions).values({
+        pubkey: MARCUS.pubkey, addressableId: address, savedEventId: "a".repeat(64), savedCreatedAt: 1,
+      });
+      await db.insert(musicPlayDaily).values({ addressableId: address, date: "2026-12-01", playCount: 3 });
+      await db.insert(musicPlayListeners).values({ addressableId: address, pubkey: MARCUS.pubkey });
+      await getRedis().set(`play_count:${address}`, "3");
+    };
+    const left = async () => ({
+      revisions: (await db.select().from(musicRevisions)).length,
+      saved: (await db.select().from(savedAlbumVersions)).length,
+      daily: (await db.select().from(musicPlayDaily)).length,
+      listeners: (await db.select().from(musicPlayListeners)).length,
+      plays: await getRedis().get(`play_count:${address}`),
+    });
+    const nothing = { revisions: 0, saved: 0, daily: 0, listeners: 0, plays: null };
+    const remove = () =>
+      server.inject({
+        method: "DELETE",
+        url: `/music/track/${LUNA.pubkey}/${slug}`,
+        headers: { "x-auth-pubkey": LUNA.pubkey },
+      });
+
+    await insertRelayEvent({ pubkey: LUNA.pubkey, slug, audioUrl: "https://cdn.example/a.mp3", sha256: "1".repeat(64) });
+    await seed();
+    expect((await remove()).statusCode).toBe(200);
+    expect(await left()).toEqual(nothing);
+
+    // The kind 5 was faster and the release is already off the relay.
+    await seed();
+    expect((await remove()).json().data).toEqual({ deleted: true, wasPublic: true });
+    expect(await left()).toEqual(nothing);
+    expect((await remove()).statusCode).toBe(404);
+  });
+
+  it("delete still removes the audio when the counters cannot be reached", async () => {
+    const { body, boundary } = buildMultipartPayload("no-redis.mp3", "audio/mpeg", makeAudioFile("lifecycle-no-redis"));
+    const uploadRes = await server.inject({
+      method: "POST",
+      url: "/music/upload",
+      headers: { "x-auth-pubkey": LUNA.pubkey, "content-type": `multipart/form-data; boundary=${boundary}` },
+      payload: body,
+    });
+    const { sha256, url: audioUrl } = uploadRes.json().data;
+    await insertRelayEvent({ pubkey: LUNA.pubkey, slug: "no-redis", audioUrl, sha256 });
+
+    onTestFinished(() => void vi.restoreAllMocks());
+    vi.spyOn(getRedis(), "srem").mockRejectedValue(new Error("connection lost"));
+    vi.spyOn(getRedis(), "del").mockRejectedValue(new Error("connection lost"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await server.inject({
+      method: "DELETE",
+      url: `/music/track/${LUNA.pubkey}/no-redis`,
+      headers: { "x-auth-pubkey": LUNA.pubkey },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(logged).toHaveBeenCalled();
+    expect(existsSync(join(BLOB_DIR, sha256))).toBe(false);
+    expect((await db.select().from(musicUploads).where(sql`${musicUploads.sha256} = ${sha256}`)).length).toBe(0);
   });
 
   it("re-upload after delete works (no orphan conflicts)", async () => {
@@ -640,5 +712,12 @@ describe("browse route defensive listing filter", () => {
     const res = await server.inject({ method: "GET", url: "/music/browse?sort=trending" });
     expect(res.statusCode).toBe(200);
     expect(res.json().data.tracks.map((t: { id: string }) => t.id)).toEqual([listed.id]);
+  });
+});
+
+describe("lists nothing computes yet", () => {
+  it.each(["/music/underground", "/music/recommended"])("%s is not found, not an empty list", async (url) => {
+    const res = await server.inject({ url });
+    expect(res.statusCode).toBe(404);
   });
 });

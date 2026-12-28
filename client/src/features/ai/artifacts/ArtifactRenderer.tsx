@@ -4,16 +4,21 @@
  * model output: markdown goes through the sanitized AIMarkdown stack, charts
  * through the validated ChartSpec parser, images through scheme-allowlisted URLs.
  */
-import { Suspense, lazy, useState } from "react";
+import { useState } from "react";
 import { AlertTriangle, Image as ImageIcon } from "lucide-react";
 import { AIMarkdown } from "../markdown/AIMarkdown";
 import { safeImageSrc } from "../markdown/safeUrl";
+import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
+import { lazyView } from "@/components/ui/lazyView";
 import { MediaLightbox } from "@/components/ui/MediaLightbox";
 import type { AIArtifact } from "@/types/ai";
 import { parseChartSpec } from "./chartSpec";
 import { TableArtifact } from "./TableArtifact";
 
-const ChartArtifact = lazy(() => import("./ChartArtifact"));
+const ChartArtifact = lazyView(
+  () => import("./ChartArtifact"),
+  <div className="h-[300px] animate-pulse rounded-lg bg-surface" />,
+);
 
 function ErrorCard({ message }: { message: string }) {
   return (
@@ -28,11 +33,9 @@ function ChartView({ content }: { content: string }) {
   const result = parseChartSpec(content);
   if (!result.ok) return <ErrorCard message={`Couldn't render chart: ${result.error}`} />;
   return (
-    <Suspense
-      fallback={<div className="h-[300px] animate-pulse rounded-lg bg-surface" />}
-    >
+    <ErrorBoundary variant="inline" label="chart-artifact" noun="chart" resetKeys={[content]}>
       <ChartArtifact spec={result.spec} />
-    </Suspense>
+    </ErrorBoundary>
   );
 }
 

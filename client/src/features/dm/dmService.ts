@@ -5,7 +5,8 @@
 // Edits, deletes and un-react stay typed kind-14 rumors (no spec form exists).
 // Every message is sent as a recipient wrap + a self-wrap sharing one rumor;
 // rooms fan out one wrap per participant. Self-wrap failures are surfaced on
-// the message (syncWarning) instead of a console line.
+// the message (syncWarning) instead of a console line. A change to a message
+// (edit, delete, reaction, un-react) is followed the same way: sendChange.
 //
 // "Sent" means the message can reach the other side's phone: a recipient wrap
 // counts only when the platform relay (the one relay the backend's push
@@ -14,7 +15,7 @@
 // self-wrap always goes to the platform relay too and is tracked against it;
 // a miss there is the sync warning (our other devices sync from that relay).
 
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import {
   textRumorTags,
   fileRumorTags,
@@ -23,6 +24,9 @@ import {
   typingRumorTags,
   receiptRumorTags,
   defaultExpirationFor,
+  groupMembers,
+  newRoomId,
+  MAX_ROOM_OTHERS,
   KIND_DM_MESSAGE,
   KIND_DM_FILE,
   KIND_REACTION,
@@ -36,15 +40,16 @@ import { createGiftWrappedDM, createSelfWrap, buildRumor } from "@/lib/nostr/gif
 import { createGroupMessageWraps } from "@/lib/nostr/nip17Room";
 import { relayManager, type PublishOutcome } from "@/lib/nostr/relayManager";
 import { recipientTargets, selfWrapTargets, APP_RELAY_URL } from "@/lib/nostr/dmRelayList";
+import { notePerson, placeOf } from "@/lib/nostr/dmPlacement";
 import { publishOutbox } from "@/lib/nostr/publishOutbox";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
-import { buildMuteListEvent } from "@/lib/nostr/eventBuilder";
-import { signAndPublish } from "@/lib/nostr/publish";
 import { store } from "@/store";
 import {
   addDMMessage,
   deleteDMMessage,
   dmSendResolved,
+  dmChangeStarted,
+  dmChangeSettled,
   markDMPushMissed,
   editDMMessage,
   remoteDeleteDMMessage,
@@ -52,17 +57,19 @@ import {
   removeDMReaction as removeDMReactionAction,
   markDMSyncWarning,
   conversationExpireAfter,
-  upsertRoom,
+  addRoom,
   type DMContact,
+  type DMMessage,
+  type DMUnsentChange,
 } from "@/store/slices/dmSlice";
-import { setMuteList } from "@/store/slices/identitySlice";
+import { setMuted } from "../mutes/setMuted";
 import { getDMPrefs } from "./dmPrefs";
 
 export { DM_EDIT_WINDOW_SECONDS };
 
 /** Resolve an npub or hex string to a 64-char hex pubkey. */
 function resolveHexPubkey(input: string): string {
-  if (/^[0-9a-f]{64}$/i.test(input)) return input;
+  if (/^[0-9a-f]{64}$/i.test(input)) return input.toLowerCase();
   try {
     const decoded = nip19.decode(input);
     if (decoded.type === "npub") return decoded.data;
@@ -79,6 +86,17 @@ function nowSec(): number {
 function roomOf(conversationId: string): DMContact | undefined {
   const c = store.getState().dm.contacts.find((c) => c.pubkey === conversationId);
   return c?.isRoom ? c : undefined;
+}
+
+/** The message a change points at, if it is still here. */
+function messageOf(conversationId: string, rumorId: string): DMMessage | undefined {
+  return store.getState().dm.messages[conversationId]?.find((m) => (m.rumorId ?? m.wrapId) === rumorId);
+}
+
+/** The conversation a message is in. Its room can get another id while a change
+ *  to it is signed, or while a relay is still to answer. */
+function whereIs(rumorId: string): string | undefined {
+  return Object.keys(store.getState().dm.messages).find((id) => messageOf(id, rumorId));
 }
 
 /** A "friend" for typing/receipt purposes: accepted request + followed. */
@@ -159,7 +177,7 @@ async function publishRumor(
   conversationId: string,
   content: string,
   extraTags: string[][],
-  opts: { kind?: number; expiration?: number; noSelfWrap?: boolean; track?: boolean } = {},
+  opts: { kind?: number; createdAt?: number; expiration?: number; noSelfWrap?: boolean; track?: boolean } = {},
 ): Promise<PublishResult> {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
@@ -168,14 +186,20 @@ async function publishRumor(
   }
   const wrapOpts = opts.expiration !== undefined ? { expiration: opts.expiration } : undefined;
   const room = roomOf(conversationId);
+  // A message that reached no relay of the other side goes back to its author.
+  // Our own copy must not go out then: our devices would show it as sent.
+  const unsent = (sent: number) => !!opts.track && sent === 0;
 
   if (room) {
     const participants = room.participants ?? [];
+    if (participants.length > MAX_ROOM_OTHERS) throw new Error("This room has too many people to write to.");
     const result = await createGroupMessageWraps(content, participants, myPubkey, {
-      roomId: room.pubkey,
+      // An id that is made of its people's keys says nothing they don't.
+      roomId: groupMembers(room.pubkey) ? undefined : room.pubkey,
       subject: room.subject,
       extraTags,
       kind: opts.kind,
+      createdAt: opts.createdAt,
       expiration: opts.expiration,
       noSelfWrap: opts.noSelfWrap,
     });
@@ -186,8 +210,11 @@ async function publishRumor(
     let selfWrapOut: PublishResult["selfWrap"];
     const acceptances: Promise<string | null>[] = [];
     const outcomes: Promise<PublishOutcome>[] = [];
-    for (const { to, wrap } of result.wraps) {
+    // Our own copy last: see `unsent`.
+    const wraps = [...result.wraps].sort((a, b) => Number(a.to === myPubkey) - Number(b.to === myPubkey));
+    for (const { to, wrap } of wraps) {
       if (to === myPubkey) {
+        if (unsent(sent)) continue;
         const self = publishSelfWrap(wrap, opts.track);
         selfSent = self.sent;
         selfAccepted = self.accepted;
@@ -207,7 +234,7 @@ async function publishRumor(
     }
     return {
       rumorId: result.rumorId,
-      createdAt: nowSec(),
+      createdAt: result.createdAt,
       selfWrapId,
       sent,
       selfSent,
@@ -220,8 +247,12 @@ async function publishRumor(
   const peer = resolveHexPubkey(conversationId);
   const sharedRumor = await buildRumor(myPubkey, peer, content, extraTags.length > 0 ? extraTags : undefined, {
     kind: opts.kind ?? KIND_DM_MESSAGE,
+    createdAt: opts.createdAt,
   });
   const { wrap: recipientWrap } = await createGiftWrappedDM(content, peer, extraTags, sharedRumor, wrapOpts);
+  // Signed before anything is published: when the signer gives up here, nothing
+  // went out, and trying again does not deliver the message twice.
+  const selfWrap = opts.noSelfWrap ? null : (await createSelfWrap(content, peer, extraTags, sharedRumor, wrapOpts)).wrap;
   const { targets, countAs } = await recipientTargets(peer);
   let sent: number;
   let accepted: Promise<string | null> | undefined;
@@ -235,8 +266,7 @@ async function publishRumor(
   let selfWrapId = "";
   let selfAccepted: Promise<string | null> | undefined;
   let selfWrapOut: PublishResult["selfWrap"];
-  if (!opts.noSelfWrap) {
-    const { wrap: selfWrap } = await createSelfWrap(content, peer, extraTags, sharedRumor, wrapOpts);
+  if (selfWrap && !unsent(sent)) {
     const self = publishSelfWrap(selfWrap, opts.track);
     selfSent = self.sent;
     selfAccepted = self.accepted;
@@ -266,17 +296,71 @@ async function publishRumor(
  *    re-publishes it on reconnect and next launch, and its OK clears the
  *    warning (`wireSelfWrapOutboxAcks`, also after a relaunch).
  */
-function trackSend(partnerPubkey: string, r: PublishResult): void {
+function trackSend(r: PublishResult): void {
+  const wrapId = r.selfWrapId;
   void r.accepted?.then((relay) => {
-    store.dispatch(dmSendResolved({ partnerPubkey, wrapId: r.selfWrapId, ok: relay !== null, relay: relay ?? undefined }));
+    store.dispatch(dmSendResolved({ wrapId, ok: relay !== null, relay: relay ?? undefined }));
   });
   void r.outcomes?.then((outcomes) => {
-    if (pushMissed(outcomes)) store.dispatch(markDMPushMissed({ partnerPubkey, wrapId: r.selfWrapId }));
+    if (pushMissed(outcomes)) store.dispatch(markDMPushMissed(wrapId));
   });
   void r.selfAccepted?.then((relay) => {
     if (relay !== null) return;
-    store.dispatch(markDMSyncWarning({ partnerPubkey, wrapId: r.selfWrapId, warning: true }));
+    store.dispatch(markDMSyncWarning({ wrapId, warning: true }));
     if (r.selfWrap) publishOutbox.record(r.selfWrap.event, [APP_RELAY_URL]);
+  });
+}
+
+/**
+ * Send a change to a message and show it here. It is followed like a message:
+ * the same relays count, with the same time to answer. A change that was not
+ * delivered stays on this device and is marked on the message, where it can be
+ * sent again (`retryDMChange`). Taking it back would be wrong whenever a relay
+ * did take it and only the answer got lost, and would throw away an edit's text.
+ */
+async function sendChange(
+  conversationId: string,
+  rumorId: string,
+  change: Pick<DMUnsentChange, "type" | "emoji">,
+  rumor: { content: string; tags: string[][]; kind?: number; createdAt?: number },
+  /** Show it here. `wrapId` is the self-wrap's, so its echo counts as seen. */
+  apply: (
+    by: { partnerPubkey: string; rumorId: string; wrapId?: string; expiresAt?: number },
+    myPubkey: string,
+    createdAt: number,
+  ) => void,
+): Promise<void> {
+  const myPubkey = store.getState().identity.pubkey;
+  if (!myPubkey) throw new Error("Not logged in");
+  const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
+  const anchor = () => ({ partnerPubkey: whereIs(rumorId) ?? target, rumorId });
+  const createdAt = rumor.createdAt ?? nowSec();
+  // It expires with the message it changes, not by the conversation's timer:
+  // later, an edit would keep text on the relays that has disappeared; sooner,
+  // a device that syncs after it would show the message without it.
+  const expiresAt = messageOf(target, rumorId)?.expiresAt;
+
+  let r: PublishResult | undefined;
+  try {
+    r = await publishRumor(target, rumor.content, rumor.tags, { kind: rumor.kind, createdAt, expiration: expiresAt, track: true });
+  } catch (err) {
+    console.error(`DM ${change.type} not sent:`, err);
+  }
+  // Signing can take a while, and the account may have been switched meanwhile:
+  // this store is then another account's.
+  if (store.getState().identity.pubkey !== myPubkey) return;
+
+  const wrapId = r?.selfWrapId;
+  apply({ ...anchor(), wrapId, expiresAt }, myPubkey, createdAt);
+  // Handed to no relay of the other side, it has failed already: no answer
+  // will come, and our own copy was kept back (publishRumor).
+  const out = r?.sent ? r : undefined;
+  store.dispatch(dmChangeStarted({ ...anchor(), change: out ? { ...change, wrapId } : { ...change, failed: true } }));
+  void out?.accepted?.then((relay) => {
+    store.dispatch(dmChangeSettled({ ...anchor(), wrapId: out.selfWrapId, ok: relay !== null }));
+  });
+  void out?.selfAccepted?.then((relay) => {
+    if (relay === null && out.selfWrap) publishOutbox.record(out.selfWrap.event, [APP_RELAY_URL]);
   });
 }
 
@@ -286,111 +370,105 @@ function messageExpiration(conversationId: string, createdAt: number): number | 
   return defaultExpirationFor("message", createdAt, conversationExpireAfter(store.getState().dm.flags, conversationId));
 }
 
+/** Send a message and keep it here, as pending until a relay answers. Resolves
+ *  to the conversation it is in, or to nothing when the account was switched. */
+async function sendMessage(
+  conversationId: string,
+  rumor: { content: string; tags: string[][]; kind?: number },
+  row: Partial<DMMessage>,
+): Promise<{ conversationId: string; wrapId: string; rumorId: string } | undefined> {
+  const myPubkey = store.getState().identity.pubkey;
+  if (!myPubkey) throw new Error("Not logged in");
+  const room = roomOf(conversationId);
+  const target = room ? conversationId : resolveHexPubkey(conversationId);
+  const createdAt = nowSec();
+  const expiresAt = messageExpiration(target, createdAt);
+  const r = await publishRumor(target, rumor.content, rumor.tags, { kind: rumor.kind, createdAt, expiration: expiresAt, track: true });
+  if (r.sent === 0) throw new Error("Failed to publish DM: no write relays available.");
+  // Signing can take a while, and the account may have been switched meanwhile:
+  // this store is then another account's.
+  if (store.getState().identity.pubkey !== myPubkey) return;
+
+  // Or the room has got another id. So it is filed like any message, by the
+  // people it went to.
+  if (!room) notePerson(target);
+  const names = room?.participants ?? [target];
+  const place = placeOf({ sender: myPubkey, createdAt, tags: [["g", target], ...names.map((key) => ["p", key])] }, myPubkey);
+  const { selfWrapId: wrapId, rumorId } = r;
+  store.dispatch(
+    addDMMessage({
+      partnerPubkey: place.id,
+      myPubkey,
+      message: {
+        content: "",
+        ...row,
+        id: wrapId,
+        senderPubkey: myPubkey,
+        createdAt: r.createdAt,
+        wrapId,
+        rumorId,
+        expiresAt,
+        syncWarning: r.selfSent === 0 ? true : undefined,
+        status: "pending",
+      },
+      room: place.kind === "room" ? { names: place.names, subject: room?.subject } : undefined,
+    }),
+  );
+  trackSend(r);
+  return { conversationId: place.id, wrapId, rumorId };
+}
+
+/** The message being replied to. Its rumorId is the anchor; wrapId only when a
+ *  legacy row never stored one. */
+interface DMReplyTarget {
+  wrapId: string;
+  rumorId?: string;
+}
+
 /**
  * Send a text DM (kind 14). Replies carry the target's RUMOR id in an `e` tag
- * (spec form); `q` is only written for a true quote.
+ * (spec form); `q` is only written for a true quote. Resolves to the
+ * conversation it is in, or to nothing when the account was switched.
  */
 export async function sendDM(
   conversationId: string,
   content: string,
-  /** The message being replied to. Its rumorId is the anchor; wrapId only
-   *  when a legacy row never stored one. */
-  replyTo?: { wrapId: string; rumorId?: string },
+  replyTo?: DMReplyTarget,
   emojiTags?: string[][],
-): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
-  const room = roomOf(conversationId);
-  const target = room ? conversationId : resolveHexPubkey(conversationId);
-
-  const replyAnchor = replyTo ? (replyTo.rumorId ?? replyTo.wrapId) : undefined;
-  const extraTags = textRumorTags({ replyTo: replyAnchor, emojiTags });
-  const createdAt = nowSec();
-  const r = await publishRumor(target, content, extraTags, {
-    expiration: messageExpiration(target, createdAt),
-    track: true,
-  });
-  if (r.sent === 0) throw new Error("Failed to publish DM: no write relays available.");
-
-  store.dispatch(
-    addDMMessage({
-      partnerPubkey: target,
-      myPubkey,
-      message: {
-        id: r.selfWrapId,
-        senderPubkey: myPubkey,
-        content,
-        createdAt: r.createdAt,
-        wrapId: r.selfWrapId,
-        rumorId: r.rumorId,
-        replyToWrapId: replyAnchor,
-        emojiTags: emojiTags && emojiTags.length > 0 ? emojiTags : undefined,
-        expiresAt: messageExpiration(target, r.createdAt),
-        syncWarning: r.selfSent === 0 ? true : undefined,
-        status: "pending",
-      },
-      room: room ? { participants: room.participants ?? [], subject: room.subject } : undefined,
-    }),
+): Promise<string | undefined> {
+  const replyToWrapId = replyTo && (replyTo.rumorId ?? replyTo.wrapId);
+  const sent = await sendMessage(
+    conversationId,
+    { content, tags: textRumorTags({ replyTo: replyToWrapId, emojiTags }) },
+    { content, replyToWrapId, emojiTags: emojiTags?.length ? emojiTags : undefined },
   );
-  trackSend(target, r);
+  return sent?.conversationId;
 }
 
 /**
  * Send an encrypted file message (kind 15). `meta` comes from
- * `encryptDMFile` + the Blossom upload; the caption (if any) follows as a
- * text reply to the file rumor.
+ * `encryptDMFile` + the Blossom upload. Resolves to the conversation the file
+ * is in and the anchor for a text that goes with it, sent as a reply to it, or
+ * to nothing when the account was switched.
  */
 export async function sendDMFile(
   conversationId: string,
   meta: DMFileMeta,
-  opts: { caption?: string; replyTo?: { wrapId: string; rumorId?: string } } = {},
-): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
-  const room = roomOf(conversationId);
-  const target = room ? conversationId : resolveHexPubkey(conversationId);
-  const replyAnchor = opts.replyTo ? (opts.replyTo.rumorId ?? opts.replyTo.wrapId) : undefined;
+  opts: { replyTo?: DMReplyTarget } = {},
+): ReturnType<typeof sendMessage> {
+  const replyToWrapId = opts.replyTo && (opts.replyTo.rumorId ?? opts.replyTo.wrapId);
   const { url, ...rest } = meta;
-  const createdAt = nowSec();
-  const r = await publishRumor(target, url, fileRumorTags(rest, { replyTo: replyAnchor }), {
-    kind: KIND_DM_FILE,
-    expiration: messageExpiration(target, createdAt),
-    track: true,
-  });
-  if (r.sent === 0) throw new Error("Failed to publish file: no write relays available.");
-
-  store.dispatch(
-    addDMMessage({
-      partnerPubkey: target,
-      myPubkey,
-      message: {
-        id: r.selfWrapId,
-        senderPubkey: myPubkey,
-        content: "",
-        createdAt: r.createdAt,
-        wrapId: r.selfWrapId,
-        rumorId: r.rumorId,
-        replyToWrapId: replyAnchor,
-        kind: KIND_DM_FILE,
-        attachment: meta,
-        expiresAt: messageExpiration(target, r.createdAt),
-        syncWarning: r.selfSent === 0 ? true : undefined,
-        status: "pending",
-      },
-      room: room ? { participants: room.participants ?? [], subject: room.subject } : undefined,
-    }),
+  return sendMessage(
+    conversationId,
+    { content: url, tags: fileRumorTags(rest, { replyTo: replyToWrapId }), kind: KIND_DM_FILE },
+    { replyToWrapId, kind: KIND_DM_FILE, attachment: meta },
   );
-  trackSend(target, r);
-
-  if (opts.caption && opts.caption.trim()) {
-    await sendDM(target, opts.caption.trim(), { wrapId: r.selfWrapId, rumorId: r.rumorId });
-  }
 }
 
 /**
- * Send a failed own message again, as the mobile app does: the same text or
- * file, reply anchor and emoji go out as a new message, and the failed row
- * goes once that send is handed to a relay (a throw keeps it).
+ * Send a failed own message again, as the mobile app does: the text the row
+ * shows (or its file), reply anchor and emoji go out as a new message, and the
+ * failed row goes once that send is handed to a relay (a throw keeps it).
  */
 export async function resendDM(conversationId: string, wrapId: string): Promise<void> {
   const msg = store.getState().dm.messages[conversationId]?.find((m) => m.wrapId === wrapId);
@@ -399,9 +477,9 @@ export async function resendDM(conversationId: string, wrapId: string): Promise<
   if (msg.kind === KIND_DM_FILE && msg.attachment) {
     await sendDMFile(conversationId, msg.attachment, { replyTo });
   } else {
-    await sendDM(conversationId, msg.content, replyTo, msg.emojiTags);
+    await sendDM(conversationId, msg.editedContent ?? msg.content, replyTo, msg.emojiTags);
   }
-  store.dispatch(deleteDMMessage({ partnerPubkey: conversationId, wrapId }));
+  store.dispatch(deleteDMMessage({ partnerPubkey: whereIs(msg.rumorId ?? wrapId) ?? conversationId, wrapId }));
 }
 
 /**
@@ -414,68 +492,77 @@ export async function editDM(
   newContent: string,
   originalCreatedAt: number,
 ): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
   if (nowSec() - originalCreatedAt > DM_EDIT_WINDOW_SECONDS) throw new Error("Edit window has expired");
-  const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
+  await sendEdit(conversationId, originalRumorId, newContent);
+}
 
-  const r = await publishRumor(target, newContent, controlRumorTags("dm_edit", { targetRumorId: originalRumorId }));
-  store.dispatch(
-    editDMMessage({
-      partnerPubkey: target,
-      rumorId: originalRumorId,
-      newContent,
-      editedAt: nowSec(),
-      senderPubkey: myPubkey,
-      wrapId: r.selfWrapId,
-    }),
+async function sendEdit(conversationId: string, rumorId: string, newContent: string): Promise<void> {
+  // The newest edit stands everywhere, so this one is dated after the one it
+  // replaces, whatever the clock of the device that one came from says.
+  const current = messageOf(conversationId, rumorId);
+  await sendChange(
+    conversationId,
+    rumorId,
+    { type: "edit" },
+    {
+      content: newContent,
+      tags: controlRumorTags("dm_edit", { targetRumorId: rumorId }),
+      createdAt: Math.max(nowSec(), (current?.editedAt ?? 0) + 1),
+    },
+    (by, senderPubkey, editedAt) => store.dispatch(editDMMessage({ ...by, senderPubkey, newContent, editedAt })),
   );
 }
 
 /** Delete a DM for everyone (typed `dm_delete` rumor; best-effort). */
 export async function deleteDMForEveryone(conversationId: string, originalRumorId: string): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
-  const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
-
-  const r = await publishRumor(target, "", controlRumorTags("dm_delete", { targetRumorId: originalRumorId }));
-  store.dispatch(
-    remoteDeleteDMMessage({
-      partnerPubkey: target,
-      rumorId: originalRumorId,
-      senderPubkey: myPubkey,
-      wrapId: r.selfWrapId,
-    }),
+  await sendChange(
+    conversationId,
+    originalRumorId,
+    { type: "delete" },
+    { content: "", tags: controlRumorTags("dm_delete", { targetRumorId: originalRumorId }) },
+    (by, senderPubkey) => store.dispatch(remoteDeleteDMMessage({ ...by, senderPubkey })),
   );
 }
 
 /** React to a DM with a unicode emoji — a kind-7 rumor (spec form). */
 export async function reactToDM(conversationId: string, targetRumorId: string, emoji: string): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
   const content = emoji.trim();
   if (!content) throw new Error("Reaction emoji is required");
   if (!/^[0-9a-f]{64}$/i.test(targetRumorId)) throw new Error("Invalid reaction target");
-  const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
-
-  const r = await publishRumor(target, content, reactionRumorTags({ targetRumorId }), { kind: KIND_REACTION });
-  store.dispatch(
-    reactDMMessage({ partnerPubkey: target, rumorId: targetRumorId, emoji: content, reactorPubkey: myPubkey, wrapId: r.selfWrapId }),
+  await sendChange(
+    conversationId,
+    targetRumorId,
+    { type: "react", emoji: content },
+    { content, tags: reactionRumorTags({ targetRumorId }), kind: KIND_REACTION },
+    (by, reactorPubkey) => store.dispatch(reactDMMessage({ ...by, emoji: content, reactorPubkey })),
   );
 }
 
 /** Remove our own emoji reaction — typed `dm_reaction_remove` (no spec form). */
 export async function removeDMReaction(conversationId: string, targetRumorId: string, emoji: string): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
   const content = emoji.trim();
   if (!content) throw new Error("Reaction emoji is required");
-  const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
-
-  const r = await publishRumor(target, content, controlRumorTags("dm_reaction_remove", { targetRumorId }));
-  store.dispatch(
-    removeDMReactionAction({ partnerPubkey: target, rumorId: targetRumorId, emoji: content, reactorPubkey: myPubkey, wrapId: r.selfWrapId }),
+  await sendChange(
+    conversationId,
+    targetRumorId,
+    { type: "unreact", emoji: content },
+    { content, tags: controlRumorTags("dm_reaction_remove", { targetRumorId }) },
+    (by, reactorPubkey) => store.dispatch(removeDMReactionAction({ ...by, emoji: content, reactorPubkey })),
   );
+}
+
+/** Send a change again that is marked as not delivered. Repeating one is safe:
+ *  the other side applies it once. */
+export async function retryDMChange(conversationId: string, wrapId: string, { type, emoji = "" }: DMUnsentChange): Promise<void> {
+  const msg = store.getState().dm.messages[conversationId]?.find((m) => m.wrapId === wrapId);
+  if (!msg) return;
+  const rumorId = msg.rumorId ?? msg.wrapId;
+  // On its way again: the mark goes at once, and comes back if this fails too.
+  store.dispatch(dmChangeStarted({ partnerPubkey: conversationId, rumorId, change: { type, emoji: emoji || undefined } }));
+  if (type === "edit") await sendEdit(conversationId, rumorId, msg.editedContent ?? msg.content);
+  else if (type === "delete") await deleteDMForEveryone(conversationId, rumorId);
+  else if (type === "react") await reactToDM(conversationId, rumorId, emoji);
+  else await removeDMReaction(conversationId, rumorId, emoji);
 }
 
 // ─── Presence: typing + receipts (best-effort, friends only, opt-out) ───
@@ -487,9 +574,7 @@ const lastTypingAt = new Map<string, number>();
  *  participant must be a friend and the pref must be on. */
 function presenceAllowed(conversationId: string, pref: "typing" | "receipts"): boolean {
   if (!getDMPrefs()[pref]) return false;
-  const my = store.getState().identity.pubkey;
-  const room = roomOf(conversationId);
-  const others = room ? (room.participants ?? []).filter((p) => p !== my) : [conversationId];
+  const others = roomOf(conversationId)?.participants ?? [conversationId];
   return others.length > 0 && others.every(isFriend);
 }
 
@@ -534,53 +619,28 @@ export async function sendReceipt(
 
 // ─── Rooms ───
 
-/** Create a NIP-17 room (≤ 10 participants) with a stable random room id. */
+/** Create a NIP-17 room (≤ 10 participants) with an id of its own. */
 export function createRoom(participants: string[], subject?: string): string {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
-  const members = Array.from(new Set([myPubkey, ...participants.map(resolveHexPubkey)]));
-  if (members.length < 3) throw new Error("A room needs at least two other people");
-  if (members.length > 10) throw new Error("Rooms are limited to 10 people");
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  const roomId = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  store.dispatch(upsertRoom({ conversationId: roomId, participants: members, subject: subject?.trim() || undefined }));
+  const others = Array.from(new Set(participants.map(resolveHexPubkey))).filter((p) => p !== myPubkey);
+  if (others.length < 2) throw new Error("A room needs at least two other people");
+  if (others.length > 9) throw new Error("Rooms are limited to 10 people");
+  const roomId = newRoomId();
+  store.dispatch(addRoom({ conversationId: roomId, participants: others, subject: subject?.trim() || undefined }));
   return roomId;
 }
 
 // ─── Block ───
 
-/**
- * Block a pubkey: add it to the public kind-10000 mute list (NIP-51) and drop
- * its wraps locally (the pipeline checks the mute list before rendering).
- */
-export async function blockPeer(pubkey: string): Promise<void> {
-  const s = store.getState();
-  const myPubkey = s.identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
-  const target = resolveHexPubkey(pubkey);
-  if (s.identity.muteList.some((m) => m.type === "pubkey" && m.value === target)) return;
-  const mutes = [...s.identity.muteList, { type: "pubkey" as const, value: target }];
-  const unsigned = buildMuteListEvent(myPubkey, mutes);
-  store.dispatch(setMuteList({ mutes, createdAt: unsigned.created_at }));
-  try {
-    await signAndPublish(unsigned);
-  } catch (err) {
-    store.dispatch(setMuteList({ mutes: s.identity.muteList, createdAt: unsigned.created_at + 1 }));
-    throw err;
-  }
+/** Block a pubkey: it goes on the mute list, and its wraps are dropped before
+ *  anything renders (giftWrapHandler). False when that was not saved; the
+ *  person has been told then (setMuted). */
+export function blockPeer(pubkey: string): Promise<boolean> {
+  return setMuted("pubkey", resolveHexPubkey(pubkey), true);
 }
 
 /** Undo `blockPeer`. */
-export async function unblockPeer(pubkey: string): Promise<void> {
-  const s = store.getState();
-  const myPubkey = s.identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
-  const target = resolveHexPubkey(pubkey);
-  const mutes = s.identity.muteList.filter((m) => !(m.type === "pubkey" && m.value === target));
-  if (mutes.length === s.identity.muteList.length) return;
-  const unsigned = buildMuteListEvent(myPubkey, mutes);
-  store.dispatch(setMuteList({ mutes, createdAt: unsigned.created_at }));
-  await signAndPublish(unsigned);
+export function unblockPeer(pubkey: string): Promise<boolean> {
+  return setMuted("pubkey", resolveHexPubkey(pubkey), false);
 }
-

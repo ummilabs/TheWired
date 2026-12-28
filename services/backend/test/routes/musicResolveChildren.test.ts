@@ -1,7 +1,7 @@
 /**
  * Regression tests for per-child visibility on album/playlist resolution
  * (backend brief P0.3 / P1.8), the insights visibility gate (P0.6), and the
- * rebuild-counts admin gate (P0.2).
+ * absence of HTTP routes for maintenance (P0.2).
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -194,31 +194,18 @@ describe("GET /music/insights — missing event", () => {
   });
 });
 
-describe("POST /music/rebuild-counts — admin gate", () => {
-  it("403s a regular authenticated user", async () => {
-    const res = await server.inject({
-      method: "POST",
-      url: "/music/rebuild-counts",
-      headers: { "x-auth-pubkey": MARCUS.pubkey },
-    });
-    expect(res.statusCode).toBe(403);
-  });
-
-  it("403s an unauthenticated request", async () => {
-    expect(
-      (await server.inject({ method: "POST", url: "/music/rebuild-counts" })).statusCode,
-    ).toBe(403);
-  });
-
-  it("allows a configured admin", async () => {
+describe("maintenance has no HTTP route", () => {
+  // Host-only commands (src/scripts): a leaked admin key must not be able to
+  // start a rebuild, so not even an admin finds a route here.
+  it.each(["/music/rebuild-counts", "/music/admin/transcode-backfill"])("404s %s for an admin", async (url) => {
     (config.adminPubkeys as unknown as string[]).push(LUNA.pubkey);
     try {
       const res = await server.inject({
         method: "POST",
-        url: "/music/rebuild-counts",
+        url,
         headers: { "x-auth-pubkey": LUNA.pubkey },
       });
-      expect(res.statusCode).toBe(200);
+      expect(res.statusCode).toBe(404);
     } finally {
       (config.adminPubkeys as unknown as string[]).pop();
     }

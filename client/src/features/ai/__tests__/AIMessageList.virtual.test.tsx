@@ -30,6 +30,7 @@ vi.mock("../gate/PendingWriteCard", () => ({
   PendingWriteCard: ({ id }: { id: string }) => <div data-testid="write-row">{id}</div>,
 }));
 
+import { startAssistantMessage } from "@/store/slices/aiSlice";
 import { AIMessageList } from "../AIMessageList";
 
 const CONV = "conv-1";
@@ -191,6 +192,43 @@ describe("AIMessageList (virtualized)", () => {
     userScroll(scroller, 300);
 
     fireEvent.click(screen.getByRole("button", { name: "Scroll to latest" }));
+    expect(scroller.scrollTop).toBe(2000);
+    expect(screen.queryByRole("button", { name: "Scroll to latest" })).toBeNull();
+    grow(scroller, 2600);
+    expect(scroller.scrollTop).toBe(2600);
+  });
+
+  it("leaves no jump button behind when the reply grows a lot at once", async () => {
+    const { container } = renderList(makeStore(20, { streaming: true }));
+    await virtualListSettled();
+    const scroller = scrollerOf(container);
+    setGeometry(scroller, { scrollTop: 1400, scrollHeight: 2000, clientHeight: 600 });
+    grow(scroller, 2000);
+    await nextFrame();
+    // A scroll event is seen after the growth, but before the list is told of it.
+    setGeometry(scroller, { scrollTop: 2000, scrollHeight: 2800, clientHeight: 600 });
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    grow(scroller, 2800);
+    expect(scroller.scrollTop).toBe(2800);
+    expect(screen.queryByRole("button", { name: "Scroll to latest" })).toBeNull();
+  });
+
+  it("goes to the end when a turn starts, wherever the reader was, and follows it", async () => {
+    const store = makeStore(20);
+    const { container } = renderList(store);
+    await virtualListSettled();
+    const scroller = scrollerOf(container);
+    setGeometry(scroller, { scrollTop: 1400, scrollHeight: 2000, clientHeight: 600 });
+    grow(scroller, 2000);
+    await nextFrame();
+    userScroll(scroller, 300);
+    expect(screen.getByRole("button", { name: "Scroll to latest" })).toBeInTheDocument();
+
+    act(() => {
+      store.dispatch(startAssistantMessage({ conversationId: CONV, messageId: "ai-20", createdAt: 1 }));
+    });
     expect(scroller.scrollTop).toBe(2000);
     expect(screen.queryByRole("button", { name: "Scroll to latest" })).toBeNull();
     grow(scroller, 2600);

@@ -15,8 +15,10 @@ import { store } from "@/store";
 import { setSpaces } from "@/store/slices/spacesSlice";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
-import { applyNativeLayoutEvent, applyNativeGroupEvent, forgetNativeLayout, appliedLayoutCreatedAt, newestLayoutCreatedAt } from "../nip29SpaceSync";
+import { relayManager } from "@/lib/nostr/relayManager";
+import { applyNativeLayoutEvent, applyNativeGroupEvent, applyNativeRelaySetEvent, forgetNativeLayout, appliedLayoutCreatedAt, newestLayoutCreatedAt } from "../nip29SpaceSync";
 import { buildLayoutEvent } from "../channelLayout";
+import { buildRelaySetEvent } from "../relaySet";
 
 const G = "g1";
 const CREATOR = "c".repeat(64);
@@ -122,5 +124,17 @@ describe("native layout selection", () => {
   it("does not apply layouts to platform spaces", () => {
     store.dispatch(setSpaces([space({ spaceType: "platform" })]));
     expect(applyNativeLayoutEvent(layoutEvent(CREATOR, "#x", 100, "e1"))).toBe(false);
+  });
+});
+
+describe("a space's mirrors", () => {
+  it("are relays of the person's own as soon as an admin of the space names them", () => {
+    const pinRelay = vi.spyOn(relayManager, "pinRelay");
+    const mirrors = (author: string, url: string): NostrEvent => ({ ...buildRelaySetEvent(author, G, space().hostRelay, [url]), id: url, sig: "sig" });
+    applyNativeRelaySetEvent(mirrors(STRANGER, "wss://stranger.example"));
+    expect(pinRelay).not.toHaveBeenCalled();
+    applyNativeRelaySetEvent(mirrors(CREATOR, "wss://mirror.example"));
+    expect(pinRelay).toHaveBeenCalledWith("wss://mirror.example");
+    pinRelay.mockRestore();
   });
 });

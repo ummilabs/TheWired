@@ -102,10 +102,10 @@ func TestAuthFailGuard_PerIPIsolation(t *testing.T) {
 	g.recordFailure("10.0.0.1", now)
 	g.recordFailure("10.0.0.1", now)
 
-	if !g.blocked("10.0.0.1", now) {
+	if blocked, _ := g.blocked("10.0.0.1", now); !blocked {
 		t.Errorf("IP A should be blocked after 2 failures with limit 2")
 	}
-	if g.blocked("10.0.0.2", now) {
+	if blocked, _ := g.blocked("10.0.0.2", now); blocked {
 		t.Errorf("IP B must not be affected by IP A's failures")
 	}
 }
@@ -118,14 +118,48 @@ func TestAuthFailGuard_WindowExpiry(t *testing.T) {
 
 	g.recordFailure("10.0.0.3", base)
 	g.recordFailure("10.0.0.3", base)
-	if !g.blocked("10.0.0.3", base) {
+	if blocked, _ := g.blocked("10.0.0.3", base); !blocked {
 		t.Fatalf("expected block immediately after 2 failures")
 	}
 
 	// 61s later the failures are outside the 60s window -> unblocked.
 	later := base.Add(61 * time.Second)
-	if g.blocked("10.0.0.3", later) {
+	if blocked, _ := g.blocked("10.0.0.3", later); blocked {
 		t.Errorf("failures should have aged out of the window after 61s")
+	}
+}
+
+// TestAuthFailGuard_SlowFailureKeepsOtherCounts confirms that a request which
+// takes minutes to fail doesn't clear the counts of everybody else.
+func TestAuthFailGuard_SlowFailureKeepsOtherCounts(t *testing.T) {
+	g := NewAuthFailGuard(2)
+	now := timeNowForTest()
+	g.clock = func() time.Time { return now }
+
+	request := func(ip string) *http.Request {
+		req := httptest.NewRequest("GET", "http://localhost:9080/api/spaces", nil)
+		req.RemoteAddr = ip + ":5555"
+		req.Header.Set("Authorization", "Nostr deadbeef")
+		return req
+	}
+
+	// While the slow request is being handled, three minutes pass and another
+	// client uses up its budget.
+	slow := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now = now.Add(3 * time.Minute)
+		g.recordFailure("203.0.113.21", now)
+		g.recordFailure("203.0.113.21", now)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	slow.ServeHTTP(httptest.NewRecorder(), request("203.0.113.20"))
+
+	rr := httptest.NewRecorder()
+	g.Middleware(handlerReturning401()).ServeHTTP(rr, request("203.0.113.21"))
+	if rr.Code != http.StatusTooManyRequests {
+		t.Errorf("a client over its budget must stay blocked, got %d", rr.Code)
+	}
+	if failures := g.window.cur["203.0.113.20"]; failures != 1 {
+		t.Errorf("the slow request's own failure should be counted once, got %d", failures)
 	}
 }
 

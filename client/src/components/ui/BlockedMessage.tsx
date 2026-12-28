@@ -1,25 +1,43 @@
-import { useState } from "react";
 import { EyeOff, Eye, ShieldOff } from "lucide-react";
+import { useRetainedState } from "@/hooks/useRetainedState";
 
 interface BlockedMessageProps {
   /** "chat" renders compact inline, "note" renders card-style */
   variant: "chat" | "note" | "reply";
+  /** What the line says. */
+  label?: string;
+  /** Under this key "Show" is kept while the row is scrolled out of its list. */
+  stateKey?: string;
+  className?: string;
   /** Called when user clicks "Unblock" — if provided, shows an unblock button */
   onUnblock?: () => void;
   children: React.ReactNode;
 }
 
+const FRAME = {
+  chat: "px-5 py-1.5",
+  note: "rounded-lg border border-border bg-card/50 px-4 py-3",
+  reply: "border-l-2 border-border pl-4 py-2",
+};
+
 /**
- * Wraps content from a blocked user. Shows a placeholder with an option
- * to temporarily reveal the hidden content.
+ * Wraps content the person does not want to see. Shows a line in its place,
+ * with an option to temporarily reveal it.
  */
-export function BlockedMessage({ variant, onUnblock, children }: BlockedMessageProps) {
-  const [revealed, setRevealed] = useState(false);
+export function BlockedMessage({
+  variant,
+  label = "Blocked message",
+  stateKey,
+  className = "",
+  onUnblock,
+  children,
+}: BlockedMessageProps) {
+  const [revealed, setRevealed] = useRetainedState(stateKey ?? null, false);
 
   if (revealed) {
     return (
       <div className="relative">
-        <div className="flex items-center gap-2 mb-1">
+        <div className={`flex items-center gap-2 mb-1 ${variant === "chat" ? "px-5" : ""}`}>
           <button
             type="button"
             onClick={() => setRevealed(false)}
@@ -44,48 +62,15 @@ export function BlockedMessage({ variant, onUnblock, children }: BlockedMessageP
     );
   }
 
-  if (variant === "chat") {
-    return (
-      <div className="group flex items-center gap-2 px-5 py-1.5">
-        <div className="flex items-center gap-1.5 rounded-md bg-surface-hover/50 px-3 py-1 text-xs text-muted">
-          <EyeOff size={12} aria-hidden="true" />
-          <span>Blocked message</span>
-        </div>
-        <button
-          type="button"
-          onClick={() => setRevealed(true)}
-          className="text-[10px] text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-soft transition-all"
-        >
-          Show
-        </button>
-      </div>
-    );
-  }
-
-  if (variant === "reply") {
-    return (
-      <div className="group flex items-center gap-2 border-l-2 border-border pl-4 py-2">
-        <div className="flex items-center gap-1.5 text-xs text-muted">
-          <EyeOff size={12} aria-hidden="true" />
-          <span>Blocked message</span>
-        </div>
-        <button
-          type="button"
-          onClick={() => setRevealed(true)}
-          className="text-[10px] text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-soft transition-all"
-        >
-          Show
-        </button>
-      </div>
-    );
-  }
-
-  // note variant
   return (
-    <div className="group rounded-lg border border-border bg-card/50 px-4 py-3 flex items-center gap-2">
-      <div className="flex items-center gap-1.5 text-xs text-muted">
+    <div className={`group flex items-center gap-2 ${FRAME[variant]} ${className}`}>
+      <div
+        className={`flex items-center gap-1.5 text-xs text-muted ${
+          variant === "chat" ? "rounded-md bg-surface-hover/50 px-3 py-1" : ""
+        }`}
+      >
         <EyeOff size={12} aria-hidden="true" />
-        <span>Blocked message</span>
+        <span>{label}</span>
       </div>
       <button
         type="button"

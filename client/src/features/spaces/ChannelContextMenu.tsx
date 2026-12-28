@@ -3,8 +3,7 @@ import { createPortal } from "react-dom";
 import { Bell, BellOff, Volume2, AtSign, VolumeX, Check, BrainCircuit, Pencil, FolderInput, Trash2, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAppDispatch, useAppSelector } from "../../store/hooks";
-import { selectFeatureEnabled, FEATURE_AI } from "../../store/slices/featuresSlice";
-import { useAskAI } from "../ai/context/useAskAI";
+import { useAskAI, useCanAskAI } from "../ai/context/useAskAI";
 import { buildChannelContext } from "../ai/context/aiContext";
 import {
   setChannelNotifMode,
@@ -49,8 +48,8 @@ export function ChannelContextMenu({
   const dispatch = useAppDispatch();
   const currentMode = useChannelNotifMode(channelId);
   const unread = useChannelUnread(channelId);
-  const aiEnabled = useAppSelector(selectFeatureEnabled(FEATURE_AI));
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
+  const canAskAI = useCanAskAI(activeSpaceId ?? "");
   const askAI = useAskAI();
   const [showModes, setShowModes] = useState(false);
   const [showMove, setShowMove] = useState(false);
@@ -163,7 +162,7 @@ export function ChannelContextMenu({
             </button>
           )}
 
-          {aiEnabled && activeSpaceId && (
+          {canAskAI && activeSpaceId && (
             <button
               onClick={() => {
                 askAI(buildChannelContext(activeSpaceId, channelId));

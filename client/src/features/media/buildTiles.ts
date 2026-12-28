@@ -12,7 +12,7 @@ export interface LocalTileState {
 }
 
 /**
- * Stable participant order: keep previously-seen pubkeys in their existing
+ * Stable participant order: keep previously-seen identities in their existing
  * order, drop leavers, append newcomers. Returns `prev` itself when nothing
  * changed so memoized consumers don't re-render.
  */
@@ -21,11 +21,11 @@ export function updateParticipantOrder(
   participants: Record<string, VoiceParticipant>,
 ): string[] {
   const present = new Set(Object.keys(participants));
-  const kept = prev.filter((pk) => present.has(pk));
-  for (const pk of Object.keys(participants)) {
-    if (!kept.includes(pk)) kept.push(pk);
+  const kept = prev.filter((id) => present.has(id));
+  for (const id of Object.keys(participants)) {
+    if (!kept.includes(id)) kept.push(id);
   }
-  if (kept.length === prev.length && kept.every((pk, i) => pk === prev[i])) return prev;
+  if (kept.length === prev.length && kept.every((id, i) => id === prev[i])) return prev;
   return kept;
 }
 
@@ -48,6 +48,7 @@ export function buildTiles(args: {
   if (myPubkey) {
     tiles.push({
       id: tileId(myPubkey, "camera"),
+      identity: myPubkey,
       pubkey: myPubkey,
       source: "camera",
       isLocal: true,
@@ -62,16 +63,17 @@ export function buildTiles(args: {
     });
   }
 
-  for (const pk of order) {
-    const p = participants[pk];
+  for (const identity of order) {
+    const p = participants[identity];
     if (!p) continue;
     tiles.push({
-      id: tileId(pk, "camera"),
-      pubkey: pk,
+      id: tileId(identity, "camera"),
+      identity,
+      pubkey: p.pubkey,
       source: "camera",
       isLocal: false,
       displayName: p.displayName,
-      isSpeaking: speaking.has(pk),
+      isSpeaking: speaking.has(identity),
       isMuted: p.isMuted,
       hasVideo: p.hasVideo,
       handRaised: p.handRaised,
@@ -84,6 +86,7 @@ export function buildTiles(args: {
   if (myPubkey && local.screenSharing) {
     tiles.push({
       id: tileId(myPubkey, "screenshare"),
+      identity: myPubkey,
       pubkey: myPubkey,
       source: "screenshare",
       isLocal: true,
@@ -98,12 +101,13 @@ export function buildTiles(args: {
     });
   }
 
-  for (const pk of order) {
-    const p = participants[pk];
+  for (const identity of order) {
+    const p = participants[identity];
     if (!p?.isScreenSharing) continue;
     tiles.push({
-      id: tileId(pk, "screenshare"),
-      pubkey: pk,
+      id: tileId(identity, "screenshare"),
+      identity,
+      pubkey: p.pubkey,
       source: "screenshare",
       isLocal: false,
       displayName: p.displayName,

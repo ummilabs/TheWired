@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { nip19 } from "nostr-tools";
 import type { UnsignedEvent } from "@/types/nostr";
 
 const published: UnsignedEvent[] = [];
@@ -19,7 +18,7 @@ vi.mock("@/lib/nostr/publish", () => ({
   }),
 }));
 
-import { isAudioFile, noteTrackSlug, publishNoteTrack, slugifyTitle } from "../noteTrack";
+import { isAudioFile, noteTrackSlug, publishNoteTrack } from "../noteTrack";
 
 const ME = "a".repeat(64);
 
@@ -29,8 +28,8 @@ beforeEach(() => {
 
 describe("note tracks", () => {
   it("slugs carry a random suffix so equal titles never collide", () => {
-    expect(slugifyTitle("Voice Memo #2!")).toBe("voice-memo-2");
-    expect(slugifyTitle("???")).toBe("track");
+    expect(noteTrackSlug("Voice Memo #2!")).toMatch(/^voice-memo-2-[0-9a-z]{6}$/);
+    expect(noteTrackSlug("???")).toMatch(/^track-[0-9a-z]{6}$/);
     const a = noteTrackSlug("Voice memo");
     const b = noteTrackSlug("Voice memo");
     expect(a).toMatch(/^voice-memo-[0-9a-z]{6}$/);
@@ -43,8 +42,8 @@ describe("note tracks", () => {
     expect(isAudioFile(new File([], "cover.jpg", { type: "image/jpeg" }))).toBe(false);
   });
 
-  it("publishes a public, off-catalog track with the photo as cover and returns its ref", async () => {
-    const ref = await publishNoteTrack(
+  it("publishes a public, off-catalog track with the photo as cover and says which it is", async () => {
+    const track = await publishNoteTrack(
       { id: "1", file: new File(["x"], "take.mp3", { type: "audio/mpeg" }), title: "  Take one " },
       { pubkey: ME, artist: "Luna", imageUrl: "https://blossom.example/cover.jpg", inCatalog: false },
     );
@@ -60,12 +59,9 @@ describe("note tracks", () => {
     expect(tag("h")).toBeUndefined();
     expect(ev.tags).toContainEqual(["p", ME, "", "artist"]);
 
-    const decoded = nip19.decode(ref.replace("nostr:", ""));
-    expect(decoded.type).toBe("naddr");
-    if (decoded.type === "naddr") {
-      expect(decoded.data.identifier).toBe(tag("d")?.[1]);
-      expect(decoded.data.kind).toBe(31683);
-    }
+    expect(track).toMatchObject({
+      addressableId: `31683:${ME}:${tag("d")?.[1]}`, eventId: "x", pubkey: ME, title: "Take one",
+    });
   });
 
   it("the 'Show in my music' switch drops catalog:none", async () => {

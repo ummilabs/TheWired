@@ -21,6 +21,7 @@ import {
   audioProcessingConstraints,
   type MediaPrefs,
 } from "./mediaPrefs";
+import { voiceIdentityPubkey } from "@ishtarservices/core";
 import { supportsAudioOutputSelection, isWindows } from "../platform";
 import { noteMicCaptureStart } from "../audio/micCapture";
 import type { TileSource } from "@/types/calling";
@@ -115,11 +116,6 @@ export { addRoomListener, onTrackTopologyChanged, type RoomListener };
 /** Get the current LiveKit room (or null if not connected) */
 export function getLivekitRoom(): Room | null {
   return currentRoom;
-}
-
-/** Whether `pubkey` is the local participant of the connected room. */
-export function isLocalIdentity(pubkey: string): boolean {
-  return currentRoom?.localParticipant.identity === pubkey;
 }
 
 /** The current room's E2EE session (null = not connected or plaintext). */
@@ -247,9 +243,9 @@ export async function connectToRoom(
     ? createE2EESession(opts.e2ee, myPubkey, {
         // The key that was "still on its way" has landed: the banner saying
         // so is now wrong, and would otherwise sit there until dismissed.
-        onRemoteKeyInstalled(sender) {
-          lastEncryptionErrorAt.delete(sender);
-          if (decryptErrorFrom !== sender) return;
+        onRemoteKeyInstalled(identity) {
+          lastEncryptionErrorAt.delete(identity);
+          if (decryptErrorFrom !== identity) return;
           decryptErrorFrom = null;
           store.dispatch(setE2EEError(null));
         },
@@ -338,12 +334,12 @@ export async function connectToRoom(
     }
     switch (publication.source) {
       case Track.Source.Microphone:
-        store.dispatch(updateParticipant({ pubkey: participant.identity, isMuted: muted }));
+        store.dispatch(updateParticipant({ identity: participant.identity, isMuted: muted }));
         break;
       case Track.Source.Camera:
         store.dispatch(
           updateParticipant({
-            pubkey: participant.identity,
+            identity: participant.identity,
             hasVideo: !muted,
             // A camera that is off is not "paused"; a fresh one starts clean.
             ...(muted ? { videoPaused: false } : {}),
@@ -352,7 +348,7 @@ export async function connectToRoom(
         break;
       case Track.Source.ScreenShare:
         store.dispatch(
-          updateParticipant({ pubkey: participant.identity, isScreenSharing: !muted }),
+          updateParticipant({ identity: participant.identity, isScreenSharing: !muted }),
         );
         break;
       default:
@@ -408,16 +404,18 @@ export async function connectToRoom(
     }
     if (!hasPublications(participant)) {
       e2eeLog.info(`${shortKey(participant.identity)} publishes nothing`);
-      store.dispatch(updateParticipant({ pubkey: participant.identity, encrypted: undefined }));
+      store.dispatch(updateParticipant({ identity: participant.identity, encrypted: undefined }));
       return;
     }
     e2eeLog.info(`${shortKey(participant.identity)} publishes ${encrypted ? "encrypted" : "PLAINTEXT"} tracks`);
-    store.dispatch(updateParticipant({ pubkey: participant.identity, encrypted }));
+    store.dispatch(updateParticipant({ identity: participant.identity, encrypted }));
     for (const l of roomListeners) l.onParticipantEncryption?.(participant.identity, encrypted);
   });
 
   const joinGraceMs = e2ee?.ctx.kind === "channel" ? ENCRYPTION_ERROR_JOIN_GRACE_MS : 0;
   room.on(RoomEvent.EncryptionError, (error: Error, participant?: Participant) => {
+    // Before the grace and the debounce below, which are about the banner.
+    if (participant) e2ee?.onCannotDecrypt(participant.identity);
     const who = participant?.identity ?? "local";
     const now = Date.now();
     const joined = joinedAt.get(who);
@@ -450,7 +448,7 @@ export async function connectToRoom(
       } else {
         store.dispatch(
           updateParticipant({
-            pubkey: participant.identity,
+            identity: participant.identity,
             connectionQuality: mapConnectionQuality(quality),
           }),
         );
@@ -489,7 +487,7 @@ export async function connectToRoom(
       if (publication.source !== Track.Source.Camera) return;
       store.dispatch(
         updateParticipant({
-          pubkey: participant.identity,
+          identity: participant.identity,
           videoPaused: streamState === Track.StreamState.Paused,
         }),
       );
@@ -610,14 +608,19 @@ export async function connectToRoom(
 
       const msg = decodeLTMessage(payload);
       if (msg) {
-        handleIncomingMessage(msg, participant.identity);
+        handleIncomingMessage(msg, voiceIdentityPubkey(participant.identity));
       }
     },
   );
 
-  // Listen Together: drop departed listeners; the DJ leaving ends the session
+  // Listen Together: drop departed listeners; the DJ leaving ends the session.
+  // It is between people, so someone still here with another device has not left
+  // (the SDK takes the leaver off the list before it reports them).
   room.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
-    handleParticipantLeft(participant.identity);
+    const person = voiceIdentityPubkey(participant.identity);
+    const stillHere = [room.localParticipant.identity, ...room.remoteParticipants.keys()];
+    if (stillHere.some((identity) => voiceIdentityPubkey(identity) === person)) return;
+    handleParticipantLeft(person);
   });
 
   log.info(`connecting to ${serverUrl}${e2ee ? " (e2ee)" : ""}`);
@@ -651,8 +654,8 @@ export async function connectToRoom(
     `room connected participants=${room.remoteParticipants.size} canPlaybackAudio=${room.canPlaybackAudio}`,
   );
   if (e2ee && myPubkey && room.localParticipant.identity !== myPubkey) {
-    // The backend mints identity = pubkey; keys are addressed by pubkey, so a
-    // mismatch would leave our own key under the wrong name.
+    // We never ask for a device identity (docs/VOICE_CONTRACT.md), so ours is our
+    // pubkey; a mismatch would leave our own key under the wrong name.
     console.error(
       `[LiveKit] identity mismatch: token identity ${shortKey(room.localParticipant.identity)} != pubkey ${shortKey(myPubkey)}`,
     );
@@ -682,9 +685,11 @@ export async function connectToRoom(
 
 /** Snapshot a remote participant into the Redux record shape. */
 function participantRecord(participant: RemoteParticipant) {
+  const pubkey = voiceIdentityPubkey(participant.identity);
   return {
-    pubkey: participant.identity,
-    displayName: participant.name ?? participant.identity,
+    identity: participant.identity,
+    pubkey,
+    displayName: participant.name ?? pubkey,
     isSpeaking: false,
     isMuted: !participant.isMicrophoneEnabled,
     isDeafened: false,
@@ -723,10 +728,10 @@ export async function disconnectFromRoom(): Promise<void> {
 }
 
 // Account change (switch / add / log out): hard-stop whatever room exists,
-// connected or still connecting. The graceful part (presence clear, "call
-// missed") already ran in `endMediaSessionsForAccountChange` while the old
-// account's signer was still active; this is the backstop that guarantees no
-// room outlives its account.
+// connected or still connecting. The graceful part ("call missed") already ran
+// in `endMediaSessionsForAccountChange` while the old account's signer was
+// still active; this is the backstop that guarantees no room outlives its
+// account.
 onAbandonMediaSessions(async () => {
   const pending = latestRoom && latestRoom !== currentRoom ? latestRoom : null;
   await disconnectFromRoom();
@@ -831,13 +836,13 @@ const TILE_SOURCE_MAP: Record<TileSource, Track.Source> = {
  * so `livekit-client` value imports stay confined to this module.
  */
 export function getParticipantTrack(
-  pubkey: string,
+  identity: string,
   source: TileSource,
   isLocal = false,
 ): Track | null {
   const room = currentRoom;
   if (!room) return null;
-  const participant = isLocal ? room.localParticipant : room.remoteParticipants.get(pubkey);
+  const participant = isLocal ? room.localParticipant : room.remoteParticipants.get(identity);
   return participant?.getTrackPublication(TILE_SOURCE_MAP[source])?.track ?? null;
 }
 

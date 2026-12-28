@@ -1,6 +1,8 @@
 import { useNavigate } from "react-router-dom";
 import { Bell, X, CheckCheck, Trash2, MessageCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TimeAgo } from "@/components/ui/TimeAgo";
+import { formatAgo } from "@/hooks/useRelativeTime";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import {
   removeNotification,
@@ -141,9 +143,7 @@ function NotificationRow({
   const handleFollowBack = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (notification.actionTarget) {
-      followUser(notification.actionTarget).catch((err) => {
-        console.error("[NotificationBell] Follow-back failed:", err);
-      });
+      void followUser(notification.actionTarget);
     }
   };
 
@@ -153,8 +153,6 @@ function NotificationRow({
       acceptFriendRequestAction(notification.actionTarget);
     }
   };
-
-  const timeAgo = formatTimeAgo(notification.timestamp);
 
   return (
     <div
@@ -187,7 +185,7 @@ function NotificationRow({
         </p>
         {text.body && <p className="mt-0.5 text-[11px] text-muted line-clamp-2">{text.body}</p>}
         <div className="mt-1 flex items-center gap-2">
-          <span className="text-[10px] text-faint">{timeAgo}</span>
+          <span className="text-[10px] text-faint"><TimeAgo at={notification.timestamp / 1000} format={formatAgo} /></span>
           {showFollowBack && (
             <button
               onClick={handleFollowBack}
@@ -217,15 +215,4 @@ function NotificationRow({
       </button>
     </div>
   );
-}
-
-function formatTimeAgo(timestamp: number): string {
-  const seconds = Math.floor((Date.now() - timestamp) / 1000);
-  if (seconds < 60) return "just now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
 }

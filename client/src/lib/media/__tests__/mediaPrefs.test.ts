@@ -9,6 +9,7 @@ import type { NostrEvent, NostrFilter } from "@/types/nostr";
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { selectCanSaveMediaPrefs } from "@/store/slices/mediaPrefsSlice";
+import { setDisabledRelays } from "@/store/slices/relaysSlice";
 import { setActivePubkey, saveUserState } from "@/lib/db/userStateStore";
 import { BOOTSTRAP_RELAYS } from "@/lib/nostr/constants";
 
@@ -116,6 +117,15 @@ describe("fetchMediaPrefs", () => {
     eoseAll();
     await done;
     expect(closed).toContain("sub-1");
+  });
+
+  it("does not ask a relay that is turned off", async () => {
+    const [app, off, ...others] = BOOTSTRAP_RELAYS;
+    store.dispatch(setDisabledRelays([off]));
+    const done = fetchMediaPrefs();
+    expect(subs[0].relayUrls).toEqual([app, ...others]);
+    eoseAll();
+    await done;
   });
 
   it("no doc on any relay → absent with defaults; saving allowed", async () => {

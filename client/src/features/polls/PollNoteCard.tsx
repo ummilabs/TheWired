@@ -1,27 +1,18 @@
 import { memo, useRef } from "react";
 import { Avatar } from "../../components/ui/Avatar";
-import { BlockedMessage } from "../../components/ui/BlockedMessage";
 import { useProfile } from "../profile/useProfile";
 import { useUserPopover } from "../profile/UserPopoverContext";
-import { useIsBlocked } from "../../hooks/useIsBlocked";
-import { useUnblock } from "../../hooks/useUnblock";
 import { NoteFooter } from "../spaces/notes/NoteFooter";
 import { PollCard } from "./PollCard";
 import type { NostrEvent } from "../../types/nostr";
+import { ContentWarning } from "@/components/content/ContentWarning";
 
 /** A kind:1068 poll in a notes feed: note-card chrome (author header +
  *  engagement footer) around the interactive poll. */
 export const PollNoteCard = memo(function PollNoteCard({ event }: { event: NostrEvent }) {
   const { profile } = useProfile(event.pubkey);
-  const isBlocked = useIsBlocked(event.pubkey);
   const { openUserPopover } = useUserPopover();
   const avatarRef = useRef<HTMLButtonElement>(null);
-  const unblock = useUnblock(event.pubkey);
-
-  if (isBlocked) {
-    return <BlockedMessage variant="note" onUnblock={unblock}><div /></BlockedMessage>;
-  }
-
   const name =
     profile?.display_name || profile?.name || event.pubkey.slice(0, 8) + "...";
   const timeStr = new Date(event.created_at * 1000).toLocaleString(undefined, {
@@ -48,8 +39,9 @@ export const PollNoteCard = memo(function PollNoteCard({ event }: { event: Nostr
         <span className="text-xs text-muted">{timeStr}</span>
       </div>
 
-      <PollCard event={event} variant="feed" />
-
+      <ContentWarning event={event}>
+        <PollCard event={event} variant="feed" />
+      </ContentWarning>
       <NoteFooter event={event} />
     </div>
   );

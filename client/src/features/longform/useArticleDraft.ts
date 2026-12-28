@@ -23,9 +23,10 @@ function isMeaningful(fields: ArticleDraftFields): boolean {
 
 /**
  * Debounced autosave for the article editor. Writes the active session into its
- * own draft record ~800ms after the last edit, so navigating away or refreshing
- * never loses work. Disable (`enabled: false`) while the draft is still
- * hydrating or during a publish so we don't clobber/persist transient states.
+ * own draft record ~800ms after the last edit, or at once when the editor is
+ * left, so navigating away never loses work. Disable (`enabled: false`) while
+ * the draft is still hydrating, and from a publish on unless it fails, so we
+ * don't clobber/persist transient states.
  *
  * The `fields` object is recreated each render on purpose — the effect re-runs
  * and resets the debounce timer on every keystroke.
@@ -37,19 +38,24 @@ export function useArticleDraftAutosave(opts: {
   enabled: boolean;
 }): void {
   const { pubkey, draftId, fields, enabled } = opts;
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Saves what is not saved yet. */
+  const waiting = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    waiting.current = null;
     if (!enabled || !pubkey || !draftId) return;
     if (!isMeaningful(fields)) return;
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
+    const save = () => {
+      waiting.current = null;
       void upsertDraft(pubkey, draftId, fields);
-    }, 800);
-    return () => {
-      if (timer.current) clearTimeout(timer.current);
     };
+    waiting.current = save;
+    const timer = setTimeout(save, 800);
+    return () => clearTimeout(timer);
   }, [pubkey, draftId, enabled, fields]);
+
+  // Whoever leaves the editor does not wait for the timer.
+  useEffect(() => () => waiting.current?.(), []);
 }
 
 /**

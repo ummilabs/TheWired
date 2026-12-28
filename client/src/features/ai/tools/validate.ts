@@ -4,7 +4,7 @@
  * live app state — never trusted as-is (master plan §10.2). Relays are NEVER
  * taken from the model; write tools resolve targets app-side.
  */
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { profileCache } from "@/lib/nostr/profileCache";
 import { store } from "@/store";
 
@@ -48,15 +48,17 @@ export function toHexPubkey(input: unknown): string | null {
 export function resolveRecipient(
   input: unknown,
 ): { pubkey: string; label: string } | null {
+  const state = store.getState();
   const hex = toHexPubkey(input);
   if (hex) {
+    // The id of a room looks like a key, and what goes there several people read.
+    if (state.dm.contacts.some((c) => c.isRoom && c.pubkey === hex)) return null;
     const p = profileCache.getCached(hex);
     return { pubkey: hex, label: p?.display_name || p?.name || `@${hex.slice(0, 8)}` };
   }
   const query = asString(input).trim().toLowerCase();
   if (query.length < 2) return null;
-  const state = store.getState();
-  const contacts = new Set<string>(state.dm.contacts.map((c) => c.pubkey));
+  const contacts = new Set<string>(state.dm.contacts.filter((c) => !c.isRoom).map((c) => c.pubkey));
   for (const r of state.friendRequests.requests) {
     if (r.status === "accepted") contacts.add(r.pubkey);
   }

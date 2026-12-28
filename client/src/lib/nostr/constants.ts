@@ -29,6 +29,16 @@ export const PROFILE_RELAYS = [
   "wss://relay.damus.io",
 ];
 
+/** Where a search for people is sent: a free, full-network NIP-50 index.
+ *  nostr.wine was paywalled and was rejecting all our search subs with
+ *  "auth-required: private notes only". */
+export const SEARCH_RELAY = "wss://relay.nostr.band";
+
+/** How many relays are used of a list that somebody else wrote (see
+ *  pickNamedRelays), or as a space's mirrors. NIP-65 asks people to name two to
+ *  four write relays, NIP-17 one to three for messages. */
+export const MAX_NAMED_RELAYS = 6;
+
 /** Curated public NIP-29 group relays offered in the Decentralized Spaces relay
  *  picker. The Wired's own relay (APP_RELAY) is always offered first; these are
  *  well-known interoperable hosts. Capability is verified live via NIP-11 probe,
@@ -81,6 +91,14 @@ export const RECONNECT = {
   DIAL_BURST: 4,
   /** Gap between queued dials once a burst is being spaced out, in ms. */
   DIAL_SPACING: 40,
+  /** A fan-out relay (outbox, search, preview) that nothing has asked for by
+   *  name for this long is closed... */
+  IDLE_CLOSE_AFTER: 120_000,
+  /** ...and one dialed only for a peer's inbox after this long: enough for the
+   *  relay's answer and the re-sends after a `rate-limited:`. */
+  PEER_IDLE_CLOSE_AFTER: 30_000,
+  /** How often idle connections are looked for (only while there are any). */
+  IDLE_SWEEP_EVERY: 15_000,
 } as const;
 
 /** Subscription limits */

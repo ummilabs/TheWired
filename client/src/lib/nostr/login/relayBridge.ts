@@ -9,6 +9,7 @@ import { relayManager } from "../relayManager";
 import { handlePotentialKick } from "../kickHandler";
 import { wireSelfWrapOutboxAcks } from "../../../features/dm/dmPersistence";
 import { publishOutbox } from "../publishOutbox";
+import { startListener } from "./state";
 
 // Relay manager → store: relay status rows, publish OKs, reconnect replays.
 
@@ -23,7 +24,7 @@ export function wireRelayStatusBridge(): void {
         // Reactive kick detection: if the relay rejected this event because
         // we're no longer a member, sync membership and clean up locally.
         // No-op for any other rejection.
-        void handlePotentialKick(eventId, success, message);
+        void handlePotentialKick(eventId, success, message, relayUrl);
       }
     },
     onStatusChange: (url, status, error) => {
@@ -62,7 +63,7 @@ export function wireRelayStatusBridge(): void {
 
   // On any relay reconnect, re-publish un-acked outbox events (a relay that
   // dropped mid-publish never sent its OK). Idempotent + in-flight-guarded (#34).
-  relayManager.onReconnect(() => void publishOutbox.replay());
+  startListener("outbox", () => relayManager.onReconnect(() => void publishOutbox.replay()));
   // A replayed DM self-wrap's OK also clears its message's sync warning.
   wireSelfWrapOutboxAcks();
 }

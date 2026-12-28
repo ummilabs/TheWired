@@ -10,10 +10,12 @@
  */
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
+import { makeTrack } from "@/__tests__/fixtures/music";
 import { useWaveform } from "../panel/useWaveform";
 
 const samples = new Float32Array(1200).map((_, i) => Math.sin(i / 10));
 const audioBuffer = { getChannelData: () => samples };
+const trackAt = (url: string) => makeTrack("a".repeat(64), "song", { variants: [{ url, mimeType: "audio/mpeg" }] });
 
 function stubFetch() {
   vi.stubGlobal(
@@ -49,7 +51,7 @@ describe("waveform decode", () => {
       },
     );
 
-    const { result } = renderHook(() => useWaveform("https://x/offline.mp3", false));
+    const { result } = renderHook(() => useWaveform(trackAt("https://x/offline.mp3"), false));
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.error).toBeNull();
     expect(offline).toHaveBeenCalledTimes(1);
@@ -68,7 +70,7 @@ describe("waveform decode", () => {
       },
     );
 
-    const { result } = renderHook(() => useWaveform("https://x/live.mp3", false));
+    const { result } = renderHook(() => useWaveform(trackAt("https://x/live.mp3"), false));
     await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
     expect(result.current.error).toBeNull();
   });

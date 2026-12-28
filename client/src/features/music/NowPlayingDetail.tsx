@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useAppSelector, useAppDispatch } from "@/store/hooks";
 import { setActiveDetailId } from "@/store/slices/musicSlice";
 import { setSidebarMode } from "@/store/slices/uiSlice";
+import { CoverImage } from "./CoverImage";
 import { getTrackImage } from "./trackImage";
 import { AnnotationsPanel } from "./AnnotationsPanel";
 import { useResolvedArtist, resolveArtistDetailTarget } from "./useResolvedArtist";
@@ -47,7 +48,7 @@ export function NowPlayingDetail() {
       {/* Album art */}
       <div className="aspect-square w-full overflow-hidden rounded-xl">
         {imageUrl ? (
-          <img
+          <CoverImage
             src={imageUrl}
             alt={track.title}
             className="h-full w-full object-cover"

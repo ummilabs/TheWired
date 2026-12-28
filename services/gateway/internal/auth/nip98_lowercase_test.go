@@ -71,14 +71,14 @@ func TestVerifyNIP98_RequiresLowercaseHex(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ev := signedEventSpelled(t, "GET", url, tc.upperPubkey, tc.upperID, tc.upperSig)
-			if err := VerifyNIP98(&ev, url, "GET"); err == nil {
+			if err := VerifyNIP98(&ev, targetFor(url), "GET"); err == nil {
 				t.Fatalf("%s must be refused", tc.name)
 			}
 		})
 	}
 
 	lower := signedEventSpelled(t, "GET", url, false, false, false)
-	if err := VerifyNIP98(&lower, url, "GET"); err != nil {
+	if err := VerifyNIP98(&lower, targetFor(url), "GET"); err != nil {
 		t.Fatalf("the lowercase spelling must verify: %v", err)
 	}
 }

@@ -4,7 +4,8 @@ import { Provider } from "react-redux";
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { addSpace, setChannels } from "@/store/slices/spacesSlice";
-import { ArticleEditor } from "../ArticleEditor";
+import { ArticleEditor, type ArticleSeed } from "../ArticleEditor";
+import { parseLongFormEvent } from "../useLongForm";
 import { getDB } from "@/lib/db/database";
 import { getDraftsForAccount, upsertDraft } from "@/lib/db/articleDraftStore";
 import type { Space, SpaceChannel } from "@/types/space";
@@ -59,12 +60,12 @@ function makeArticlesChannel(over: Partial<SpaceChannel> = {}): SpaceChannel {
 function renderEditor(props?: Partial<Parameters<typeof ArticleEditor>[0]>) {
   const onPublished = vi.fn();
   const onCancel = vi.fn();
-  render(
+  const { unmount } = render(
     <Provider store={store}>
       <ArticleEditor mode="new" onPublished={onPublished} onCancel={onCancel} {...props} />
     </Provider>,
   );
-  return { onPublished, onCancel };
+  return { onPublished, onCancel, unmount };
 }
 
 function fillTitleAndBody() {
@@ -110,6 +111,16 @@ describe("ArticleEditor — publishing", () => {
     expect(unsigned.tags.some((t: string[]) => t[0] === "h")).toBe(false);
     expect(targetRelays).toBeUndefined();
     await waitFor(() => expect(onPublished).toHaveBeenCalled());
+  });
+
+  it("does not sign an article the relay would refuse, says why, and keeps the text", async () => {
+    const { onPublished } = renderEditor({ seed: { title: "Long", content: "a".repeat(102_410) } });
+    fireEvent.click(screen.getByRole("button", { name: /publish/i }));
+    expect(await screen.findByText(/too long: 102,410 characters.*Shorten it by 10/)).toBeTruthy();
+    expect(signAndPublishMock).not.toHaveBeenCalled();
+    expect(onPublished).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTitle("Markdown"));
+    expect((screen.getByPlaceholderText(/Write your article here/i) as HTMLTextAreaElement).value).toHaveLength(102_410);
   });
 
   it("prefills from an external seed (e.g. AI output) and publishes it", async () => {
@@ -193,7 +204,7 @@ describe("ArticleEditor — publishing", () => {
     });
     fireEvent.click(screen.getByTitle("Preview"));
     // The markdown renderer is its own chunk; a skeleton holds the body first.
-    expect((await screen.findByText("Heading")).tagName.toLowerCase()).toBe("h1");
+    expect((await screen.findByText("Heading", {}, { timeout: 5000 })).tagName.toLowerCase()).toBe("h1");
     expect(screen.getByText("bold").tagName.toLowerCase()).toBe("strong");
   });
 
@@ -285,5 +296,102 @@ describe("ArticleEditor — publishing", () => {
     });
     // Publish is disabled until both title and content are present.
     expect((screen.getByRole("button", { name: /publish/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("an edit keeps the article's content warning", async () => {
+    const initial = parseLongFormEvent({
+      id: "e".repeat(64),
+      pubkey: PK,
+      created_at: 1,
+      kind: 30023,
+      tags: [["d", "a"], ["title", "T"], ["content-warning", "gore"]],
+      content: "body",
+      sig: "",
+    });
+    renderEditor({ mode: "edit", initial });
+    fillTitleAndBody();
+    fireEvent.click(screen.getByRole("button", { name: /publish|update|save/i }));
+    await waitFor(() => expect(signAndPublishMock).toHaveBeenCalledTimes(1));
+    expect(signAndPublishMock.mock.calls[0][0].tags).toContainEqual(["content-warning", "gore"]);
+  });
+});
+
+describe("ArticleEditor — what is saved", () => {
+  const SEED: ArticleSeed = { title: "From the chat", content: "An answer" };
+  const PUBLISHED = parseLongFormEvent({
+    id: "e".repeat(64), pubkey: PK, created_at: 1, kind: 30023, sig: "", content: "Out there",
+    tags: [["d", "a"], ["title", "Published"], ["t", "one"], ["t", "two"]],
+  });
+  const note = () => screen.getByText(/save automatically|is saved until/).textContent;
+  const typeTitle = (value: string) =>
+    fireEvent.change(screen.getByPlaceholderText("Article title"), { target: { value } });
+  const back = () => fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
+  it("says that drafts are saved only where they are", () => {
+    const own = renderEditor();
+    expect(note()).toContain("Drafts save automatically on this device.");
+    own.unmount();
+
+    const edit = renderEditor({ mode: "edit", initial: PUBLISHED });
+    expect(note()).toContain("Nothing is saved until you press Update.");
+    edit.unmount();
+
+    renderEditor({ seed: SEED });
+    expect(note()).toContain("Nothing is saved until you publish.");
+  });
+
+  it.each([
+    ["a published article", { mode: "edit", initial: PUBLISHED }],
+    ["a text from the assistant", { seed: SEED }],
+  ] as const)("asks before it leaves %s with changes", (_, props) => {
+    const { onCancel } = renderEditor(props);
+    typeTitle("Better title");
+    back();
+    expect(screen.getByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
+    expect(onCancel).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByDisplayValue("Better title")).toBeTruthy();
+
+    back();
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a published article nobody changed", { mode: "edit", initial: PUBLISHED }, false],
+    ["an answer nobody changed", { seed: SEED }, false],
+    ["a new article, which is a draft by then", {}, true],
+  ] as const)("does not ask for %s", (_, props, changed) => {
+    const { onCancel } = renderEditor(props);
+    if (changed) typeTitle("New");
+    back();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves the last words of a new article when it is left at once", async () => {
+    const { unmount } = renderEditor();
+    fillTitleAndBody();
+    unmount();
+    // Read in the same moment, as the list of drafts does on the page behind the editor.
+    const drafts = await getDraftsForAccount(PK);
+    expect(drafts.map((d) => [d.title, d.content])).toEqual([["My Title", "Hello body"]]);
+  });
+
+  it("brings no draft back when the editor is left after publishing or discarding", async () => {
+    const published = renderEditor();
+    fillTitleAndBody();
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(published.onPublished).toHaveBeenCalled());
+    published.unmount();
+    expect(await getDraftsForAccount(PK)).toEqual([]);
+
+    const discarded = renderEditor();
+    fillTitleAndBody();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    discarded.unmount();
+    expect(await getDraftsForAccount(PK)).toEqual([]);
   });
 });

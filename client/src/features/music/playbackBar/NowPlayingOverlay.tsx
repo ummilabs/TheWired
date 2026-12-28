@@ -26,9 +26,9 @@ import {
 } from "@/store/slices/musicSlice";
 import { openRightPanelToTab } from "@/store/slices/uiSlice";
 import { useLibrary } from "../useLibrary";
+import { CoverImage } from "../CoverImage";
 import { getTrackImage } from "../trackImage";
 import { useWaveform } from "../panel/useWaveform";
-import { selectAudioSource } from "../trackParser";
 import { ProgressBar } from "./ProgressBar";
 import { useResolvedArtist } from "../useResolvedArtist";
 import { ArtistZapButton } from "../ArtistZapButton";
@@ -70,8 +70,7 @@ export function NowPlayingOverlay() {
     currentTrack?.artistPubkeys,
   );
 
-  const audioUrl = currentTrack ? selectAudioSource(currentTrack.variants) : null;
-  const { canvasRef } = useWaveform(audioUrl, true, (fraction) => {
+  const { canvasRef } = useWaveform(currentTrack ?? null, true, (fraction) => {
     if (player.duration > 0) seek(fraction * player.duration);
   });
 
@@ -179,7 +178,7 @@ export function NowPlayingOverlay() {
       {/* Backdrop with blurred album art */}
       <div className="absolute inset-0 overflow-hidden">
         {imageUrl && (
-          <img
+          <CoverImage
             src={imageUrl}
             alt=""
             className="absolute inset-0 h-full w-full object-cover scale-110 blur-[80px] opacity-30"
@@ -205,7 +204,7 @@ export function NowPlayingOverlay() {
 
             {/* Album art */}
             {imageUrl ? (
-              <img
+              <CoverImage
                 src={imageUrl}
                 alt={currentTrack.title}
                 className="h-[240px] w-[240px] sm:h-[280px] sm:w-[280px] rounded-2xl object-cover shadow-2xl shrink-0"

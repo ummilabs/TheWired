@@ -5,12 +5,18 @@ import { setThreadFollow } from "../../store/slices/notificationSlice";
 import { store } from "../../store";
 import type { NostrEvent } from "../../types/nostr";
 import { buildRepost, buildReply, buildQuoteNote, buildDeletionEvent } from "../../lib/nostr/eventBuilder";
+import { isGatedTags } from "../../lib/nostr/gatedTargets";
 import { signAndPublish } from "../../lib/nostr/publish";
+import { tellNotSaved } from "../../lib/nostr/tellNotSaved";
 import { toggleLike } from "../reactions/reactionToggle";
 import { deleteEvent as deleteEventFromDB } from "../../lib/db/eventStore";
 import { removeEvent, removeNote } from "../../store/slices/eventsSlice";
 import { parseThreadRef } from "../spaces/noteParser";
-import { updatePinnedNotes } from "./pinListWrite";
+import type { PinOp } from "./pinListWrite";
+
+/** The write is loaded with the first pin or unpin. */
+const updatePinnedNotes = async (pubkey: string, op: PinOp) =>
+  (await import("../../lib/nostr/ownListWriters")).updatePinnedNotes(pubkey, op);
 
 /** Profile-context note actions — publishes to user's write relays (no space dependency) */
 export function useProfileNoteActions(event: NostrEvent) {
@@ -74,8 +80,9 @@ export function useProfileNoteActions(event: NostrEvent) {
   // (pinListWrite) — never a list rebuilt from these ids, which would wipe
   // pins made on another device or by another client. The flip changes the
   // ids only (not the list's created_at), so the real list still lands. If
-  // nothing was published, the flip is undone with the inverse op — unless
-  // the account changed meanwhile (the ids on screen are another account's).
+  // nothing was published, the flip is undone with the inverse op and the
+  // person is told — unless the account changed meanwhile (the ids on screen
+  // are another account's).
   const togglePin = useCallback(async (eventId: string) => {
     if (!pubkey) return;
     const at = pinnedNoteIds.indexOf(eventId);
@@ -87,6 +94,7 @@ export function useProfileNoteActions(event: NostrEvent) {
       console.warn("[pins] not updated:", err instanceof Error ? err.message : err);
       if (store.getState().identity.pubkey === pubkey) {
         dispatch(applyPinnedNoteOp({ id: eventId, pin: isPinned, at: isPinned ? at : undefined }));
+        tellNotSaved("Your pinned notes were not changed", err);
       }
     }
   }, [pubkey, pinnedNoteIds, dispatch]);
@@ -103,15 +111,17 @@ export function useProfileNoteActions(event: NostrEvent) {
     dispatch(removeEvent(eventId));
     dispatch(removeNote({ pubkey: event.pubkey, eventId }));
     deleteEventFromDB(eventId).catch(() => {});
-    // Publish kind:5 deletion event
+    // Publish kind:5 deletion event, also to where the note was brought.
     const unsigned = buildDeletionEvent(
       pubkey,
       { eventIds: [eventId] },
       undefined,
       ["1"],
     );
-    await signAndPublish(unsigned);
-  }, [pubkey, event.pubkey, pinnedNoteIds, dispatch]);
+    await signAndPublish(unsigned, undefined, { notify: event.tags });
+  }, [pubkey, event.pubkey, event.tags, pinnedNoteIds, dispatch]);
 
-  return { like, repost, reply, quote, togglePin, deleteNote, canInteract, canWrite };
+  // A repost is for public notes (publish.ts).
+  const repostIfPublic = isGatedTags(event.tags) ? undefined : repost;
+  return { like, repost: repostIfPublic, reply, quote, togglePin, deleteNote, canInteract, canWrite };
 }

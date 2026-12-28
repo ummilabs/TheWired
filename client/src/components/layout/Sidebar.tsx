@@ -94,7 +94,8 @@ function SidebarInner({ expanded }: SidebarProps) {
   );
 
   return (
-    <div
+    <nav
+      aria-label="Sidebar"
       className={cn(
         "flex shrink-0 flex-col glass relative",
         !expanded && "w-0 overflow-hidden",
@@ -282,6 +283,6 @@ function SidebarInner({ expanded }: SidebarProps) {
           <div className="text-xs text-muted">Not logged in</div>
         )}
       </div>
-    </div>
+    </nav>
   );
 }

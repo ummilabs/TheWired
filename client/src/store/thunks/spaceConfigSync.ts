@@ -6,14 +6,16 @@
  * space (services/backend/src/services/spaceSignalService.ts). It carries no
  * data: this module turns it into the matching REST refetch, so a rename,
  * a deleted channel, a role edit or a kick made on another device or on
- * mobile lands here without a reload. REST stays the authority — a forged
- * nudge can only cost one extra fetch, and bursts coalesce per space.
+ * mobile lands here without a reload. REST stays the authority: anyone may
+ * have sent a nudge, so none is believed, not even "deleted", and one costs a
+ * fetch at most. Bursts coalesce per space.
  */
 import type { AppDispatch, RootState } from "../index";
 import type { NostrEvent } from "../../types/nostr";
 import { updateSpace, updateSpaceFeedSources } from "../slices/spacesSlice";
 import { setRoles, setBans, setMutes, setMyPermissions, setMyChannelOverrides } from "../slices/spaceConfigSlice";
 import { addNotification } from "../slices/notificationSlice";
+import { ApiRequestError } from "../../lib/api/client";
 import { getSpace, fetchFeedSources } from "../../lib/api/spaces";
 import { fetchRoles, fetchMyChannelPermissions } from "../../lib/api/roles";
 import { fetchBans, fetchMutes } from "../../lib/api/moderation";
@@ -39,6 +41,17 @@ export function parseSpaceConfigChanged(event: NostrEvent): { spaceId: string; c
   return changes.length > 0 ? { spaceId, changes } : null;
 }
 
+/** Only the server's own "there is no such space" counts. No answer, or any
+ *  other one, leaves the space where it is. */
+async function isGone(spaceId: string): Promise<boolean> {
+  try {
+    await getSpace(spaceId);
+    return false;
+  } catch (err) {
+    return err instanceof ApiRequestError && err.status === 404;
+  }
+}
+
 /** Refetch what a nudge named. Each area is independent: one failing fetch
  *  (no permission for bans, backend hiccup) never blocks the others. */
 export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]) {
@@ -47,7 +60,7 @@ export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]
     if (!space || !isBackendBacked(space)) return;
     const wants = new Set(changes);
 
-    if (wants.has("deleted")) {
+    if (wants.has("deleted") && (await isGone(spaceId))) {
       cleanupSpaceState(spaceId, dispatch);
       dispatch(
         addNotification({

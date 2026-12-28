@@ -2,6 +2,7 @@ import { useState, useCallback } from "react";
 import { Search, X, Plus, Rss, ChevronDown, Check } from "lucide-react";
 import { Avatar } from "../../../components/ui/Avatar";
 import { useProfile } from "../../profile/useProfile";
+import { Nip05Handle } from "../../profile/Nip05Handle";
 import { useAppSelector, useAppDispatch } from "../../../store/hooks";
 import { useRoles } from "../useRoles";
 import { useMemberRoles } from "../useMemberRoles";
@@ -367,9 +368,7 @@ export function MembersTab({ spaceId }: MembersTabProps) {
                         <p className="truncate text-heading">
                           {r.profile.display_name || r.profile.name || r.pubkey.slice(0, 8) + "..."}
                         </p>
-                        <p className="truncate text-xs text-muted">
-                          {r.profile.nip05 || r.pubkey.slice(0, 12) + "..."}
-                        </p>
+                        <Nip05Handle pubkey={r.pubkey} nip05={r.profile.nip05} className="text-xs" orKey />
                       </div>
                       <Plus size={14} className="text-muted shrink-0" />
                     </button>

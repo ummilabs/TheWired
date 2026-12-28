@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { mkdir, writeFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
+import { eq, sql } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { db } from "../../src/db/connection.js";
 import { musicUploads } from "../../src/db/schema/music.js";
@@ -102,6 +103,19 @@ describe("GET /hls/:sha/master.m3u8", () => {
     expect(res.statusCode).toBe(404);
   });
 
+  it("serves it when one of several uploads of the same bytes is ready", async () => {
+    // The row that is not ready comes first in the table.
+    await db.execute(sql`DELETE FROM app.music_uploads WHERE sha256 = ${SHA_READY}`);
+    for (const transcodeStatus of ["pending", "ready"]) {
+      await db.insert(musicUploads).values({
+        id: nanoid(16), pubkey: AUTHOR, originalFilename: "twice.wav", storagePath: join(BLOB_DIR, SHA_READY),
+        url: `http://localhost/${SHA_READY}`, sha256: SHA_READY, mimeType: "audio/wav", fileSize: 100, transcodeStatus,
+      });
+    }
+    const res = await server.inject({ method: "GET", url: `/hls/${SHA_READY}/master.m3u8` });
+    expect(res.statusCode).toBe(200);
+  });
+
   it("returns 404 for an unknown sha", async () => {
     const res = await server.inject({ method: "GET", url: `/hls/${"d".repeat(64)}/master.m3u8` });
     expect(res.statusCode).toBe(404);
@@ -189,6 +203,15 @@ describe("GET /hls/:sha/:rendition/:file", () => {
       url: `/hls/${SHA_READY}/128k/playlist.txt`,
     });
     expect(res.statusCode).toBe(404);
+  });
+});
+
+describe("a ladder left on disk after its audio was deleted", () => {
+  it.each(["master.m3u8", "128k/index.m3u8", "128k/seg_00000.m4s"])("is not served: %s", async (file) => {
+    const url = `/hls/${SHA_READY}/${file}`;
+    expect((await server.inject({ url })).statusCode).toBe(200);
+    await db.delete(blobs).where(eq(blobs.sha256, SHA_READY));
+    expect((await server.inject({ url })).statusCode).toBe(404);
   });
 });
 

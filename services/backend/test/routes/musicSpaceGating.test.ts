@@ -627,3 +627,28 @@ describe("multi-space h tags", () => {
     ).toBe(404);
   });
 });
+
+describe("the 404 of the release routes", () => {
+  const slug = `${SLUG}-one404`;
+  const at = (path: string) => (d: string) => `/music/${path}/${LUNA.pubkey}/${d}`;
+
+  it.each<[string, number, (d: string) => string]>([
+    ["resolve/album", 33123, at("resolve/album")],
+    ["resolve/playlist", 30119, at("resolve/playlist")],
+    ["resolve/track", 31683, at("resolve/track")],
+    ["access", 31683, at("access")],
+    ["access/album", 33123, at("access/album")],
+    ["proposals", 33123, at("proposals")],
+    ["revisions", 31683, at("revisions/31683")],
+    ["insights", 31683, (d) => `/music/insights/31683:${LUNA.pubkey}:${d}`],
+  ])("is the same for a missing and for a private one: %s", async (_name, kind, path) => {
+    await insertMusicEvent({ kind, pubkey: LUNA.pubkey, slug, visibility: "private" });
+    for (const viewer of [ZARA.pubkey, null]) {
+      const ask = (d: string) =>
+        server.inject({ method: "GET", url: path(d), headers: viewer ? { "x-auth-pubkey": viewer } : {} });
+      const [hidden, missing] = [await ask(slug), await ask(`${slug}-missing`)];
+      expect(hidden.statusCode).toBe(404);
+      expect([missing.statusCode, missing.body]).toEqual([hidden.statusCode, hidden.body]);
+    }
+  });
+});

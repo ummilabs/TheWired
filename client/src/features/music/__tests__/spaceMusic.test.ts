@@ -14,6 +14,7 @@ vi.mock("@/lib/nostr/forgetSeen", () => ({
 
 import { deleteAddressableEvent } from "@/lib/db/eventStore";
 import { forgetSeenEvents } from "@/lib/nostr/forgetSeen";
+import { muteRules } from "@/lib/content/muted";
 import { store, resetAll } from "@/store";
 import { addAlbums, addTracks } from "@/store/slices/musicSlice";
 import { setSpaces } from "@/store/slices/spacesSlice";
@@ -94,9 +95,15 @@ describe("spaceShelf", () => {
         album("fresh"),
       ),
       {},
-      opts({ muted: new Set(["troll"]), exclude: new Set(["33123:author:saved"]) }),
+      opts({ muted: muteRules(ME, [{ type: "pubkey", value: "troll" }]), exclude: new Set(["33123:author:saved"]) }),
     );
     expect(names(out)).toEqual(["fresh"]);
+  });
+
+  it("goes by the whole mute list: titles with a muted word and muted hashtags as well", () => {
+    const albums = byId(album("fresh"), album("Spoiler Alert"), album("tagged", { hashtags: ["Finale"] }));
+    const muted = muteRules(ME, [{ type: "word", value: "spoiler" }, { type: "tag", value: "finale" }]);
+    expect(names(spaceShelf(albums, {}, opts({ muted })))).toEqual(["fresh"]);
   });
 
   it("shows a project once, not its tracks as well", () => {

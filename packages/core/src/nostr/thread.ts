@@ -108,7 +108,7 @@ export interface ThreadNode {
 export interface ThreadTree {
   rootId: string;
   focusId: string;
-  /** Root note + full reply tree; null when the root event wasn't fetched. */
+  /** Root event (of any kind) + full reply tree; null when it wasn't fetched. */
   root: ThreadNode | null;
   /** Focused note + its reply subtree; null when the focus event wasn't fetched. */
   focus: ThreadNode | null;
@@ -122,6 +122,8 @@ export interface ThreadTree {
  * Build the conversation tree for one thread from a raw event set (typically
  * the result of fetching `{ids:[rootId]}` + `{kinds:[1],"#e":[rootId]}`).
  *
+ * - The root may be of any kind: an article, a track or a picture is answered
+ *   with kind-1 notes too. Everything below it is kind 1.
  * - Quote-only events and non-thread kind-1s are excluded.
  * - Events whose parent is missing/unreachable but whose refs point into this
  *   conversation attach under the root as `orphan` (everything fetched shows).
@@ -137,7 +139,7 @@ export function buildThreadTree(
 
   const byId = new Map<string, NostrEvent>();
   for (const event of events) {
-    if (event.kind !== 1) continue;
+    if (event.kind !== 1 && event.id !== rootId) continue;
     if (!byId.has(event.id)) byId.set(event.id, event);
   }
 

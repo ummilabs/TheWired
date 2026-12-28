@@ -55,7 +55,8 @@ byte-for-byte unchanged:
   offers **three public-access tiers**:
   - **Default** — `<id>.relay.thewired.app`, backend-provisioned via `POST /relays/tunnel/provision`
     (NIP-98-authed; calls the Cloudflare API to create the tunnel + CNAME; connector secret is
-    generated and held on-device, never stored server-side).
+    generated and held on-device, never stored server-side). At most `MAX_RELAY_TUNNELS` people
+    have one; past that a new owner gets 503 `TUNNEL_LIMIT`, and everybody who has one keeps it.
   - **Quick** — `*.trycloudflare.com`, zero-config but ephemeral; the only option that needs no
     platform setup (dev / forks / before the CF token is wired).
   - **Custom** — bring-your-own public `wss://` URL (the user runs their own tunnel/reverse
@@ -68,6 +69,35 @@ byte-for-byte unchanged:
   **replicas** under the same group id; kind-30078 `wired:relays:<groupId>` overlay; client
   publishes to all + reads from any (dedup by id). Authority offline ⇒ existing members keep
   reading/posting; only membership/moderation changes freeze until it returns.
+
+## What our relay holds a group to
+
+For NIP-29-native groups, on the platform relay and on the embedded one alike
+(`services/relay/src/nostr/nip29/`):
+
+- **An id is given out once.** It stands for one group and its history: the id of a deleted
+  group or space, or one that stored events name, is refused for a new one. The relay
+  remembers its own in `relay.retired_groups`, the backend in `app.retired_space_ids`; both
+  check both (the embedded relay has only its own).
+- **A management event counts once, for the key that signed it.** Kinds 9000–9022 are taken
+  over a connection that is signed in (NIP-42) with that key, and name one group. The same
+  event again is answered `OK true "duplicate:"` and changes nothing, so a client that lost
+  the answer sends it again and is done. An event is stored together with what it changes:
+  one that failed (`error:`) changed nothing, and can be sent again too.
+- **The later one stands.** An event signed before the last change to the same member, or
+  before the last edit of the group, is refused with `invalid:`.
+- **Roles.** `["p", <pubkey>, "admin"]` on a 9000 makes someone an admin, `"member"` takes
+  that back, and without a role (or with one the relay does not have) a member keeps theirs.
+  No management event takes the last admin from a group: a sole admin makes someone else an
+  admin and then leaves. (Deleting an account does not ask: a group whose only admin did that
+  goes on without one.)
+- **Size.** A group takes up to 5,000 members. The member list (39002) is always sent whole,
+  because clients read "not on it" as "not a member". A larger group from before keeps its
+  members. The lists of a deleted group (39001, 39002) are deleted with it.
+- **The host relay decides.** The app removes a member or saves new group details on its own
+  side only after that relay has said yes (`client/src/features/spaces/publishToHost.ts`).
+- **Platform and A-lite spaces keep their members in the backend.** The relay refuses to add
+  or let in anyone there (9000, 9021); a leave (9022) is stored and the backend acts on it.
 
 ## Remaining
 

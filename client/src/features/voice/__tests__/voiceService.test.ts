@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
   e2eeSupported: true,
   connectRoom: vi.fn(async (_url: string, _token: string, _opts?: unknown) => ({})),
   fetchToken: vi.fn(async (_s: string, _c: string) => ({ token: "t", url: "wss://x", roomName: "s:c" })),
+  api: vi.fn(async (..._a: unknown[]) => ({ data: {} })),
+  signAndPublish: vi.fn(async (..._a: unknown[]) => ({})),
 }));
 
 vi.mock("@/lib/webrtc/e2ee/support", () => ({
@@ -32,13 +34,13 @@ vi.mock("@/lib/api/voice", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/voice")>()),
   fetchVoiceToken: (s: string, c: string) => h.fetchToken(s, c),
 }));
-vi.mock("@/lib/api/client", () => ({ api: vi.fn(async () => ({ data: {} })) }));
-vi.mock("@/lib/nostr/roomPresence", () => ({
-  publishRoomPresence: vi.fn(async () => {}),
-  clearRoomPresence: vi.fn(async () => {}),
+vi.mock("@/lib/api/client", () => ({ api: (...a: unknown[]) => h.api(...a) }));
+vi.mock("@/lib/nostr/publish", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/nostr/publish")>()),
+  signAndPublish: (...a: unknown[]) => h.signAndPublish(...a),
 }));
 
-import { joinVoiceChannel } from "../voiceService";
+import { joinVoiceChannel, leaveVoiceChannel } from "../voiceService";
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { MediaEngineLoadError, MEDIA_ENGINE_LOAD_MESSAGE } from "@/lib/webrtc/loadError";
@@ -51,6 +53,8 @@ beforeEach(() => {
   h.e2eeSupported = true;
   h.connectRoom.mockClear();
   h.fetchToken.mockClear();
+  h.api.mockClear();
+  h.signAndPublish.mockClear();
 });
 
 describe("joinVoiceChannel", () => {
@@ -63,6 +67,18 @@ describe("joinVoiceChannel", () => {
       epoch: expect.any(Number),
     });
     expect(store.getState().voice.connectedRoom).toEqual({ spaceId: "s", channelId: "c", roomName: "s:c" });
+  });
+
+  it("joining and leaving tell nobody but the server: nothing is signed or published", async () => {
+    await joinVoiceChannel("s", "c");
+    await leaveVoiceChannel();
+    expect(store.getState().voice.connectedRoom).toBeNull();
+    // An event here would put "this person is in that channel of that space"
+    // on every relay they write to.
+    expect(h.signAndPublish).not.toHaveBeenCalled();
+    // The only request is the token (`fetchVoiceToken`, faked above).
+    expect(h.fetchToken).toHaveBeenCalledTimes(1);
+    expect(h.api).not.toHaveBeenCalled();
   });
 
   it("blocks an unsupported WebView before fetching a token", async () => {

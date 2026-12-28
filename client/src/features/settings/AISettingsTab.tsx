@@ -35,7 +35,8 @@ import {
   getPreset,
 } from "../../features/ai/engine/providerCatalog";
 import { ManagedEngineSection } from "../../features/ai/ManagedEngineSection";
-import { MANAGED_PROVIDER_ID } from "../../features/ai/engine/tiers";
+import { MANAGED_PROVIDER_ID, modelToUse } from "../../features/ai/engine/tiers";
+import { forgetModelsWithoutTools } from "../../features/ai/engine/toolSupport";
 import {
   WEB_SEARCH_PROVIDERS,
   getWebSearchProvider,
@@ -66,6 +67,8 @@ export function AISettingsTab() {
           ? `Added ${added} local engine${added === 1 ? "" : "s"}.`
           : "No new local engines found (is Ollama or LM Studio running?).",
       );
+    } catch (e) {
+      setDetectMsg(e instanceof Error ? e.message : "Couldn't save the engine.");
     } finally {
       setDetecting(false);
     }
@@ -144,11 +147,7 @@ function WebSearchSection() {
   const [hasKey, setHasKey] = useState(() => !!getWebSearchKey());
   const [saving, setSaving] = useState(false);
 
-  const set = (patch: Partial<AIPrefs>) => {
-    const next = { ...prefs, ...patch };
-    dispatch(setPrefs(next));
-    saveAIPrefs(next);
-  };
+  const set = (change: Partial<AIPrefs>) => dispatch(setPrefs(saveAIPrefs(change)));
 
   const provider = getWebSearchProvider(prefs.webSearchProvider);
   const enabled = prefs.webSearchEnabled === true;
@@ -243,11 +242,7 @@ function PersonalizationSection() {
   const dispatch = useAppDispatch();
   const prefs = useAppSelector(selectAIPrefs);
 
-  const set = (patch: Partial<AIPrefs>) => {
-    const next = { ...prefs, ...patch };
-    dispatch(setPrefs(next));
-    saveAIPrefs(next);
-  };
+  const set = (change: Partial<AIPrefs>) => dispatch(setPrefs(saveAIPrefs(change)));
 
   const temp = prefs.temperature;
   return (
@@ -280,7 +275,8 @@ function PersonalizationSection() {
           </div>
           <p className="mb-1.5 text-xs text-muted">
             Lower = more focused and deterministic; higher = more creative. Leave at Default to
-            use the provider's own setting.
+            use the provider's own setting. Newer Claude models don't have this setting; older
+            ones go up to 1.
           </p>
           <div className="flex items-center gap-3">
             <input
@@ -311,11 +307,7 @@ function PreferencesSection() {
   const dispatch = useAppDispatch();
   const prefs = useAppSelector(selectAIPrefs);
 
-  const set = (patch: Partial<AIPrefs>) => {
-    const next = { ...prefs, ...patch };
-    dispatch(setPrefs(next));
-    saveAIPrefs(next);
-  };
+  const set = (change: Partial<AIPrefs>) => dispatch(setPrefs(saveAIPrefs(change)));
 
   return (
     <section className="space-y-1">
@@ -335,9 +327,12 @@ function PreferencesSection() {
         />
         <Toggle
           label="Let the AI use tools"
-          description="Allow the AI to read app context (threads, profiles, your spaces) and draft posts/DMs. Every write stops at an approval card before anything is signed. Turn off for local models that don't support tool calling."
+          description="Allow the AI to read app context (threads, profiles, your spaces) and draft posts/DMs. Every write stops at an approval card before anything is signed. A model that turns out to be unable to use tools is asked without them; turn this off and on to let it try again."
           checked={prefs.enableTools}
-          onChange={(v) => set({ enableTools: v })}
+          onChange={(v) => {
+            if (v) forgetModelsWithoutTools();
+            set({ enableTools: v });
+          }}
         />
       </div>
     </section>
@@ -356,6 +351,7 @@ function ProviderCard({ config }: { config: AIProviderConfig }) {
     : config.defaultModel
       ? [{ id: config.defaultModel }]
       : [];
+  const modelInUse = modelToUse(config, models)?.id;
 
   const saveKey = async () => {
     setBusy(true);
@@ -383,8 +379,7 @@ function ProviderCard({ config }: { config: AIProviderConfig }) {
   };
 
   const makeDefault = () => {
-    const model = config.defaultModel ?? models[0]?.id;
-    if (model) setDefaultModelPref(config.id, model);
+    if (modelInUse) setDefaultModelPref(config.id, modelInUse);
   };
 
   return (
@@ -432,7 +427,7 @@ function ProviderCard({ config }: { config: AIProviderConfig }) {
           <label className="flex items-center gap-2 text-xs text-muted">
             Model when used
             <select
-              value={config.defaultModel ?? models[0]?.id}
+              value={modelInUse}
               onChange={(e) => void chooseDefaultModel(e.target.value)}
               className="min-w-0 flex-1 rounded-lg bg-field px-2 py-1.5 text-xs text-heading ring-1 ring-border focus:outline-none focus:ring-primary/30"
             >

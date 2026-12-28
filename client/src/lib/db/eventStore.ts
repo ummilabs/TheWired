@@ -3,11 +3,48 @@ import { getDB, type TheWiredDB } from "./database";
 
 type StoredEvent = TheWiredDB["events"]["value"];
 
-const REGULAR_TTL = 7 * 24 * 60 * 60 * 1000; // 7 days
-const ADDRESSABLE_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
+/** The saved kind:5 events are how this app remembers a deletion after a
+ *  restart. It keeps as many as name this many events between them, once for
+ *  the accounts of this computer and once for everybody else. */
+export const KEPT_DELETIONS = 2000;
 
-function isAddressable(kind: number): boolean {
-  return kind >= 30000 && kind < 40000;
+/** A deletion that names more events than this has to wait for the others. */
+export const BULK_DELETION = 100;
+
+/**
+ * Which of these deletions to keep, the most important one first, beginning
+ * with those of the accounts that are `here`. Authors take turns, each with
+ * their newest first and their bulk deletions last, and only what is kept
+ * takes up room. So neither one enormous deletion nor somebody's very many
+ * make the app forget the others.
+ */
+export function deletionsToKeep<T extends { pubkey: string; created_at: number }>(
+  deletions: T[],
+  here: (pubkey: string) => boolean,
+  namesIn: (deletion: T) => number,
+): T[] {
+  const share = (ofHere: boolean) => {
+    const used = new Map<string, number>();
+    let named = 0;
+    return deletions
+      .filter(({ pubkey }) => here(pubkey) === ofHere)
+      .map((deletion) => ({ deletion, names: Math.max(1, namesIn(deletion)) }))
+      .sort((a, b) =>
+        Number(a.names > BULK_DELETION) - Number(b.names > BULK_DELETION) || b.deletion.created_at - a.deletion.created_at)
+      .map((turn) => {
+        const upTo = (used.get(turn.deletion.pubkey) ?? 0) + turn.names;
+        used.set(turn.deletion.pubkey, upTo);
+        return { ...turn, upTo };
+      })
+      .sort((a, b) => a.upTo - b.upTo)
+      .filter(({ names }) => {
+        const fits = named + names <= KEPT_DELETIONS;
+        if (fits) named += names;
+        return fits;
+      })
+      .map(({ deletion }) => deletion);
+  };
+  return [...share(true), ...share(false)];
 }
 
 function toStored(event: NostrEvent): StoredEvent {
@@ -78,13 +115,26 @@ export async function deleteAddressableEvent(
   return deleted;
 }
 
+/** The newest `limit` cached events of a kind, newest first, and after them the
+ *  older ones that `keep` takes. */
 export async function getEventsByKind(
   kind: number,
   limit = 50,
+  keep?: (event: NostrEvent) => boolean,
 ): Promise<NostrEvent[]> {
   const db = await getDB();
-  const results = await db.getAllFromIndex("events", "by_kind", kind, limit);
-  return results.map(stripMeta);
+  const index = db.transaction("events").store.index("by_kind_time");
+  // Every [kind, created_at]: a shorter array sorts first, an array after any number.
+  let range = IDBKeyRange.bound([kind], [kind, []]);
+  const skip = keep ? 0 : (await index.count(range)) - limit;
+  if (skip > 0) {
+    // Step over the older ones without reading them.
+    const oldestWanted = await (await index.openKeyCursor(range))?.advance(skip);
+    if (oldestWanted) range = IDBKeyRange.bound(oldestWanted.key, [kind, []]);
+  }
+  // The filter is also for events of one second on both sides of that step.
+  const events = (await index.getAll(range)).reverse();
+  return events.filter((event, i) => i < limit || keep?.(event)).map(stripMeta);
 }
 
 export async function getEventsByGroup(
@@ -99,28 +149,6 @@ export async function getEventsByGroup(
     .sort((a, b) => a.created_at - b.created_at)
     .slice(-limit)
     .map(stripMeta);
-}
-
-export async function deleteExpiredEvents(): Promise<number> {
-  const db = await getDB();
-  const tx = db.transaction("events", "readwrite");
-  const now = Date.now();
-  let deleted = 0;
-
-  let cursor = await tx.store.index("by_cached_at").openCursor();
-  while (cursor) {
-    const ttl = isAddressable(cursor.value.kind)
-      ? ADDRESSABLE_TTL
-      : REGULAR_TTL;
-    if (now - cursor.value._cachedAt > ttl) {
-      await cursor.delete();
-      deleted++;
-    }
-    cursor = await cursor.continue();
-  }
-
-  await tx.done;
-  return deleted;
 }
 
 export async function getEventCount(): Promise<number> {

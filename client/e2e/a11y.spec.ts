@@ -363,7 +363,7 @@ test.describe("app screens (baseline)", () => {
       screen: "discover",
       path: "/discover",
       ready: (page) => [
-        page.getByRole("heading", { level: 1, name: "Discover" }),
+        page.getByRole("main").getByRole("heading", { level: 1, name: "Discover" }),
         page.getByRole("searchbox", { name: "Search spaces" }),
         page.getByRole("group", { name: "Sort" }),
       ],

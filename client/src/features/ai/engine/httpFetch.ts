@@ -1,24 +1,37 @@
 /**
- * HTTP transport for LLM engines. On desktop (Tauri) we use the native HTTP
- * plugin, which bypasses browser CORS — necessary for local engines (Ollama,
- * LM Studio) whose default origin policy blocks the webview, and to send
- * arbitrary headers to cloud APIs. On web we fall back to browser `fetch`.
+ * HTTP transport for LLM engines.
  *
- * Mirrors the transport split in `lib/lightning/lnurl.ts` / `lib/api/blossom.ts`.
+ *   - Desktop, an engine on this computer (Ollama, LM Studio, …): over IPC. In a
+ *     packaged app the HTTP plugin may fetch over https only, so the native side
+ *     makes the call and decides what may be asked (`ipcFetch.ts`). `tauri dev`,
+ *     where the plugin could reach loopback, takes the same path on purpose: what
+ *     works there works in a release.
+ *   - Desktop, everything else (cloud APIs, web search): the native HTTP plugin,
+ *     which bypasses browser CORS and sends arbitrary headers.
+ *   - Web: the browser's `fetch`.
  */
+import { ipcFetch } from "./ipcFetch";
+import { isLoopbackUrl } from "./tiers";
 
-const isTauri =
-  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+function isTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
 
 export async function engineFetch(
   url: string,
   init?: RequestInit,
 ): Promise<Response> {
-  if (isTauri) {
-    const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-    return tauriFetch(url, init);
+  if (!isTauri()) return fetch(url, init);
+
+  const target = new URL(url);
+  if (target.protocol === "http:" && isLoopbackUrl(url)) {
+    return ipcFetch("llm_local_request", { port: Number(target.port) || 80 }, url, init);
   }
-  return fetch(url, init);
+  if (target.protocol !== "https:") {
+    throw new Error("Use an https:// address, or http://localhost for an engine on this computer.");
+  }
+  const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
+  return tauriFetch(url, init);
 }
 
 /** Fetch with a hard timeout (used for local-engine detection probes). */

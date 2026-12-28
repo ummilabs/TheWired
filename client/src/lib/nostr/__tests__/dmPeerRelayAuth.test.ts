@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { NostrEvent } from "../../../types/nostr";
 
 // AUTH privacy for gift-wrap delivery (docs/DM_WIRE_CONTRACT.md §1): the wrap
@@ -8,7 +9,8 @@ import type { NostrEvent } from "../../../types/nostr";
 // reaches the wire of a relay only the peer's kind-10050 list named.
 
 const ME = "a".repeat(64);
-const PEER = "b".repeat(64);
+const PEER_KEY = generateSecretKey();
+const PEER = getPublicKey(PEER_KEY);
 const PEER_INBOX = "wss://peer-inbox.example";
 
 const signEvent = vi.fn(async (u: Omit<NostrEvent, "id" | "sig">) => ({
@@ -69,10 +71,10 @@ async function serveDmRelayList(relays: string[]): Promise<void> {
   for (let i = 0; i < 50 && !app.frames().some((f) => f[0] === "REQ"); i++) await tick();
   const req = app.frames().find((f) => f[0] === "REQ")!;
   const subId = req[1] as string;
-  const list: NostrEvent = {
-    id: "1".repeat(64), pubkey: PEER, created_at: 1, kind: 10050,
-    tags: relays.map((r) => ["relay", r]), content: "", sig: "0".repeat(128),
-  };
+  const list = finalizeEvent(
+    { kind: 10050, created_at: 1, tags: relays.map((r) => ["relay", r]), content: "" },
+    PEER_KEY,
+  );
   app.receive(["EVENT", subId, list]);
   app.receive(["EOSE", subId]);
 }

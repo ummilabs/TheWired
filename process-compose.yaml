@@ -67,6 +67,11 @@ processes:
     command: "pnpm --filter @thewired/backend dev"
     working_dir: "."
     is_tty: true
+    # It reads services/backend/.env. Without this it would also get the root
+    # .env, which wins and is written for the containers: LIVEKIT_URL names a
+    # host that only exists inside Docker, and an empty key there hides the one
+    # in the backend's own file.
+    is_dotenv_disabled: true
     environment:
       - "TRANSCODE_WORKER=true"
       - "TRANSCODE_ENQUEUE=true"

@@ -14,9 +14,10 @@
 //! Override the target via `STRESS_RELAY_URL=ws://...`.
 //!
 //! What these guard against:
-//! - Per-connection subscription cap regressing below the advertised value
-//!   (NIP-11 `max_subscriptions`). The 9-Alpha incident — users with many
-//!   joined spaces seeing no chat — was caused by an earlier 20-sub cap.
+//! - Per-connection subscription cap regressing below what clients count on:
+//!   the advertised value (NIP-11 `max_subscriptions`) once signed in, half of
+//!   it before. These tests do not sign in. The 9-Alpha incident — users with
+//!   many joined spaces seeing no chat — was caused by an earlier 20-sub cap.
 //! - Concurrent connections interfering with each other's sub state.
 
 use futures::{SinkExt, StreamExt};
@@ -76,24 +77,25 @@ async fn open_n_subs(prefix: &str, n: usize) -> (usize, usize, Vec<String>) {
     (eose_count, closed_count, closed_reasons)
 }
 
-/// Per-connection cap regression test.
+/// Per-connection cap regression test, for a connection that is not signed in.
 ///
-/// Opens 100 subs (the advertised cap), expects all 100 EOSEs. Opens a 101st
-/// REQ on the same connection, expects CLOSED with "too many subscriptions".
+/// Opens 50 subs (half the advertised cap), expects all 50 EOSEs. Opens a 51st
+/// REQ on the same connection, expects CLOSED with `auth-required:`, because
+/// signing in is what helps.
 #[tokio::test]
 #[ignore = "requires a running relay; run with `--ignored`"]
-async fn cap_accepts_100_then_rejects_101() {
+async fn cap_before_sign_in_accepts_50_then_rejects_51() {
     let (ws, _) = connect_async(&relay_url()).await.expect("connect failed");
     let (mut tx, mut rx) = ws.split();
 
-    for i in 0..101 {
+    for i in 0..51 {
         let req = format!(r#"["REQ","stress_cap_{i}",{{"limit":1}}]"#);
         tx.send(Message::Text(req.into())).await.expect("send");
     }
 
     let mut eose_count = 0usize;
     let mut closed: Vec<(String, String)> = Vec::new();
-    while eose_count + closed.len() < 101 {
+    while eose_count + closed.len() < 51 {
         let msg = match timeout(REQ_TIMEOUT, rx.next()).await {
             Ok(Some(Ok(m))) => m,
             _ => break,
@@ -126,10 +128,10 @@ async fn cap_accepts_100_then_rejects_101() {
         }
     }
 
-    assert_eq!(eose_count, 100, "expected 100 EOSEs, got {eose_count}");
+    assert_eq!(eose_count, 50, "expected 50 EOSEs, got {eose_count}");
     assert_eq!(closed.len(), 1, "expected 1 CLOSED for overflow, got {}", closed.len());
     assert!(
-        closed[0].1.contains("too many subscriptions"),
+        closed[0].1.starts_with("auth-required:"),
         "unexpected CLOSED reason: {:?}",
         closed[0].1
     );
@@ -137,8 +139,8 @@ async fn cap_accepts_100_then_rejects_101() {
 
 /// Concurrent connection capacity test.
 ///
-/// Spawns 20 parallel connections, each opening 50 subs. All should fit
-/// under the cap and every connection should receive 50 EOSEs.
+/// Spawns 20 parallel connections, each opening 50 subs, the most a connection
+/// may have before it signs in. Every connection should receive 50 EOSEs.
 #[tokio::test]
 #[ignore = "requires a running relay; run with `--ignored`"]
 async fn many_concurrent_connections_each_50_subs() {

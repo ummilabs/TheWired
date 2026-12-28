@@ -7,6 +7,7 @@ import {
   getMediaGrant,
   grantNeedsRefresh,
   peekMediaGrant,
+  subscribeMediaGrant,
 } from "../mediaGrant";
 import { musicTokenCache } from "@/lib/cache/tokenCache";
 import { performCleanup } from "@/lib/nostr/loginFlow";
@@ -112,6 +113,48 @@ describe("mediaGrant", () => {
     getMediaGrant();
     getMediaGrant();
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("retry after a failed mint", () => {
+  const down = () => vi.fn(async () => new Response("", { status: 503 }));
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("reaches a view that does not render again, and stops once it has a grant", async () => {
+    const working = globalThis.fetch;
+    const failing = down();
+    vi.stubGlobal("fetch", failing);
+    const rendered = vi.fn();
+    const unsubscribe = subscribeMediaGrant(rendered);
+    getMediaGrant();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(failing).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000); // 30 s after the first failure
+    expect(failing).toHaveBeenCalledTimes(2);
+    vi.stubGlobal("fetch", working);
+    expect(rendered).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000); // the wait doubled
+    expect(rendered).toHaveBeenCalledTimes(1);
+    expect(peekMediaGrant()).toBe("tok-1");
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(mints).toBe(1);
+    unsubscribe();
+  });
+
+  it("does nothing when no view uses the grant, or after a clear", async () => {
+    const failing = down();
+    vi.stubGlobal("fetch", failing);
+    getMediaGrant();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(failing).toHaveBeenCalledTimes(1);
+    const unsubscribe = subscribeMediaGrant(() => {});
+    getMediaGrant();
+    await vi.advanceTimersByTimeAsync(0);
+    clearMediaGrant();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(failing).toHaveBeenCalledTimes(2);
+    unsubscribe();
   });
 });
 

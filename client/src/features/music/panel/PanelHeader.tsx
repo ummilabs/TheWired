@@ -1,5 +1,6 @@
 import { X, Music } from "lucide-react";
 import type { MusicTrack } from "@/types/music";
+import { CoverImage } from "../CoverImage";
 import { getTrackImage } from "../trackImage";
 import { useAppSelector } from "@/store/hooks";
 import { useResolvedArtist } from "../useResolvedArtist";
@@ -19,7 +20,7 @@ export function PanelHeader({ track, onClose }: PanelHeaderProps) {
       {/* Thumbnail */}
       <div className="h-10 w-10 flex-none overflow-hidden rounded-lg bg-surface">
         {imageUrl ? (
-          <img src={imageUrl} alt={track.title} className="h-full w-full object-cover" />
+          <CoverImage src={imageUrl} alt={track.title} className="h-full w-full object-cover" />
         ) : (
           <div className="flex h-full w-full items-center justify-center">
             <Music size={16} className="text-muted" />

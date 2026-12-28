@@ -1,6 +1,8 @@
 import { useContext, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import type { EmbedMatch, EmbedPlatform } from "@/lib/content/embedPatterns";
+import { EmbedFrame } from "./EmbedFrame";
+import { ClickToLoad } from "../media/ClickToLoad";
 import { EmbedSurfaceContext } from "./embedSurface";
 
 const PLATFORM_LABELS: Record<EmbedPlatform, string> = {
@@ -48,22 +50,16 @@ function EmbedIframe({ embed }: { embed: EmbedMatch }) {
         inMessage ? "w-full max-w-[26rem] rounded-xl" : "-mx-3 min-w-[280px] max-w-md rounded-lg"
       }`}
     >
-      <div className={dimensions.wrapperClass}>
-        <iframe
-          src={embed.embedUrl!}
-          title={`${PLATFORM_LABELS[embed.platform]} embed`}
-          className={dimensions.iframeClass}
-          {...(embed.platform === "youtube"
-            ? {} // YouTube's player breaks under sandbox restrictions (Error 153)
-            : { sandbox: "allow-scripts allow-same-origin allow-popups allow-forms" }
-          )}
-          referrerPolicy="strict-origin-when-cross-origin"
-          loading="lazy"
-          allowFullScreen
-          allow="autoplay; encrypted-media; fullscreen"
-          onError={() => setError(true)}
-        />
-      </div>
+      <ClickToLoad url={embed.embedUrl!} what={`${PLATFORM_LABELS[embed.platform]} embed`} className="m-3">
+        <div className={dimensions.wrapperClass}>
+          <EmbedFrame
+            embed={embed}
+            title={`${PLATFORM_LABELS[embed.platform]} embed`}
+            className={dimensions.iframeClass}
+            onError={() => setError(true)}
+          />
+        </div>
+      </ClickToLoad>
       <EmbedFooter embed={embed} />
     </div>
   );

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
 import type { ReactNode } from "react";
 import type { UploadContext, UploadPlan } from "@ishtarservices/core";
@@ -35,16 +35,21 @@ vi.mock("@tauri-apps/api/webview", () => ({
     },
   }),
 }));
-vi.mock("@tauri-apps/plugin-fs", () => ({
-  readFile: vi.fn(async () => new Uint8Array([1, 2, 3])),
-  readTextFile: vi.fn(),
-  writeTextFile: vi.fn(),
-  exists: vi.fn(),
-  mkdir: vi.fn(),
-  BaseDirectory: { AppData: 0 },
+/** The native side: what `dropped_file_read` answers for each path. */
+const readable = new Map<string, ArrayBuffer | number[]>();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async (command: string, args: { path: string }) => {
+    if (command !== "dropped_file_read") throw new Error(`unexpected command ${command}`);
+    // A refused command answers with its text, not with an Error.
+    return readable.get(args.path) ?? Promise.reject("the file could not be read");
+  }),
 }));
 
+import { invoke } from "@tauri-apps/api/core";
+import { blossomUpload } from "@/lib/api/blossom";
+import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
 import { useFileUpload, dropZoneContains } from "../useFileUpload";
+import { resetRetainedStateForTests } from "../useRetainedState";
 
 function wrapper({ children }: { children: ReactNode }) {
   return <Provider store={createTestStore()}>{children}</Provider>;
@@ -57,7 +62,10 @@ function png(name = "pic.png") {
 beforeEach(() => {
   uploads.length = 0;
   dropHandlers.length = 0;
+  readable.clear();
+  vi.mocked(invoke).mockClear();
   failNext = false;
+  resetRetainedStateForTests();
   vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => {} }));
 });
 
@@ -139,6 +147,147 @@ describe("useFileUpload context", () => {
   });
 });
 
+// A chat or DM composer is one hook for many conversations. The upload context
+// is the same for every DM and every channel of a space, so it cannot keep a
+// file meant for one person away from the next.
+describe("one composer, several conversations", () => {
+  const names = (hook: { attachments: { file: File }[] }) => hook.attachments.map((a) => a.file.name);
+
+  it("a file stays with the conversation it was added to", async () => {
+    const { result, rerender } = renderHook(({ scope }) => useFileUpload({ context: { kind: "dm" }, scope }), {
+      wrapper,
+      initialProps: { scope: "alice" },
+    });
+    act(() => result.current.addFiles([png("for alice.png")]));
+    // The switch happens while it still uploads.
+    rerender({ scope: "bob" });
+    expect(result.current.attachments).toEqual([]);
+    expect(result.current.isUploading).toBe(false);
+    act(() => result.current.addFiles([png("for bob.png")]));
+    await waitFor(() => expect(result.current.attachments[0]?.status).toBe("done"));
+    expect(names(result.current)).toEqual(["for bob.png"]);
+    act(() => result.current.clearAttachments());
+    expect(result.current.attachments).toEqual([]);
+
+    rerender({ scope: "alice" });
+    expect(names(result.current)).toEqual(["for alice.png"]);
+    await waitFor(() => expect(result.current.attachments[0].status).toBe("done"));
+  });
+
+  it("a file whose upload no longer fits its conversation is dropped on the way back", async () => {
+    const space = (spaceId: string, gateable: boolean): UploadContext => ({ kind: "space", spaceId, gateable });
+    const { result, rerender } = renderHook(
+      ({ scope, context }) => useFileUpload({ context, onContextChange: "drop", scope }),
+      { wrapper, initialProps: { scope: "a", context: space("a", false) } },
+    );
+    act(() => result.current.addFiles([png()]));
+    await waitFor(() => expect(result.current.attachments[0]?.status).toBe("done"));
+    rerender({ scope: "b", context: space("b", true) });
+    rerender({ scope: "a", context: space("a", false) });
+    expect(result.current.attachments).toHaveLength(1);
+    rerender({ scope: "b", context: space("b", true) });
+    // Back in a space that keeps its files private now: the public copy must not go out there.
+    rerender({ scope: "a", context: space("a", true) });
+    expect(result.current.attachments).toEqual([]);
+  });
+
+  it("files of a message that did not go out come back where they were, with a preview that works", async () => {
+    let n = 0;
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => `blob:${++n}` }));
+    const { result, rerender } = renderHook(({ scope }) => useFileUpload({ context: { kind: "dm" }, scope }), {
+      wrapper,
+      initialProps: { scope: "alice" },
+    });
+    act(() => result.current.addFiles([png("one.png")]));
+    await waitFor(() => expect(result.current.attachments[0]?.status).toBe("done"));
+    const { attachments: sent, restoreAttachments } = result.current;
+    act(() => result.current.clearAttachments());
+    act(() => result.current.addFiles([png("two.png")]));
+    rerender({ scope: "bob" });
+    act(() => restoreAttachments(sent));
+    expect(result.current.attachments).toEqual([]);
+    rerender({ scope: "alice" });
+    expect(names(result.current)).toEqual(["one.png", "two.png"]);
+    expect(result.current.attachments[0].previewUrl).not.toBe(sent[0].previewUrl);
+  });
+
+  it("files of several messages come back in the order they were added", async () => {
+    const { result } = renderHook(() => useFileUpload({ context: { kind: "dm" }, scope: "alice" }), { wrapper });
+    const sent: (typeof result.current.attachments)[] = [];
+    for (const message of [["1.png", "2.png"], ["3.png"], ["4.png"]]) {
+      act(() => result.current.addFiles(message.map((name) => png(name))));
+      await waitFor(() => expect(result.current.isUploading).toBe(false));
+      sent.push(result.current.attachments);
+      if (sent.length < 3) act(() => result.current.clearAttachments());
+    }
+    act(() => result.current.restoreAttachments(sent[0]));
+    act(() => result.current.restoreAttachments(sent[1]));
+    expect(names(result.current)).toEqual(["1.png", "2.png", "3.png", "4.png"]);
+  });
+
+  describe("after the composer was left and opened again", () => {
+    const open = (scope = "alice", context: UploadContext = { kind: "dm" }) =>
+      renderHook(() => useFileUpload({ context, scope }), { wrapper });
+
+    it("a file is still there, and its upload ends where it can be seen", async () => {
+      let arrive!: (result: { url: string; sha256: string; size: number; mimeType: string }) => void;
+      vi.mocked(blossomUpload).mockReturnValueOnce(new Promise((resolve) => { arrive = resolve; }));
+      const first = open();
+      act(() => first.result.current.addFiles([png("slow.png")]));
+      first.unmount();
+      expect(open("bob").result.current.attachments).toEqual([]);
+      const { result } = open();
+      expect(names(result.current)).toEqual(["slow.png"]);
+      expect(result.current.isUploading).toBe(true);
+      await act(async () => arrive({ url: "u", sha256: "s", size: 1, mimeType: "image/png" }));
+      expect(result.current.attachments[0]).toMatchObject({ status: "done", result: { url: "u" } });
+    });
+
+    it("what was tried again meanwhile counts, not the upload that was given up", async () => {
+      let refuse!: () => void;
+      vi.mocked(blossomUpload).mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error("late")); }));
+      const space = (gateable: boolean): UploadContext => ({ kind: "space", spaceId: "s", gateable });
+      const { result, rerender } = renderHook(
+        ({ context }) => useFileUpload({ context, onContextChange: "reupload", scope: "s" }),
+        { wrapper, initialProps: { context: space(false) } },
+      );
+      act(() => result.current.addFiles([png()]));
+      rerender({ context: space(true) });
+      await waitFor(() => expect(result.current.attachments[0].status).toBe("done"));
+      await act(async () => refuse());
+      expect(result.current.attachments[0]).toMatchObject({ status: "done", contextKey: "space:g:s" });
+    });
+
+    it("the files of a message that did not go out come back, whichever came first", async () => {
+      const first = open();
+      act(() => first.result.current.addFiles([png("one.png")]));
+      await waitFor(() => expect(first.result.current.attachments[0].status).toBe("done"));
+      const { attachments, clearAttachments, restoreAttachments } = first.result.current;
+      act(() => clearAttachments());
+      first.unmount();
+      act(() => restoreAttachments(attachments));
+      const second = open();
+      expect(names(second.result.current)).toEqual(["one.png"]);
+      act(() => second.result.current.clearAttachments());
+      act(() => restoreAttachments(attachments));
+      expect(names(second.result.current)).toEqual(["one.png"]);
+    });
+
+    it.each(["when it is opened", "while it is open"])("a file is dropped %s if it no longer fits its conversation", async (when) => {
+      const space = (gateable: boolean): UploadContext => ({ kind: "space", spaceId: "s", gateable });
+      const first = open("s", space(false));
+      act(() => first.result.current.addFiles([png("public copy.png")]));
+      await waitFor(() => expect(first.result.current.attachments[0].status).toBe("done"));
+      const { attachments, clearAttachments, restoreAttachments } = first.result.current;
+      if (when === "while it is open") act(() => clearAttachments());
+      first.unmount();
+      const second = open("s", space(true));
+      if (when === "while it is open") act(() => restoreAttachments(attachments));
+      expect(second.result.current.attachments).toEqual([]);
+    });
+  });
+});
+
 describe("Tauri native drop hit-test", () => {
   function rect(left: number, top: number, width: number, height: number): DOMRect {
     return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} } as DOMRect;
@@ -188,6 +337,7 @@ describe("Tauri native drop hit-test", () => {
       </Provider>,
     );
 
+    readable.set("/tmp/photo.png", new Uint8Array([1, 2, 3]).buffer);
     await waitFor(() => expect(dropHandlers).toHaveLength(3));
     await act(async () => {
       // (200, 300) CSS px = (400, 600) physical at 2x — inside the DM view only.
@@ -202,6 +352,60 @@ describe("Tauri native drop hit-test", () => {
     expect(view.getByTestId("dm").textContent).toBe("1");
     expect(view.getByTestId("chat").textContent).toBe("0");
     expect(view.getByTestId("right").textContent).toBe("0");
+    vi.unstubAllGlobals();
+  });
+
+  it("asks for the media files only, and one that cannot be read is shown and does not cost the others", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.stubGlobal("devicePixelRatio", 1);
+
+    let context: UploadContext = { kind: "public" };
+    const { result, rerender } = renderHook(() => useFileUpload({ context, onContextChange: "reupload" }), {
+      wrapper,
+    });
+    const zone = document.createElement("div");
+    zone.getBoundingClientRect = () => rect(0, 0, 400, 600);
+    result.current.dropZoneRef.current = zone;
+    rerender();
+
+    readable.set("/tmp/photo.png", new Uint8Array([1, 2, 3]).buffer);
+    // Where the webview cannot pass a buffer, the bytes arrive as a list.
+    readable.set("C:\\clips\\clip.mp4", [4, 5]);
+    await waitFor(() => expect(dropHandlers).toHaveLength(1));
+    await act(async () => {
+      await dropHandlers[0]({
+        payload: {
+          type: "drop",
+          paths: ["/tmp/id_rsa", "/tmp/gone.jpg", "/tmp/photo.png", "C:\\clips\\clip.mp4"],
+          position: { x: 10, y: 10 },
+        },
+      });
+    });
+
+    await waitFor(() => expect(uploads.map((u) => u.name)).toEqual(["photo.png", "clip.mp4"]));
+    const [gone, ...sent] = result.current.attachments;
+    expect(sent.map((a) => [a.file.type, a.file.size])).toEqual([
+      ["image/png", 3],
+      ["video/mp4", 2],
+    ]);
+    expect(vi.mocked(invoke).mock.calls.map(([, args]) => (args as { path: string }).path)).toEqual([
+      "/tmp/gone.jpg",
+      "/tmp/photo.png",
+      "C:\\clips\\clip.mp4",
+    ]);
+
+    render(<AttachmentPreview attachments={[gone]} onRemove={() => {}} onRetry={() => {}} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("gone.jpg");
+    expect(screen.getByRole("alert")).toHaveTextContent("Not attached: the file could not be read");
+    expect(screen.queryByText("Retry")).toBeNull();
+
+    // There is nothing to upload, whatever happens to the composer next.
+    act(() => result.current.retryAttachment(gone.id));
+    context = { kind: "private" };
+    rerender();
+    await waitFor(() => expect(uploads).toHaveLength(4));
+    expect(uploads.map((u) => u.name)).not.toContain("gone.jpg");
+    expect(result.current.attachments[0]).toEqual(gone);
     vi.unstubAllGlobals();
   });
 });

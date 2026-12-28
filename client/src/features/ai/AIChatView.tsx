@@ -1,20 +1,18 @@
 import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { BrainCircuit, Settings } from "lucide-react";
-import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { useAppSelector } from "@/store/hooks";
 import {
   selectActiveConversationId,
   selectConversationById,
-  evictConversationMessages,
 } from "@/store/slices/aiSlice";
 import { AIMessageList } from "./AIMessageList";
 import { AIComposer } from "./AIComposer";
 import { AIModelPicker } from "./AIModelPicker";
-import { hydrateConversation } from "./conversationActions";
+import { hydrateConversation, leaveConversation } from "./conversationActions";
 
 /** Center panel for the AI tab: header + message list + composer. */
 export function AIChatView() {
-  const dispatch = useAppDispatch();
   const activeId = useAppSelector(selectActiveConversationId);
   const prevId = useRef<string | null>(null);
 
@@ -24,9 +22,9 @@ export function AIChatView() {
     // (IDB stays canonical; the reducer skips active/streaming conversations) so
     // a long session opening many chats doesn't grow memory unbounded.
     const prev = prevId.current;
-    if (prev && prev !== activeId) dispatch(evictConversationMessages(prev));
+    if (prev && prev !== activeId) leaveConversation(prev);
     prevId.current = activeId;
-  }, [activeId, dispatch]);
+  }, [activeId]);
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">

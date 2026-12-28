@@ -3,7 +3,7 @@
  * inside closed sets, and that docs/METRICS.md lists exactly what the code
  * exports (so the doc cannot drift from the registry).
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
@@ -22,6 +22,9 @@ import {
   jobLastRunDuration,
   jobRuns,
 } from "../../src/lib/metrics/index.js";
+
+import { Registry } from "../../src/lib/metrics/registry.js";
+import { registerProcessMetrics } from "../../src/lib/metrics/process.js";
 
 const REQUIRED = [
   // HTTP
@@ -85,6 +88,19 @@ describe("metric registration", () => {
     expect(start).toBeGreaterThan(Date.now() / 1000 - 24 * 3600);
     expect(start).toBeLessThanOrEqual(Date.now() / 1000);
     expect(out).toContain(`nodejs_version_info{version="${process.version}"} 1`);
+  });
+
+  it("never dates the process start in the future", () => {
+    // Started at …000.7: rounded to nearest, that is …001, which is not here yet.
+    vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_800);
+    vi.spyOn(process, "uptime").mockReturnValue(0.1);
+    try {
+      const fresh = new Registry();
+      registerProcessMetrics(fresh);
+      expect(fresh.render()).toMatch(/^process_start_time_seconds 1700000000$/m);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   // The doc is the operator's reference; a metric added without a doc entry

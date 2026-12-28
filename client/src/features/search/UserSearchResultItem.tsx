@@ -1,4 +1,5 @@
 import { Avatar } from "@/components/ui/Avatar";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import type { Kind0Profile } from "@/types/profile";
 
 interface UserSearchResultItemProps {
@@ -13,7 +14,6 @@ export function UserSearchResultItem({
   onClick,
 }: UserSearchResultItemProps) {
   const name = profile.display_name || profile.name || pubkey.slice(0, 8) + "...";
-  const secondary = profile.nip05 || pubkey.slice(0, 12) + "...";
 
   return (
     <button
@@ -23,7 +23,7 @@ export function UserSearchResultItem({
       <Avatar src={profile.picture} alt={name} size="sm" />
       <div className="min-w-0 flex-1">
         <p className="truncate text-heading">{name}</p>
-        <p className="truncate text-xs text-muted">{secondary}</p>
+        <Nip05Handle pubkey={pubkey} nip05={profile.nip05} className="text-xs" orKey />
       </div>
     </button>
   );

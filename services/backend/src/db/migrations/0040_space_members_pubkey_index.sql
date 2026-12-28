@@ -3,6 +3,7 @@
 -- The primary key is (space_id, pubkey), so that lookup was a sequential scan.
 --
 -- Single statement on purpose: CREATE INDEX CONCURRENTLY cannot run inside a
--- transaction block, and a multi-statement migration file is sent as one
--- implicit transaction by the runner.
+-- transaction block. The marker below tells the runner (db/migrate.ts) not to
+-- open one, and several statements sent together would be one implicitly.
+-- migrate:no-transaction
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_space_members_pubkey ON app.space_members (pubkey);

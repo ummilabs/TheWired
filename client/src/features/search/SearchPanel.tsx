@@ -10,10 +10,11 @@ import {
   Clock,
   Trash2,
 } from "lucide-react";
-import { formatDistanceToNow } from "date-fns";
 import { Avatar } from "@/components/ui/Avatar";
+import { TimeAgo } from "@/components/ui/TimeAgo";
 import { Spinner } from "@/components/ui/Spinner";
 import { useProfile } from "@/features/profile/useProfile";
+import { formatRelativeVerbose } from "@/hooks/useRelativeTime";
 import {
   useMessageSearch,
   parseSearchQuery,
@@ -65,14 +66,6 @@ function highlightMatch(text: string, query: string): ReactNode {
   );
 }
 
-function formatTimestamp(ts: number): string {
-  try {
-    return formatDistanceToNow(new Date(ts * 1000), { addSuffix: true });
-  } catch {
-    return "";
-  }
-}
-
 // ── Sub-components ──
 
 function ResultItem({
@@ -107,7 +100,7 @@ function ResultItem({
             </>
           )}
           <span className="ml-auto shrink-0 text-faint">
-            {formatTimestamp(result.timestamp)}
+            <TimeAgo at={result.timestamp} format={formatRelativeVerbose} />
           </span>
         </div>
         <p className="mt-0.5 text-xs text-soft leading-relaxed line-clamp-2">

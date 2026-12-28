@@ -5,6 +5,7 @@ export interface Kind0Profile {
   about?: string;
   picture?: string;
   banner?: string;
+  /** Only what the person wrote. To print it: `Nip05Handle`. */
   nip05?: string;
   /** Lightning address, `name@domain` form (NIP-57). Preferred over lud06. */
   lud16?: string;

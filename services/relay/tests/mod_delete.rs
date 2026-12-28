@@ -17,8 +17,8 @@ use common::{
 use std::sync::Arc;
 use thewired_relay::db::Db;
 use thewired_relay::nostr::event::Event;
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::server::AppState;
-use tokio::sync::broadcast;
 
 /// Every test truncates the shared test DB; run them one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -50,7 +50,7 @@ fn parse_ok(value: &serde_json::Value) -> (bool, String) {
 struct World {
     db: Db,
     state: Arc<AppState>,
-    tx: broadcast::Sender<Event>,
+    tx: LiveSender,
     owner: TestIdentity,
     author: TestIdentity,
     moderator: TestIdentity,

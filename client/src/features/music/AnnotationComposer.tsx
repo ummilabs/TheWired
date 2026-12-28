@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { X, Lock, Globe, Users, Feather } from "lucide-react";
+import { X, Feather } from "lucide-react";
 import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { useAppSelector } from "@/store/hooks";
-import { buildAnnotationEvent } from "./musicEventBuilder";
-import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
+import { postNote } from "./annotationActions";
+import { useNoteAudience } from "./useNoteAudience";
 import type { AnnotationLabel } from "@/types/music";
 
 const LABELS: { value: AnnotationLabel; display: string }[] = [
@@ -14,8 +14,6 @@ const LABELS: { value: AnnotationLabel; display: string }[] = [
   { value: "process", display: "Process" },
   { value: "lyrics", display: "Lyrics" },
 ];
-
-type VisibilityTier = "public" | "space" | "private";
 
 interface AnnotationComposerProps {
   /** Addressable ID of the target track or album */
@@ -31,13 +29,11 @@ function AnnotationComposerInner({
   onClose,
 }: AnnotationComposerProps) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
-  const spaces = useAppSelector((s) => s.spaces.list);
+  const audience = useNoteAudience(targetRef);
 
   const [content, setContent] = useState("");
   const [label, setLabel] = useState<AnnotationLabel | null>(null);
   const [customLabel, setCustomLabel] = useState("");
-  const [visibility, setVisibility] = useState<VisibilityTier>("public");
-  const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,22 +43,14 @@ function AnnotationComposerInner({
     setSubmitting(true);
 
     try {
-      const annotationId = crypto.randomUUID().slice(0, 12);
-      const unsigned = buildAnnotationEvent(pubkey, {
-        annotationId,
+      await postNote(pubkey, {
         targetRef,
         content: content.trim(),
         label: label ?? undefined,
         customLabel: label === "custom" ? customLabel.trim() || undefined : undefined,
-        isPrivate: visibility === "private",
-        spaceId: visibility === "space" && selectedSpaceId ? selectedSpaceId : undefined,
+        audience: audience.audience,
+        spaceId: audience.spaceId,
       });
-
-      if (visibility === "private") {
-        await signAndSaveLocally(unsigned);
-      } else {
-        await signAndPublish(unsigned);
-      }
       onClose();
     } catch (err) {
       setError(
@@ -76,22 +64,6 @@ function AnnotationComposerInner({
   const toggleLabel = (l: AnnotationLabel) => {
     setLabel((prev) => (prev === l ? null : l));
   };
-
-  const cycleVisibility = () => {
-    setVisibility((v) => {
-      if (v === "public") return spaces.length > 0 ? "space" : "private";
-      if (v === "space") return "private";
-      return "public";
-    });
-  };
-
-  const VisibilityIcon = visibility === "private" ? Lock : visibility === "space" ? Users : Globe;
-  const visibilityLabel = visibility === "private" ? "Private" : visibility === "space" ? "Space" : "Public";
-  const visibilityStyles = visibility === "private"
-    ? "bg-amber-500/10 text-amber-400 ring-1 ring-amber-500/20"
-    : visibility === "space"
-      ? "bg-blue-500/10 text-blue-400 ring-1 ring-blue-500/20"
-      : "bg-surface/60 text-muted hover:text-soft";
 
   return (
     <Modal open={true} onClose={onClose}>
@@ -160,14 +132,14 @@ function AnnotationComposerInner({
         )}
 
         {/* Space picker when space visibility is selected */}
-        {visibility === "space" && spaces.length > 0 && (
+        {audience.audience === "space" && (
           <select
-            value={selectedSpaceId ?? ""}
-            onChange={(e) => setSelectedSpaceId(e.target.value || null)}
+            value={audience.spaceId ?? ""}
+            onChange={(e) => audience.setSpaceId(e.target.value || null)}
             className="mt-2 w-full rounded-lg border border-border/50 bg-transparent px-3 py-1.5 text-xs text-heading outline-none focus:border-primary/30"
           >
             <option value="">Select space...</option>
-            {spaces.map((s) => (
+            {audience.spaces.map((s) => (
               <option key={s.id} value={s.id}>{s.name || s.id}</option>
             ))}
           </select>
@@ -177,17 +149,17 @@ function AnnotationComposerInner({
         <div className="mt-4 flex items-center justify-between">
           {/* Visibility toggle */}
           <button
-            onClick={cycleVisibility}
-            className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-all ${visibilityStyles}`}
+            onClick={audience.next}
+            className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-all ${audience.style}`}
           >
-            <VisibilityIcon size={11} />
-            {visibilityLabel}
+            <audience.Icon size={11} />
+            {audience.label}
           </button>
 
           {/* Submit */}
           <button
             onClick={handleSave}
-            disabled={submitting || !content.trim() || (visibility === "space" && !selectedSpaceId)}
+            disabled={submitting || !content.trim() || !audience.ready}
             className="rounded-full bg-primary px-5 py-1.5 text-xs font-medium text-white transition-all hover:opacity-90 press-effect disabled:opacity-40"
           >
             {submitting ? "Saving..." : "Post"}

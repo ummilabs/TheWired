@@ -106,10 +106,9 @@ fn persisted_relay_pubkey() -> Option<String> {
 /// migration of any pre-existing plaintext `identity.key` file.
 fn load_or_create_identity(dir: &Path) -> Result<String, String> {
     // 1. Keychain (preferred).
-    if let Ok(Some(existing)) =
-        crate::keystore::keystore_get_secret(RELAY_IDENTITY_SECRET.to_string())
-    {
-        if is_valid_hex_key(&existing) {
+    let stored = crate::keystore::keystore_get_secret(RELAY_IDENTITY_SECRET.to_string());
+    if let Ok(Some(existing)) = &stored {
+        if is_valid_hex_key(existing) {
             return Ok(existing.trim().to_string());
         }
     }
@@ -137,7 +136,9 @@ fn load_or_create_identity(dir: &Path) -> Result<String, String> {
             return Ok(key);
         }
     }
-    // 3. Generate fresh.
+    // 3. Generate fresh. Not when the keychain could not be read: the key may well be in
+    //    it, and with a new one this relay would no longer be the host of its spaces.
+    stored?;
     use rand::Rng;
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);

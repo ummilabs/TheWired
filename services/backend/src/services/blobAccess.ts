@@ -20,13 +20,17 @@
  *   For `h`-tagged content that means membership of ANY of the event's listed
  *   spaces (a multi-space track carries one `h` tag per space), with the
  *   event's channel open to the viewer (musicVisibility.memberMayView).
- * - A blob with no owner-authored referencing events (just uploaded, not yet
- *   published, or referenced only via NIP-44-encrypted tags) is public by URL —
- *   the sha itself is the capability in that window.
+ * - With no owner-authored referencing event left, a blob that a protected one
+ *   named before stays closed: its owner reads it, nobody else (protectedMedia.ts).
+ *   Deleting a private track, or replacing its audio, publishes nothing.
+ * - Any other blob with no owner-authored referencing events (just uploaded, not
+ *   yet published, or referenced only via NIP-44-encrypted tags) is public by
+ *   URL — the sha itself is the capability in that window.
  */
 import { sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { memberMayView } from "./musicVisibility.js";
+import { ownersOfClosedFile } from "./protectedMedia.js";
 
 export interface ProtectedEventRef {
   pubkey: string;
@@ -35,7 +39,8 @@ export interface ProtectedEventRef {
 }
 
 /** The music check's verdict for a sha: `refs` are the protected owner-authored
- *  references (empty = public); `publicRef` is true when an owner published a
+ *  references (empty = public; for a closed blob, one per owner it is closed to,
+ *  which admits that owner only); `publicRef` is true when an owner published a
  *  PUBLIC reference, which is what made `refs` empty (blobReadAccess uses it —
  *  an owner's public release isn't gated by someone else's scoped upload). */
 export interface MusicBlobStatus {
@@ -137,7 +142,10 @@ export async function getMusicBlobStatus(sha256: string): Promise<MusicBlobStatu
   }
 
   // An owner publishing the content publicly overrides any protected reference.
-  const refs = anyPublicRef ? [] : protectedRefs;
+  let refs = anyPublicRef ? [] : protectedRefs;
+  if (!anyPublicRef && refs.length === 0) {
+    refs = (await ownersOfClosedFile(sha256)).map((pubkey) => ({ pubkey, kind: 31683, tags: [] }));
+  }
 
   if (cache.size >= CACHE_MAX) cache.clear();
   cache.set(sha256, { refs, publicRef: anyPublicRef, at: Date.now() });
@@ -177,6 +185,11 @@ export async function authorizeProtectedRefs(
     if (await authorizeProtectedRef(ref, authPubkey)) return true;
   }
   return false;
+}
+
+/** Drop a sha's cached status; call after someone uploads it. */
+export function invalidateBlobStatus(sha256: string): void {
+  cache.delete(sha256);
 }
 
 /** Test/ops hook: drop the protected-status cache (e.g. after visibility changes). */

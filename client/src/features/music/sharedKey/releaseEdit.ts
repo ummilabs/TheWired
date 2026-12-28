@@ -1,4 +1,6 @@
-import type { MusicAlbum, MusicMember, MusicTrack } from "@/types/music";
+import type { MusicAlbum, MusicMember, MusicTrack, MusicVisibility } from "@/types/music";
+import type { UnsignedEvent } from "@/types/nostr";
+import { buildAlbumEvent, buildPrivateAlbumEvent, buildPrivateTrackEvent, buildTrackEvent } from "../musicEventBuilder";
 import { selectAudioSource } from "../trackParser";
 import { isSharedRelease } from "./members";
 import { signerForRelease, type ReleaseSigner } from "./ownership";
@@ -24,11 +26,8 @@ export async function editAuthorFor(
   return { pubkey: me };
 }
 
-/**
- * Members for a rebuilt shared private release: the private-collaborator
- * picker maps onto `collaborator` member tags (the relay-gated private form,
- * no NIP-44 copies). Other roles are kept as they were.
- */
+/** The members of a private release after its collaborator picker was used:
+ *  the picker holds the `collaborator` role, every other role stays. */
 export function membersWithCollaborators(
   members: readonly MusicMember[] | undefined,
   collaborators: readonly string[],
@@ -39,6 +38,85 @@ export function membersWithCollaborators(
     .filter((pubkey) => !seen.has(pubkey + ":collaborator"))
     .map((pubkey) => ({ pubkey, role: "collaborator" as const }));
   return [...rest, ...added];
+}
+
+/** Two member lists as one, each person once per role. */
+export function joinedMembers(
+  members: readonly MusicMember[] | undefined,
+  more: readonly MusicMember[] | undefined,
+): MusicMember[] {
+  const out = [...(members ?? [])];
+  for (const m of more ?? []) {
+    if (!out.some((known) => known.pubkey === m.pubkey && known.role === m.role)) out.push(m);
+  }
+  return out;
+}
+
+/**
+ * The members a new version of `item` keeps. A p-tag from before roles existed
+ * lets its person open a release that isn't public, and is read back as a
+ * credit only, so it is kept as the `collaborator` it amounts to.
+ */
+function keptMembers(item: MusicTrack | MusicAlbum): MusicMember[] | undefined {
+  if (item.visibility === "public" || !item.legacyGrants) return item.members;
+  return membersWithCollaborators(item.members, [...item.collaborators, ...item.legacyGrants]);
+}
+
+/** Who the collaborator picker starts with when `item` is edited. */
+export function collaboratorsOf(item: MusicTrack | MusicAlbum): string[] {
+  return (keptMembers(item) ?? []).filter((m) => m.role === "collaborator").map((m) => m.pubkey);
+}
+
+/** The artists after an edit. Ticking "I am the artist" says I am one of them,
+ *  so whoever is credited next to me stays. */
+export function editedArtists(before: readonly string[], me: string, iAmArtist: boolean, others: string[]): string[] {
+  if (!iAmArtist) return others;
+  return before.includes(me) ? [...before] : [me];
+}
+
+/** The spaces after an edit. The picker offers one; while that is still the
+ *  release's first, the others it is in stay. */
+export function editedSpaces(
+  before: { spaceId?: string; spaceIds: string[] } | undefined,
+  visibility: MusicVisibility,
+  spaceId: string,
+): string[] {
+  if (visibility !== "space") return [];
+  return before?.spaceId === spaceId ? before.spaceIds : [spaceId];
+}
+
+/**
+ * Is the next version of a private release encrypted? Only if this one was: an
+ * app that doesn't know the encrypted form would lose a release it could read.
+ * A project key can't write that form at all (NIP-44 here encrypts as the
+ * account).
+ */
+function staysEncrypted(
+  author: ReleaseSigner,
+  previous: MusicTrack | MusicAlbum,
+  visibility: MusicVisibility | undefined,
+): boolean {
+  return visibility === "private" && !!previous.encrypted && !author.signer;
+}
+
+/** The event for a new version of `previous`, in the form that one had. */
+export async function buildTrackVersion(
+  author: ReleaseSigner,
+  previous: MusicTrack,
+  params: Parameters<typeof buildTrackEvent>[1],
+): Promise<UnsignedEvent> {
+  const build = staysEncrypted(author, previous, params.visibility) ? buildPrivateTrackEvent : buildTrackEvent;
+  return build(author.pubkey, params);
+}
+
+/** See buildTrackVersion. */
+export async function buildAlbumVersion(
+  author: ReleaseSigner,
+  previous: MusicAlbum,
+  params: Parameters<typeof buildAlbumEvent>[1],
+): Promise<UnsignedEvent> {
+  const build = staysEncrypted(author, previous, params.visibility) ? buildPrivateAlbumEvent : buildAlbumEvent;
+  return build(author.pubkey, params);
 }
 
 /** buildAlbumEvent params that republish `album` unchanged (members included);
@@ -56,11 +134,35 @@ export function albumParamsFrom(album: MusicAlbum) {
     hashtags: album.hashtags.length > 0 ? album.hashtags : undefined,
     projectType: album.projectType,
     visibility: album.visibility,
-    spaceId: album.visibility === "space" ? album.spaceId : undefined,
     spaceIds: album.visibility === "space" ? album.spaceIds : undefined,
     channelId: album.visibility === "space" ? album.channelId : undefined,
     sharingDisabled: album.sharingDisabled,
-    members: album.members,
+    revisionSummary: album.revisionSummary,
+    members: keptMembers(album),
+  };
+}
+
+/** trackParamsFrom without the audio, for an edit that brings another file. */
+export function trackFieldsFrom(track: MusicTrack) {
+  return {
+    title: track.title,
+    artist: track.artist,
+    slug: track.addressableId.split(":").slice(2).join(":"),
+    duration: track.duration,
+    genre: track.genre || undefined,
+    imageUrl: track.imageUrl,
+    hashtags: track.hashtags.length > 0 ? track.hashtags : undefined,
+    albumRef: track.albumRef,
+    license: track.license,
+    artistPubkeys: track.artistPubkeys.length > 0 ? track.artistPubkeys : undefined,
+    featuredArtists: track.featuredArtists.length > 0 ? track.featuredArtists : undefined,
+    visibility: track.visibility,
+    spaceIds: track.visibility === "space" ? track.spaceIds : undefined,
+    channelId: track.visibility === "space" ? track.channelId : undefined,
+    sharingDisabled: track.sharingDisabled,
+    inCatalog: track.inCatalog,
+    revisionSummary: track.revisionSummary,
+    members: keptMembers(track),
   };
 }
 
@@ -72,27 +174,11 @@ export function trackParamsFrom(track: MusicTrack) {
   if (!audioUrl) return null;
   const variant = track.variants.find((v) => v.url === audioUrl) ?? track.variants[0];
   return {
-    title: track.title,
-    artist: track.artist,
-    slug: track.addressableId.split(":").slice(2).join(":"),
-    duration: track.duration,
-    genre: track.genre || undefined,
+    ...trackFieldsFrom(track),
     audioUrl,
+    // The file's hash is what the server keeps a protected file behind.
     audioHash: variant?.hash,
     audioSize: variant?.size,
     audioMime: variant?.mimeType,
-    imageUrl: track.imageUrl,
-    hashtags: track.hashtags.length > 0 ? track.hashtags : undefined,
-    albumRef: track.albumRef,
-    license: track.license,
-    artistPubkeys: track.artistPubkeys.length > 0 ? track.artistPubkeys : undefined,
-    featuredArtists: track.featuredArtists.length > 0 ? track.featuredArtists : undefined,
-    visibility: track.visibility,
-    spaceId: track.visibility === "space" ? track.spaceId : undefined,
-    spaceIds: track.visibility === "space" ? track.spaceIds : undefined,
-    channelId: track.visibility === "space" ? track.channelId : undefined,
-    sharingDisabled: track.sharingDisabled,
-    inCatalog: track.inCatalog,
-    members: track.members,
   };
 }

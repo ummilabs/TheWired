@@ -39,12 +39,16 @@ describe("conversationIdOf", () => {
   it("note to self resolves to self", () => {
     expect(conversationIdOf({ sender: A, tags: [["p", A]] }, A).conversationId).toBe(A);
   });
-  it("3+ participants → sorted participant key; explicit g wins", () => {
-    const r = conversationIdOf({ sender: C, tags: [["p", A], ["p", B]] }, A);
-    expect(r.isRoom).toBe(true);
-    expect(r.conversationId).toBe([A, B, C].join(","));
-    const g = conversationIdOf({ sender: C, tags: [["p", A], ["p", B], ["g", "room-1"]] }, A);
-    expect(g.conversationId).toBe("room-1");
+  it("3+ participants → sorted participant key; a random g names the room, nothing else does", () => {
+    const at = (g?: string) => conversationIdOf({ sender: C, tags: [["p", A], ["p", B], ...(g ? [["g", g]] : [])] }, A);
+    const group = [A, B, C].join(",");
+    expect(at()).toMatchObject({ conversationId: group, isRoom: true });
+    expect(at(R1)).toMatchObject({ conversationId: R1, isRoom: true, participants: [C, A, B] });
+    for (const g of [A, B, C, [A, B].join(","), "room-1", "constructor", "__proto__"]) expect(at(g).conversationId).toBe(group);
+  });
+  it("a g on a message between two people names no room", () => {
+    const r = conversationIdOf({ sender: C, tags: [["p", A], ["g", R1]] }, A);
+    expect(r).toMatchObject({ conversationId: C, isRoom: false });
   });
 });
 

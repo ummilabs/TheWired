@@ -78,6 +78,9 @@ function headerString(request: FastifyRequest, name: string): string {
  *  tests build their own with explicit options. */
 export function createAuthContext(opts: AuthContextOptions) {
   const now = opts.now ?? (() => Math.floor(Date.now() / 1000));
+  // The gateway trims its copy too: a stray newline in one container's env
+  // file must not make every signature fail.
+  const secret = opts.secret.trim();
   const emit = opts.warn ?? ((message: string) => console.warn(message));
   let lastWarnAt = 0;
   const warnThrottled = (message: string) => {
@@ -92,18 +95,19 @@ export function createAuthContext(opts: AuthContextOptions) {
     const clientIp = headerString(request, CLIENT_IP_HEADER);
 
     if (opts.mode !== "off" && (pubkey !== "" || clientIp !== "")) {
+      const rawUrl = request.raw.url ?? request.url;
+      const q = rawUrl.indexOf("?");
+      const path = q === -1 ? rawUrl : rawUrl.slice(0, q);
       let verdict: VerifyResult | "no-secret";
-      if (opts.secret === "") {
+      if (secret === "") {
         verdict = "no-secret";
       } else {
-        const rawUrl = request.raw.url ?? request.url;
-        const q = rawUrl.indexOf("?");
         verdict = verifyGatewayAuth(headerString(request, GATEWAY_AUTH_HEADER) || undefined, {
-          secret: opts.secret,
+          secret,
           pubkey,
           clientIp,
           method: request.method,
-          path: q === -1 ? rawUrl : rawUrl.slice(0, q),
+          path,
           nowSeconds: now(),
         });
       }
@@ -111,7 +115,7 @@ export function createAuthContext(opts: AuthContextOptions) {
         warnThrottled(
           verdict === "no-secret"
             ? `GATEWAY_AUTH_MODE=${opts.mode} but GATEWAY_SHARED_SECRET is empty: identity headers cannot be verified`
-            : `X-Gateway-Auth ${verdict} on ${request.method} ${request.url} (mode=${opts.mode}); identity header present without a valid gateway MAC`,
+            : `X-Gateway-Auth ${verdict} on ${request.method} ${path} (mode=${opts.mode}); identity header present without a valid gateway MAC`,
         );
         if (opts.mode === "enforce") {
           // Routes read x-auth-pubkey directly too, so the header itself goes.

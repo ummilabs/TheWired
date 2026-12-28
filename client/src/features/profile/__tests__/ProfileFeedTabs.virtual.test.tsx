@@ -7,6 +7,7 @@ import { useState } from "react";
 import type { NostrEvent } from "@/types/nostr";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { VirtualViewport } from "@/__tests__/helpers/virtualList";
+import type { FeedMeta } from "@/store/slices/feedSlice";
 import type { ProfileFeedItem } from "../useProfileNotes";
 
 const fixture = vi.hoisted(() => ({
@@ -153,16 +154,43 @@ describe("profile FeedTab (virtualized)", () => {
     expect(onLoadMore).not.toHaveBeenCalled();
   });
 
-  it("keeps the older-notes button and its busy state under the list", () => {
+  const relays = (over: Partial<FeedMeta> = {}): FeedMeta => ({ isRefreshing: false, isLoadingMore: false, hasMore: true, ...over });
+
+  it("offers older posts from the relays under the list, once all that is loaded shows", () => {
     const onFetchOlder = vi.fn();
-    const idle = renderWithProviders(<Tab items={feedItems(3)} hasMore={false} onFetchOlder={onFetchOlder} />);
-    fireEvent.click(screen.getByRole("button", { name: "Load older notes" }));
+    const props = { items: feedItems(3), hasMore: false, onFetchOlder };
+    const idle = renderWithProviders(<Tab {...props} meta={relays()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(onFetchOlder).toHaveBeenCalledTimes(1);
     idle.unmount();
 
-    renderWithProviders(<Tab items={feedItems(3)} hasMore={false} onFetchOlder={onFetchOlder} fetchingMore />);
-    expect(screen.getByText("Loading older notes...")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Load older notes" })).toBeDisabled();
+    const busy = renderWithProviders(<Tab {...props} meta={relays({ isLoadingMore: true })} />);
+    expect(screen.getByRole("button", { name: "Loading..." })).toBeDisabled();
+    busy.unmount();
+
+    const local = renderWithProviders(<Tab {...props} hasMore onLoadMore={() => {}} meta={relays()} />);
+    expect(screen.queryByRole("button")).toBeNull();
+    local.unmount();
+
+    renderWithProviders(<Tab {...props} meta={relays({ hasMore: false })} />);
+    expect(screen.getByText("No more to load")).toBeInTheDocument();
+  });
+
+  it("says why older posts did not come, and offers to try again", () => {
+    const onFetchOlder = vi.fn();
+    renderWithProviders(<Tab items={feedItems(3)} onFetchOlder={onFetchOlder} meta={relays({ loadMoreError: "timeout" })} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("The relays took too long to answer.");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onFetchOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it("an empty tab offers older posts too: what is loaded may all belong to the other tabs", () => {
+    const empty = renderWithProviders(<Tab items={[]} onFetchOlder={() => {}} meta={relays()} />);
+    expect(screen.getByText("No notes yet")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+    empty.unmount();
+    renderWithProviders(<Tab items={[]} onFetchOlder={() => {}} meta={relays({ hasMore: false })} />);
+    expect(screen.queryByText("No more to load")).toBeNull();
   });
 
   it("shows the spinner while loading and the empty state when there is nothing", () => {
@@ -185,7 +213,7 @@ describe("profile FeedTab (virtualized)", () => {
 });
 
 describe("profile ReadsTab (virtualized)", () => {
-  function Reads({ count, hasMore, onLoadMore }: { count: number; hasMore?: boolean; onLoadMore?: () => void }) {
+  function Reads({ count, ...props }: { count: number } & Partial<Parameters<typeof ReadsTab>[0]>) {
     const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
     const articles = Array.from({ length: count }, (_, i) => ({ eventId: `a-${i}`, title: `article ${i}` }));
     return (
@@ -194,9 +222,8 @@ describe("profile ReadsTab (virtualized)", () => {
           <ReadsTab
             articles={articles as never}
             loading={false}
-            hasMore={hasMore}
-            onLoadMore={onLoadMore}
             virtual={{ scrollParent: scroller, feedRef: { current: null }, listKey: "pubkey:reads", initialAnchor: null }}
+            {...props}
           />
         </div>
       </VirtualViewport>
@@ -215,6 +242,13 @@ describe("profile ReadsTab (virtualized)", () => {
     const onLoadMore = vi.fn();
     renderWithProviders(<Reads count={3} hasMore onLoadMore={onLoadMore} />);
     expect(onLoadMore).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers older articles from the relays", () => {
+    const onFetchOlder = vi.fn();
+    renderWithProviders(<Reads count={3} onFetchOlder={onFetchOlder} meta={{ isRefreshing: false, isLoadingMore: false, hasMore: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(onFetchOlder).toHaveBeenCalledTimes(1);
   });
 
   it("shows the empty state with no articles", () => {

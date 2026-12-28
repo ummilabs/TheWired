@@ -1,5 +1,5 @@
 import { npubEncode } from "nostr-tools/nip19";
-import { buildRootNote, type AttachmentMeta } from "./eventBuilder";
+import { buildRootNote, contentWarningTags, type AttachmentMeta } from "./eventBuilder";
 import { APP_RELAY } from "./constants";
 import { buildMusicPostContent, musicQuoteTags } from "@/lib/content/musicPost";
 import type { UnsignedEvent } from "@/types/nostr";
@@ -17,6 +17,8 @@ export interface NotePostInput {
   musicRefs?: string[];
   /** shortcode → url for the NIP-30 emoji the text uses. */
   customEmoji?: Map<string, string>;
+  /** NIP-36: undefined = none, "" = a warning without a reason. */
+  contentWarning?: string;
 }
 
 /**
@@ -66,5 +68,6 @@ export function buildNotePost(pubkey: string, input: NotePostInput): UnsignedEve
   for (const tag of musicQuoteTags(refs, pubkey, APP_RELAY)) {
     if (!have.has(tag.join("\u0000"))) unsigned.tags.push(tag);
   }
+  unsigned.tags.push(...contentWarningTags(input.contentWarning));
   return unsigned;
 }

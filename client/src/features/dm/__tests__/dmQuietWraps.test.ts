@@ -45,7 +45,7 @@ vi.mock("@/lib/nostr/publish", () => ({ signAndPublish: vi.fn(async () => {}) })
 vi.mock("@/lib/nostr/publishOutbox", () => ({ publishOutbox: { record: vi.fn() } }));
 vi.mock("@/lib/nostr/follow", () => ({ followUser: vi.fn(async () => {}), unfollowUser: vi.fn(async () => {}) }));
 
-import { unwrapGiftWrap as coreUnwrap, signalTtlFor } from "@ishtarservices/core";
+import { unwrapGiftWrap as coreUnwrap, missedCallTtl, signalTtlFor } from "@ishtarservices/core";
 import { store, resetAll } from "@/store";
 import { login, setFollowList } from "@/store/slices/identitySlice";
 import { addFriendRequest } from "@/store/slices/friendRequestSlice";
@@ -159,12 +159,19 @@ describe("desktop marks wraps that must never push", () => {
 
   it("call control and media keys, as callService and mediaKeySender build them", async () => {
     // callService.sendCallStatus: no shared rumor, the type rides as an extra tag.
-    for (const type of ["call_decline", "call_missed"]) {
-      const { wrap } = await createGiftWrappedDM("", peer.pubkey, [["type", type]], undefined, {
-        ttl: signalTtlFor("call_control"),
-      });
-      expect(wrap.tags.map((t) => t[0])).toEqual(["p", "expiration", "quiet"]);
-    }
+    const decline = await createGiftWrappedDM("", peer.pubkey, [["type", "call_decline"]], undefined, {
+      ttl: signalTtlFor("call_control"),
+    });
+    expect(decline.wrap.tags.map((t) => t[0])).toEqual(["p", "expiration", "quiet"]);
+    // A missed call is meant to reach the phone (1.8.0): unmarked, and it
+    // outlives the backend's 60-s signal line by a week.
+    const before = Math.floor(Date.now() / 1000);
+    const missed = await createGiftWrappedDM('{"callType":"video"}', peer.pubkey, [["type", "call_missed"]], undefined, {
+      ttl: missedCallTtl(),
+    });
+    expect(isQuiet(missed.wrap)).toBe(false);
+    const exp = Number(missed.wrap.tags.find((t) => t[0] === "expiration")?.[1]);
+    expect(exp - before).toBeGreaterThanOrEqual(7 * 24 * 3600);
     // callService.startCall: the invite is the ring.
     const invite = await createGiftWrappedDM("{}", peer.pubkey, [["type", "call_invite"]], undefined, {
       expiration: Math.floor(Date.now() / 1000) + 120,

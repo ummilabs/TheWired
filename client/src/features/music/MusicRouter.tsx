@@ -90,7 +90,9 @@ export function MusicRouter() {
             ref={isActive ? activeRef : undefined}
             className={isActive ? "flex flex-1 overflow-hidden" : "hidden"}
           >
-            <Component />
+            {/* Another project, artist or folder is a new page: a question that
+                was left open ("Delete folder") would be about the new one. */}
+            <Component key={MUSIC_DETAIL_VIEWS.has(view) ? activeDetailId : undefined} />
           </div>
         );
       })}

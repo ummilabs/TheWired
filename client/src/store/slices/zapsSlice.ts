@@ -1,17 +1,17 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import { recordOf } from "../recordOf";
 
 /**
  * Aggregate of NIP-57 zap receipts (kind:9735), keyed by the zapped event id so
  * re-delivery dedups and we never keep the full receipt event. Per receipt we
- * keep just the amount + (best-effort) zapper identity and comment, parsed from
- * the embedded kind:9734 request in the receipt's `description` tag.
+ * keep just the amount, the zapper and their comment.
  *
  * Receipts are public and client-agnostic: a zap sent from ANY Nostr client
  * lands here as long as its receipt reaches a relay we query.
  *
- * NOTE: the embedded zapper pubkey/comment are signed by the zapper, but we
- * don't re-verify that signature here (display-only, like other clients). The
- * comment is always rendered as plain text — never markup.
+ * Everything in here is shown as fact, so only `lib/lightning/zapTotals.ts` adds
+ * to it, with receipts that were checked against the author's Lightning provider.
+ * The comment is somebody's text: render it as plain text, never markup.
  */
 export interface ZapReceiptEntry {
   msat: number;
@@ -28,7 +28,7 @@ interface ZapsState {
   byTarget: Record<string, Record<string, ZapReceiptEntry>>;
 }
 
-const initialState: ZapsState = { byTarget: {} };
+const initialState: ZapsState = { byTarget: recordOf() };
 
 export interface ZapInput extends ZapReceiptEntry {
   targetEventId: string;
@@ -36,35 +36,19 @@ export interface ZapInput extends ZapReceiptEntry {
   receiptId: string;
 }
 
-function applyZap(state: ZapsState, z: ZapInput): void {
-  let target = state.byTarget[z.targetEventId];
-  if (!target) {
-    target = {};
-    state.byTarget[z.targetEventId] = target;
-  }
-  target[z.receiptId] = {
-    msat: z.msat,
-    zapper: z.zapper,
-    comment: z.comment,
-    createdAt: z.createdAt,
-  };
-}
-
 export const zapsSlice = createSlice({
   name: "zaps",
   initialState,
   reducers: {
-    addZap(state, action: PayloadAction<ZapInput>) {
-      applyZap(state, action.payload);
-    },
-    /** Batched variant used by the eventPipeline burst flush. */
     addZaps(state, action: PayloadAction<ZapInput[]>) {
-      for (const z of action.payload) applyZap(state, z);
+      for (const { targetEventId, receiptId, ...entry } of action.payload) {
+        (state.byTarget[targetEventId] ??= {})[receiptId] = entry;
+      }
     },
   },
 });
 
-export const { addZap, addZaps } = zapsSlice.actions;
+export const { addZaps } = zapsSlice.actions;
 
 // --- Selectors / pure aggregation (typed structurally to avoid a store import) ---
 type WithZaps = { zaps: ZapsState };

@@ -1,51 +1,20 @@
-import { describe, it, expect, beforeAll, beforeEach } from "vitest";
-import { sql, eq } from "drizzle-orm";
-import { db } from "../../src/db/connection.js";
-import { spaces } from "../../src/db/schema/spaces.js";
-import { discoveryService } from "../../src/services/discoveryService.js";
-import { LUNA, MARCUS } from "../helpers/testUsers.js";
-import { invoiceForSats } from "../helpers/bolt11.js";
-
 /**
- * DB-backed tests for the per-space zap rollup and its effect on the discovery
- * score. relay.events is normally created by the Rust relay; here we create a
- * minimal version (same pattern as test/workers/analyticsAggregator.test.ts).
+ * The zaps of a space and what they do to its place. Who counts and what a
+ * receipt has to prove is in engagement.test.ts, the formula in
+ * test/lib/ranking/spaces.test.ts.
  */
+import { describe, it, expect, beforeEach, afterAll } from "vitest";
+import { eq, sql } from "drizzle-orm";
+import { db } from "../../src/db/connection.js";
+import { bans } from "../../src/db/schema/moderation.js";
+import { spaces } from "../../src/db/schema/spaces.js";
+import { TRENDING } from "../../src/lib/ranking/params.js";
+import { discoveryService } from "../../src/services/discoveryService.js";
+import { suspensionService } from "../../src/services/suspensionService.js";
+import { act, people, stranger, zap, zapRequest, type Person } from "../helpers/people.js";
+import { resetRelayModeration } from "../helpers/relayEvents.js";
 
-beforeAll(async () => {
-  await db.execute(sql`CREATE SCHEMA IF NOT EXISTS relay`);
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS relay.events (
-      id TEXT PRIMARY KEY,
-      pubkey TEXT NOT NULL,
-      created_at BIGINT NOT NULL,
-      kind INTEGER NOT NULL,
-      tags JSONB NOT NULL DEFAULT '[]',
-      content TEXT NOT NULL DEFAULT '',
-      sig TEXT NOT NULL,
-      d_tag TEXT,
-      h_tag TEXT,
-      h_tags TEXT[],
-      visibility TEXT,
-      p_tags TEXT[],
-      e_tags TEXT[]
-    )
-  `);
-  for (const col of ["h_tag TEXT", "h_tags TEXT[]", "d_tag TEXT", "visibility TEXT", "e_tags TEXT[]", "p_tags TEXT[]"]) {
-    await db.execute(sql.raw(`ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS ${col}`));
-  }
-});
-
-beforeEach(async () => {
-  // relay.* is not covered by the global app.* truncation in test/setup.ts
-  await db.execute(sql`DELETE FROM relay.events`);
-});
-
-let seq = 0;
-function nextId(label: string): string {
-  seq += 1;
-  return `${label}${seq}`.padEnd(64, "0").slice(0, 64);
-}
+const NOW = Math.floor(Date.now() / 1000);
 
 async function seedSpace(id: string, opts: { listed?: boolean; members?: number } = {}) {
   await db.insert(spaces).values({
@@ -54,223 +23,156 @@ async function seedSpace(id: string, opts: { listed?: boolean; members?: number 
     name: `Space ${id}`,
     listed: opts.listed ?? true,
     memberCount: opts.members ?? 0,
-    createdAt: Math.floor(Date.now() / 1000) - 90 * 24 * 3600, // old: no recency bonus
+    createdAt: Date.now() - 900 * 86_400_000,
   });
 }
-
-/** A space-scoped content event that a zap can target. Several ids = an event
- *  shared into several spaces. Mirrors the relay's columns: h_tag = first,
- *  h_tags = all. */
-async function seedSpaceContent(hTag: string | string[]): Promise<string> {
-  const id = nextId("content");
-  const hTags = Array.isArray(hTag) ? hTag : [hTag];
-  const hTagsArray = sql`ARRAY[${sql.join(hTags.map((h) => sql`${h}`), sql`, `)}]::text[]`;
-  await db.execute(sql`
-    INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, h_tag, h_tags, e_tags)
-    VALUES (${id}, ${LUNA.pubkey}, ${Math.floor(Date.now() / 1000)}, 1, '[]'::jsonb, 'hi',
-            ${"0".repeat(128)}, ${hTags[0]}, ${hTagsArray}, '{}')
-  `);
-  return id;
-}
-
-async function seedZapReceipt(targetId: string, sats: number, ageSeconds = 60) {
-  const id = nextId("zap");
-  const request = JSON.stringify({ kind: 9734, tags: [["amount", String(sats * 1000)]] });
-  await db.execute(sql`
-    INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, e_tags)
-    VALUES (
-      ${id}, ${MARCUS.pubkey}, ${Math.floor(Date.now() / 1000) - ageSeconds}, 9735,
-      ${JSON.stringify([
-        ["e", targetId],
-        ["bolt11", invoiceForSats(sats)],
-        ["description", request],
-      ])}::jsonb,
-      '', ${"0".repeat(128)}, ARRAY[${targetId}]::text[]
-    )
-  `);
-}
+const post = async (who: Person, ...spaceIds: string[]) =>
+  (await act(who, 1, spaceIds.map((id) => ["h", id]), `post ${Math.random()}`)).id;
 
 async function readSpace(id: string) {
-  const [row] = await db.select().from(spaces).where(eq(spaces.id, id)).limit(1);
+  const [row] = await db.select().from(spaces).where(eq(spaces.id, id));
   return row;
 }
+/** [people, sats] after a fresh rollup. */
+async function zapsOf(id: string): Promise<[number, number]> {
+  await discoveryService.rollupSpaceZaps();
+  const row = await readSpace(id);
+  return [row.zapCount24h, row.zapSats24h];
+}
 
-describe("discoveryService.rollupSpaceZaps", () => {
-  it("rolls zaps up to the space their target event is h-tagged to", async () => {
-    await seedSpace("space-a");
-    await seedSpace("space-b");
+const clean = async () => {
+  await db.execute(sql`DELETE FROM relay.events`);
+  await resetRelayModeration();
+  suspensionService.invalidate();
+};
+beforeEach(clean);
+afterAll(clean);
 
-    const aEvent = await seedSpaceContent("space-a");
-    const bEvent = await seedSpaceContent("space-b");
-
-    await seedZapReceipt(aEvent, 100);
-    await seedZapReceipt(aEvent, 250);
-    await seedZapReceipt(bEvent, 21);
-
-    const result = await discoveryService.rollupSpaceZaps();
-    expect(result.receipts).toBe(3);
-    expect(result.spaces).toBe(2);
-
-    const a = await readSpace("space-a");
-    expect(a.zapCount24h).toBe(2);
-    expect(Number(a.zapSats24h)).toBe(350);
-
-    const b = await readSpace("space-b");
-    expect(b.zapCount24h).toBe(1);
-    expect(Number(b.zapSats24h)).toBe(21);
+describe("the zaps of a space", () => {
+  it("are the people who zapped something in it, and what they paid", async () => {
+    await seedSpace("a");
+    await seedSpace("b");
+    const [author, x, y] = await people(3);
+    const first = await post(author, "a");
+    const second = await post(author, "a");
+    const elsewhere = await post(author, "b");
+    await zap(x, first, { sats: 100 });
+    await zap(x, second, { sats: 50 });
+    await zap(y, first, { sats: 200 });
+    await zap(x, elsewhere, { sats: 21 });
+    expect(await zapsOf("a")).toEqual([2, 350]);
+    expect(await zapsOf("b")).toEqual([1, 21]);
   });
 
-  it("ignores zaps that fell out of the 24h window", async () => {
-    await seedSpace("space-a");
-    const event = await seedSpaceContent("space-a");
-
-    await seedZapReceipt(event, 500, 60); // in window
-    await seedZapReceipt(event, 900, 48 * 3600); // 2 days ago
-
-    await discoveryService.rollupSpaceZaps();
-
-    const a = await readSpace("space-a");
-    expect(a.zapCount24h).toBe(1);
-    expect(Number(a.zapSats24h)).toBe(500);
+  it("count for every space a post is shared into, and for none when it is in none", async () => {
+    for (const id of ["a", "b", "c"]) await seedSpace(id);
+    const [author, fan] = await people(2);
+    await zap(fan, await post(author, "a", "b"), { sats: 100 });
+    await zap(fan, await post(author), { sats: 999 });
+    expect(await zapsOf("a")).toEqual([1, 100]);
+    expect(await zapsOf("b")).toEqual([1, 100]);
+    expect(await zapsOf("c")).toEqual([0, 0]);
   });
 
-  it("resets a space back to zero once its zaps age out", async () => {
-    await seedSpace("space-a");
-    const event = await seedSpaceContent("space-a");
-    await seedZapReceipt(event, 400);
-
-    await discoveryService.rollupSpaceZaps();
-    expect((await readSpace("space-a")).zapCount24h).toBe(1);
-
-    // Same receipts, but now all outside the window.
-    await discoveryService.rollupSpaceZaps(0);
-
-    const a = await readSpace("space-a");
-    expect(a.zapCount24h).toBe(0);
-    expect(Number(a.zapSats24h)).toBe(0);
+  it("follow a track in a space to its current version", async () => {
+    await seedSpace("a");
+    const [author, fan] = await people(2);
+    const tags = [["d", "song"], ["h", "a"]];
+    const old = await act(author, 31683, tags, "", NOW - 500);
+    await act(author, 31683, tags, "remastered", NOW - 100);
+    await zap(fan, old.id, { target: [["e", old.id], ["a", `31683:${author.pubkey}:song`]], sats: 70 });
+    expect(await zapsOf("a")).toEqual([1, 70]);
   });
 
-  it("does not double-count when the rollup runs repeatedly", async () => {
-    await seedSpace("space-a");
-    const event = await seedSpaceContent("space-a");
-    await seedZapReceipt(event, 100);
-
-    await discoveryService.rollupSpaceZaps();
-    await discoveryService.rollupSpaceZaps();
-    await discoveryService.rollupSpaceZaps();
-
-    const a = await readSpace("space-a");
-    expect(a.zapCount24h).toBe(1);
-    expect(Number(a.zapSats24h)).toBe(100);
+  it("go back to nothing a day later", async () => {
+    await seedSpace("a");
+    const [author, fan] = await people(2);
+    const id = await post(author, "a");
+    await zap(fan, id, { at: NOW - 2 * 86_400, receivedAt: NOW - 2 * 86_400 });
+    await db.update(spaces).set({ zapCount24h: 7, zapSats24h: 700 }).where(eq(spaces.id, "a"));
+    expect(await zapsOf("a")).toEqual([0, 0]);
   });
 
-  it("counts a zap on a multi-space event toward every listed space", async () => {
-    await seedSpace("space-a");
-    await seedSpace("space-b");
-    await seedSpace("space-c");
+  it("are not those of new keys, of the author, or of a receipt that comes again", async () => {
+    await seedSpace("a");
+    const [author, fan] = await people(2);
+    const id = await post(author, "a");
+    for (let i = 0; i < 10; i++) await zap(stranger(), id, { sats: 1000 });
+    await zap(author, id, { sats: 1000 });
+    expect(await zapsOf("a")).toEqual([0, 0]);
 
-    const shared = await seedSpaceContent(["space-a", "space-b"]);
-    await seedZapReceipt(shared, 100);
-    await seedZapReceipt(shared, 50);
+    const request = zapRequest(fan, id);
+    for (let i = 0; i < 3; i++) await zap(fan, id, { request });
+    expect(await zapsOf("a")).toEqual([1, 100]);
+  });
 
-    const result = await discoveryService.rollupSpaceZaps();
-    expect(result.spaces).toBe(2);
+  it("are added up in full, however much one person paid", async () => {
+    await seedSpace("a");
+    const [author, whale] = await people(2);
+    const much = 10 * TRENDING.sats.perPerson;
+    await zap(whale, await post(author, "a"), { sats: much });
+    await zap(whale, await post(author, "a"), { sats: much });
+    expect(await zapsOf("a")).toEqual([1, 2 * much]);
+    // Thirty bitcoin: more than a 32-bit number holds.
+    await zap(whale, await post(author, "a"), { sats: 3_000_000_000 });
+    expect(await zapsOf("a")).toEqual([1, 2 * much + 3_000_000_000]);
+  });
 
-    for (const id of ["space-a", "space-b"]) {
-      const row = await readSpace(id);
-      expect(row.zapCount24h, id).toBe(2);
-      expect(Number(row.zapSats24h), id).toBe(150);
+  it("count once for a post that names the space twice", async () => {
+    await seedSpace("a");
+    const [author, fan] = await people(2);
+    await zap(fan, await post(author, "a", "a"), { sats: 100 });
+    expect(await zapsOf("a")).toEqual([1, 100]);
+  });
+
+  it("leave out who is banned from the space, as payer and as author, while the ban lasts", async () => {
+    await seedSpace("a");
+    await seedSpace("b");
+    const [author, banned, wasBanned, bannedAuthor] = await people(4);
+    const good = await post(author, "a", "b");
+    await zap(banned, good, { sats: 100 });
+    await zap(wasBanned, good, { sats: 10 });
+    await zap(author, await post(bannedAuthor, "a"), { sats: 500 });
+    await db.insert(bans).values([
+      { id: "1", spaceId: "a", pubkey: banned.pubkey, expiresAt: null, bannedBy: author.pubkey },
+      { id: "2", spaceId: "a", pubkey: bannedAuthor.pubkey, expiresAt: NOW + 3600, bannedBy: author.pubkey },
+      { id: "3", spaceId: "a", pubkey: wasBanned.pubkey, expiresAt: NOW - 3600, bannedBy: author.pubkey },
+    ] as (typeof bans.$inferInsert)[]);
+    expect(await zapsOf("a")).toEqual([1, 10]);
+    expect(await zapsOf("b")).toEqual([2, 110]);
+  });
+
+  it("leave out suspended accounts, as payer and as author", async () => {
+    await seedSpace("a");
+    const [author, fan, payer, writer] = await people(4);
+    await zap(fan, await post(author, "a"), { sats: 10 });
+    await zap(payer, await post(author, "a"), { sats: 100 });
+    await zap(fan, await post(writer, "a"), { sats: 1000 });
+    for (const who of [payer, writer]) {
+      await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${who.pubkey}, 'test')`);
     }
-    // A space the event is not shared into gets nothing.
-    expect((await readSpace("space-c")).zapCount24h).toBe(0);
-  });
-
-  it("ignores zaps on events that belong to no space", async () => {
-    await seedSpace("space-a");
-
-    const globalId = nextId("global");
-    await db.execute(sql`
-      INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, e_tags)
-      VALUES (${globalId}, ${LUNA.pubkey}, ${Math.floor(Date.now() / 1000)}, 1, '[]'::jsonb, 'hi',
-              ${"0".repeat(128)}, '{}')
-    `);
-    await seedZapReceipt(globalId, 9999);
-
-    const result = await discoveryService.rollupSpaceZaps();
-    expect(result.receipts).toBe(0);
-    expect((await readSpace("space-a")).zapCount24h).toBe(0);
-  });
-
-  it("counts an unsettled receipt but credits it zero sats", async () => {
-    await seedSpace("space-a");
-    const event = await seedSpaceContent("space-a");
-
-    const id = nextId("zap");
-    await db.execute(sql`
-      INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, e_tags)
-      VALUES (${id}, ${MARCUS.pubkey}, ${Math.floor(Date.now() / 1000)}, 9735,
-              ${JSON.stringify([["e", event]])}::jsonb, '', ${"0".repeat(128)},
-              ARRAY[${event}]::text[])
-    `);
-
-    await discoveryService.rollupSpaceZaps();
-
-    const a = await readSpace("space-a");
-    expect(a.zapCount24h).toBe(1);
-    expect(Number(a.zapSats24h)).toBe(0);
+    suspensionService.invalidate();
+    expect(await zapsOf("a")).toEqual([1, 10]);
   });
 });
 
-describe("discoveryService.computeDiscoveryScores", () => {
-  it("ranks a zapped space above an equally-active unzapped one", async () => {
-    await seedSpace("quiet-money", { members: 10 });
-    await seedSpace("quiet-broke", { members: 10 });
-
-    const event = await seedSpaceContent("quiet-money");
-    await seedZapReceipt(event, 1000);
-
-    await discoveryService.rollupSpaceZaps();
-    await discoveryService.computeDiscoveryScores();
-
-    const zapped = await readSpace("quiet-money");
-    const unzapped = await readSpace("quiet-broke");
-    expect(zapped.discoveryScore).toBeGreaterThan(unzapped.discoveryScore);
-  });
-
-  it("weights many small zaps over one large one (log on sats, linear on count)", async () => {
-    await seedSpace("many-small", { members: 5 });
-    await seedSpace("one-whale", { members: 5 });
-
-    const small = await seedSpaceContent("many-small");
-    for (let i = 0; i < 5; i++) await seedZapReceipt(small, 21);
-
-    const whale = await seedSpaceContent("one-whale");
-    await seedZapReceipt(whale, 100_000);
-
-    await discoveryService.rollupSpaceZaps();
-    await discoveryService.computeDiscoveryScores();
-
-    expect((await readSpace("many-small")).discoveryScore).toBeGreaterThan(
-      (await readSpace("one-whale")).discoveryScore,
-    );
-  });
-
-  it("leaves unlisted spaces alone", async () => {
+describe("the scores of the listed spaces", () => {
+  it("lift a space people zapped, and leave unlisted ones alone", async () => {
+    await seedSpace("zapped", { members: 10 });
+    await seedSpace("quiet", { members: 10 });
     await seedSpace("hidden", { listed: false, members: 500 });
-    await discoveryService.computeDiscoveryScores();
-    expect((await readSpace("hidden")).discoveryScore).toBe(0);
-  });
-
-  it("produces an integer score even with the logarithmic sats term", async () => {
-    await seedSpace("space-a", { members: 3 });
-    const event = await seedSpaceContent("space-a");
-    await seedZapReceipt(event, 777);
-
+    const [author, fan] = await people(2);
+    await zap(fan, await post(author, "zapped"));
     await discoveryService.rollupSpaceZaps();
     await discoveryService.computeDiscoveryScores();
+    const [zapped, quiet, hidden] = await Promise.all(["zapped", "quiet", "hidden"].map(readSpace));
+    expect(quiet.discoveryScore).toBeGreaterThan(0);
+    expect(zapped.discoveryScore).toBeGreaterThan(quiet.discoveryScore);
+    expect(hidden.discoveryScore).toBe(0);
+  });
 
-    const score = (await readSpace("space-a")).discoveryScore;
-    expect(Number.isInteger(score)).toBe(true);
-    expect(score).toBeGreaterThan(0);
+  it("do not fail when there is nothing to score", async () => {
+    await discoveryService.rollupSpaceZaps();
+    await discoveryService.computeDiscoveryScores();
   });
 });

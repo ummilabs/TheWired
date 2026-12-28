@@ -12,9 +12,10 @@
  * this in place of `lazy` is all a call site has to do.
  *
  * A retry cannot fix everything. After a deploy the old chunk is gone for
- * good, and some engines remember a failed module fetch for the life of the
- * page. `isChunkLoadError` lets a fallback recognise the case and offer a
- * reload as well.
+ * good, and WebKit (the desktop app on macOS, Safari) remembers a module it
+ * could not fetch until the page is reloaded: importing it again fails at
+ * once, without asking the server. Chromium does ask again. `isChunkLoadError`
+ * lets a fallback recognise the case and offer a reload as well.
  */
 import {
   createElement,

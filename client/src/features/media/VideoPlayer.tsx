@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
-import { attachVideoSource } from "@/lib/media/hls";
+import { useRef } from "react";
+import { useVideoSource } from "./useVideoSource";
+import { VideoError } from "./VideoError";
 
 interface VideoPlayerProps {
   src: string;
@@ -9,26 +10,19 @@ interface VideoPlayerProps {
 
 export function VideoPlayer({ src, poster, className }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !src) return;
-
-    const isHls =
-      src.endsWith(".m3u8") ||
-      src.includes("m3u8");
-
-    // hls.js where it is needed, the element itself for MP4/WebM and native HLS.
-    return attachVideoSource(video, src, { isHls });
-  }, [src]);
+  const { failed, onError, retry } = useVideoSource(videoRef, src);
 
   return (
-    <video
-      ref={videoRef}
-      poster={poster}
-      controls
-      playsInline
-      className={className ?? "h-full w-full rounded-lg bg-black"}
-    />
+    <div className="relative">
+      <video
+        ref={videoRef}
+        poster={poster}
+        controls
+        playsInline
+        onError={onError}
+        className={className ?? "h-full w-full rounded-lg bg-black"}
+      />
+      {failed && <VideoError onRetry={retry} />}
+    </div>
   );
 }

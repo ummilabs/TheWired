@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef } from "react";
 import { useAppSelector } from "@/store/hooks";
 import type { CustomEmoji } from "@/types/emoji";
+import { useListKeys } from "./useListKeys";
 
 interface EmojiAutocompleteProps {
   query: string;
@@ -11,8 +11,6 @@ interface EmojiAutocompleteProps {
 /** Autocomplete dropdown for :shortcode: custom emojis */
 export function EmojiAutocomplete({ query, onSelect, onClose }: EmojiAutocompleteProps) {
   const shortcodeIndex = useAppSelector((s) => s.emoji.shortcodeIndex);
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const listRef = useRef<HTMLDivElement>(null);
 
   // Filter matching emojis
   const matches: CustomEmoji[] = [];
@@ -24,42 +22,8 @@ export function EmojiAutocomplete({ query, onSelect, onClose }: EmojiAutocomplet
     }
   }
 
-  // Reset selection when matches change
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [query]);
-
-  // Keyboard navigation
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (matches.length === 0) return;
-
-      switch (e.key) {
-        case "ArrowDown":
-          e.preventDefault();
-          setSelectedIndex((i) => (i + 1) % matches.length);
-          break;
-        case "ArrowUp":
-          e.preventDefault();
-          setSelectedIndex((i) => (i - 1 + matches.length) % matches.length);
-          break;
-        case "Enter":
-        case "Tab":
-          e.preventDefault();
-          if (matches[selectedIndex]) {
-            onSelect(matches[selectedIndex].shortcode, matches[selectedIndex].url);
-          }
-          break;
-        case "Escape":
-          e.preventDefault();
-          onClose();
-          break;
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [matches, selectedIndex, onSelect, onClose]);
+  const pick = (emoji: CustomEmoji) => onSelect(emoji.shortcode, emoji.url);
+  const { active, listRef } = useListKeys(query, matches.length, (i) => matches[i] && pick(matches[i]), onClose);
 
   if (matches.length === 0) return null;
 
@@ -74,9 +38,9 @@ export function EmojiAutocomplete({ query, onSelect, onClose }: EmojiAutocomplet
         <button
           key={emoji.shortcode}
           type="button"
-          onClick={() => onSelect(emoji.shortcode, emoji.url)}
+          onClick={() => pick(emoji)}
           className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-sm transition-colors ${
-            i === selectedIndex
+            i === active
               ? "bg-primary/10 text-heading"
               : "text-body hover:bg-surface-hover"
           }`}

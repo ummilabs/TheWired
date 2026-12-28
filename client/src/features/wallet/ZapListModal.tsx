@@ -4,13 +4,8 @@ import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfile } from "@/features/profile/useProfile";
-import { useAppSelector } from "@/store/hooks";
-import {
-  selectZapMap,
-  sortedZapEntries,
-  aggregateZaps,
-  type ZapReceiptEntry,
-} from "@/store/slices/zapsSlice";
+import { sortedZapEntries, aggregateZaps, type ZapReceiptEntry } from "@/store/slices/zapsSlice";
+import { useZaps } from "./useZaps";
 
 /** Full list of zaps on an event: who zapped, how much, and their comment.
  *  Cross-client — every NIP-57 receipt we've seen for this event. */
@@ -21,7 +16,7 @@ function ZapListModalInner({
   eventId: string;
   onClose: () => void;
 }) {
-  const map = useAppSelector((s) => selectZapMap(s, eventId));
+  const map = useZaps(eventId);
   const entries = useMemo(() => sortedZapEntries(map), [map]);
   const { sats, count } = useMemo(() => aggregateZaps(map), [map]);
 

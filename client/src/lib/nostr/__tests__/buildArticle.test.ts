@@ -38,6 +38,14 @@ describe("buildArticle (kind:30023)", () => {
     expect(tagVal(ev.tags, "d")).toBe("my-slug");
   });
 
+  it("writes a content warning only when there is one", () => {
+    const tag = (contentWarning?: string) =>
+      buildArticle("pk", { content: "x", title: "t", contentWarning }).tags.find((t) => t[0] === "content-warning");
+    expect(tag()).toBeUndefined();
+    expect(tag("")).toEqual(["content-warning"]);
+    expect(tag("gore")).toEqual(["content-warning", "gore"]);
+  });
+
   it("omits optional tags when absent", () => {
     const ev = buildArticle("pk", { content: "x", title: "t" });
     expect(tagVal(ev.tags, "summary")).toBeUndefined();

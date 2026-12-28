@@ -10,6 +10,7 @@ import {
   sanitizeRelayUrl,
 } from "../relaySet";
 import { hostToRelayUrl } from "../spaceType";
+import { MAX_NAMED_RELAYS } from "../../../lib/nostr/constants";
 
 /**
  * Mirror-relay management (Decentralized Spaces M9). An admin declares the
@@ -43,6 +44,10 @@ export function RelaysTab({ spaceId }: { spaceId: string }) {
     }
     if (url === space.hostRelay || mirrors.includes(url)) {
       setError("That relay is already in the set");
+      return;
+    }
+    if (mirrors.length >= MAX_NAMED_RELAYS) {
+      setError(`A space has at most ${MAX_NAMED_RELAYS} mirrors. Remove one first.`);
       return;
     }
     setMirrors((m) => [...m, url]);

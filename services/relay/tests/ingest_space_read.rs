@@ -17,9 +17,10 @@ use std::sync::Arc;
 use thewired_relay::config::Config;
 use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::Mutex;
 
 const SPACE: &str = "space-ingest-read";
 
@@ -41,7 +42,7 @@ impl Conn {
     async fn send(
         &mut self,
         state: &Arc<AppState>,
-        tx: &broadcast::Sender<Event>,
+        tx: &LiveSender,
         msg: &str,
     ) -> Vec<serde_json::Value> {
         handle_message(msg, state, &self.subs, &mut self.authed, &mut self.memberships, "c", tx)
@@ -66,7 +67,7 @@ fn event_ids(frames: &[serde_json::Value]) -> Vec<String> {
     ids
 }
 
-async fn publish(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, conn: &mut Conn, ev: &Event) {
+async fn publish(state: &Arc<AppState>, tx: &LiveSender, conn: &mut Conn, ev: &Event) {
     let msg = format!(r#"["EVENT",{}]"#, serde_json::to_string(ev).unwrap());
     let ok = conn.send(state, tx, &msg).await.into_iter().next().expect("OK frame");
     assert_eq!(ok[2], true, "{ok}");
@@ -110,12 +111,12 @@ async fn ingest_role_reads_space_chat_but_nobody_else_and_never_private_events()
 
     let req = format!(r##"["REQ","s",{{"#h":["{SPACE}"]}}]"##);
 
-    // Anonymous: nothing — and no auth-required CLOSED (space chat is not a
-    // gated kind; it is simply invisible, as before).
+    // Anonymous: nothing, and told to AUTH: an empty EOSE would read as "no
+    // messages" (tests/space_read_auth.rs).
     let mut anon = Conn::new(None);
     let frames = anon.send(&state, &tx, &req).await;
     assert!(event_ids(&frames).is_empty(), "{frames:?}");
-    assert!(frames.iter().all(|f| frame_type(f) != "CLOSED"), "{frames:?}");
+    assert_eq!(frame_type(&frames[0]), "CLOSED", "{frames:?}");
 
     // An authenticated non-member: nothing.
     let mut as_carol = Conn::new(Some(&carol.pubkey));

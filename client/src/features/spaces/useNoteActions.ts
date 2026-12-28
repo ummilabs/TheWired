@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { useAppSelector } from "../../store/hooks";
 import type { NostrEvent } from "../../types/nostr";
 import { buildRepost, buildReply, buildQuoteNote } from "../../lib/nostr/eventBuilder";
+import { isGatedTags } from "../../lib/nostr/gatedTargets";
 import { signAndPublish } from "../../lib/nostr/publish";
 import { toggleLike } from "../reactions/reactionToggle";
 import { parseThreadRef } from "./noteParser";
@@ -70,5 +71,7 @@ export function useNoteActions(event: NostrEvent) {
     await signAndPublish(unsigned, spaceMode === "read-write" && hostRelay ? [hostRelay] : undefined);
   }, [pubkey, canWrite, event, spaceMode, hostRelay]);
 
-  return { like, repost, reply, quote, canInteract, canWrite };
+  // A repost is for public notes (publish.ts).
+  const repostIfPublic = isGatedTags(event.tags) ? undefined : repost;
+  return { like, repost: repostIfPublic, reply, quote, canInteract, canWrite };
 }

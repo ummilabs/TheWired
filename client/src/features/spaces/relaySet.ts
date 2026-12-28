@@ -1,5 +1,6 @@
 import type { NostrEvent, UnsignedEvent } from "../../types/nostr";
 import type { Space } from "../../types/space";
+import { MAX_NAMED_RELAYS } from "../../lib/nostr/constants";
 
 /**
  * Relay-set overlay for a space (Decentralized Spaces, M9).
@@ -156,7 +157,7 @@ export function parseRelaySetEvent(event: NostrEvent, space: Space): ParsedRelay
     seen.add(url);
     if (tag[2] === "authority") {
       authority = url;
-    } else {
+    } else if (mirrors.length < MAX_NAMED_RELAYS) {
       mirrors.push(url);
     }
   }

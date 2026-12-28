@@ -2,25 +2,26 @@ import { memo, useRef } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Avatar } from "../../../components/ui/Avatar";
 import { RichContent } from "../../../components/content/RichContent";
-import { BlockedMessage } from "../../../components/ui/BlockedMessage";
+import { Muted } from "../../../components/content/Muted";
+import { useReplyFold } from "../../../components/content/ReplyFold";
 import { useProfile } from "../../profile/useProfile";
-import { useIsBlocked } from "../../../hooks/useIsBlocked";
-import { useUnblock } from "../../../hooks/useUnblock";
 import { useUserPopover } from "../../profile/UserPopoverContext";
 import { useNoteThread } from "../useNoteThread";
 import { ReplyIndicator } from "./ReplyIndicator";
 import { parseThreadRef } from "../noteParser";
 import type { NostrEvent } from "../../../types/nostr";
+import { ContentWarning } from "@/components/content/ContentWarning";
+import { MusicPostMedia } from "@/components/content/MusicPostMedia";
+import { useMusicNote } from "@/lib/media/useNoteMedia";
 
 interface ThreadViewProps {
-  eventId: string;
+  note: NostrEvent;
   expanded: boolean;
   onToggle: () => void;
 }
 
 const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrEvent; rootId: string }) {
   const { profile } = useProfile(event.pubkey);
-  const isBlocked = useIsBlocked(event.pubkey);
   const { openUserPopover } = useUserPopover();
   const avatarRef = useRef<HTMLButtonElement>(null);
   const name = profile?.display_name || profile?.name || event.pubkey.slice(0, 8) + "...";
@@ -34,12 +35,7 @@ const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrE
 
   const threadRef = parseThreadRef(event);
   const isNestedReply = threadRef.replyId !== null && threadRef.replyId !== rootId;
-
-  const unblock = useUnblock(event.pubkey);
-
-  if (isBlocked) {
-    return <BlockedMessage variant="reply" onUnblock={unblock}><div /></BlockedMessage>;
-  }
+  const { media, text, musicRefs } = useMusicNote(event);
 
   return (
     <div className="border-l-2 border-border pl-4 py-2.5">
@@ -60,19 +56,26 @@ const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrE
         <span className="text-xs font-medium text-heading">{name}</span>
         <span className="text-xs text-muted">{timeStr}</span>
       </div>
-      <div className="text-sm leading-relaxed text-body">
-        <RichContent content={event.content} event={event} onMentionClick={openUserPopover} />
-      </div>
+      <ContentWarning event={event}>
+        {text && (
+          <div className="text-sm leading-relaxed text-body">
+            <RichContent content={text} event={event} onMentionClick={openUserPopover} />
+          </div>
+        )}
+        {(media.length > 0 || musicRefs.length > 0) && (
+          <MusicPostMedia media={media} refs={musicRefs} density="compact" heroHeight="h-[16rem]" />
+        )}
+      </ContentWarning>
     </div>
   );
 });
 
 export const ThreadView = memo(function ThreadView({
-  eventId,
+  note,
   expanded,
   onToggle,
 }: ThreadViewProps) {
-  const { replies, replyCount } = useNoteThread(eventId, expanded);
+  const { replies, replyCount, circle } = useNoteThread(note.id, expanded, parseThreadRef(note).rootId);
 
   if (replyCount === 0 && !expanded) return null;
 
@@ -90,13 +93,25 @@ export const ThreadView = memo(function ThreadView({
         </span>
       </button>
 
-      {expanded && replies.length > 0 && (
-        <div className="mt-2.5 space-y-1">
-          {replies.map((reply) => (
-            <ThreadReply key={reply.id} event={reply} rootId={eventId} />
-          ))}
-        </div>
-      )}
+      {expanded && replies.length > 0 && <Replies note={note} replies={replies} circle={circle} />}
     </div>
   );
 });
+
+function Replies({
+  note,
+  replies,
+  circle,
+}: Pick<ThreadViewProps, "note"> & Pick<ReturnType<typeof useNoteThread>, "replies" | "circle">) {
+  const { list, button } = useReplyFold(note.id, note.pubkey, replies, circle);
+  return (
+    <div className="mt-2.5 space-y-1">
+      {list.map((reply) => (
+        <Muted key={reply.id} event={reply} variant="reply">
+          <ThreadReply event={reply} rootId={note.id} />
+        </Muted>
+      ))}
+      {button}
+    </div>
+  );
+}

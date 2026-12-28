@@ -3,16 +3,19 @@ import { ArrowLeft, Play, Shuffle, Heart, Plus, Check } from "lucide-react";
 import { useAppSelector } from "@/store/hooks";
 import { TrackRow } from "./TrackRow";
 import { Artwork } from "./Artwork";
+import { isReleaseAllowedInSpace } from "./releaseListing";
 import { useAudioPlayer } from "./useAudioPlayer";
 import { useLibrary } from "./useLibrary";
 import { useResolvedArtist } from "./useResolvedArtist";
 
 interface SpaceAlbumDetailProps {
   albumId: string;
+  /** The space it is shown in. */
+  spaceId: string | undefined;
   onBack: () => void;
 }
 
-export function SpaceAlbumDetail({ albumId, onBack }: SpaceAlbumDetailProps) {
+export function SpaceAlbumDetail({ albumId, spaceId, onBack }: SpaceAlbumDetailProps) {
   const album = useAppSelector((s) => s.music.albums[albumId]);
   const tracks = useAppSelector((s) => s.music.tracks);
   const tracksByAlbum = useAppSelector((s) => s.music.tracksByAlbum[albumId]);
@@ -20,12 +23,14 @@ export function SpaceAlbumDetail({ albumId, onBack }: SpaceAlbumDetailProps) {
   const { saveAlbum, unsaveAlbum, isAlbumSaved, favoriteAlbum, unfavoriteAlbum, isAlbumFavorited } = useLibrary();
   const resolvedArtist = useResolvedArtist(album?.artist ?? "", album?.artistPubkeys);
 
+  // A project for the space can hold tracks that aren't (someone's private one,
+  // one for another space). They stay off this page as they stay off the shelf.
   const albumTracks = useMemo(() => {
     const refs = album?.trackRefs ?? tracksByAlbum ?? [];
-    return refs.map((id) => tracks[id]).filter(Boolean);
-  }, [album?.trackRefs, tracksByAlbum, tracks]);
+    return refs.map((id) => tracks[id]).filter((t) => t && isReleaseAllowedInSpace(t, spaceId));
+  }, [album?.trackRefs, tracksByAlbum, tracks, spaceId]);
 
-  if (!album) {
+  if (!album || !isReleaseAllowedInSpace(album, spaceId)) {
     return (
       <div className="flex flex-1 items-center justify-center">
         <p className="text-sm text-soft">Album not found</p>
@@ -58,8 +63,8 @@ export function SpaceAlbumDetail({ albumId, onBack }: SpaceAlbumDetailProps) {
           </p>
           <h2 className="mt-2 text-2xl font-semibold tracking-[-0.02em] text-heading">{album.title}</h2>
           <p className="text-sm text-soft">
-            {resolvedArtist} &middot; {album.trackCount} track
-            {album.trackCount !== 1 ? "s" : ""}
+            {resolvedArtist} &middot; {albumTracks.length} track
+            {albumTracks.length !== 1 ? "s" : ""}
           </p>
           <div className="mt-2.5 flex flex-wrap gap-2">
             <button

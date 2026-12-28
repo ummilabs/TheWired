@@ -2,7 +2,9 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vites
 import type { FastifyInstance } from "fastify";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { getMeilisearchClient } from "../../src/lib/meilisearch.js";
-import { LUNA, MARCUS } from "../helpers/testUsers.js";
+import { LUNA, MARCUS, SAGE, ZARA } from "../helpers/testUsers.js";
+import { db } from "../../src/db/connection.js";
+import { nip05Identities } from "../../src/db/schema/nip05.js";
 
 /**
  * `GET /search/people` backs two different surfaces: search (with `q`) and the
@@ -133,5 +135,20 @@ describe("GET /search/people", () => {
     expect(body.data.total).toBe(2);
     expect(body.data.people).toHaveLength(2);
     expect(body.data.people[0]).toMatchObject({ pubkey: LUNA.pubkey, note_count: 42 });
+  });
+
+  it("says whether each address is the person's own", async () => {
+    await db.insert(nip05Identities).values({ username: "luna", pubkey: LUNA.pubkey });
+    index.search.mockResolvedValue({
+      hits: [
+        { pubkey: LUNA.pubkey, nip05: "luna@thewired.app", has_nip05: true },
+        { pubkey: MARCUS.pubkey, nip05: "luna@thewired.app", has_nip05: true },
+        { pubkey: SAGE.pubkey, nip05: "sage@example.com", has_nip05: true },
+        { pubkey: ZARA.pubkey, has_nip05: false },
+      ],
+      estimatedTotalHits: 4,
+    });
+    const { people } = (await guestGet("/search/people")).json().data;
+    expect(people.map((p: { nip05_state: unknown }) => p.nip05_state)).toEqual(["confirmed", "mismatch", "unknown", null]);
   });
 });

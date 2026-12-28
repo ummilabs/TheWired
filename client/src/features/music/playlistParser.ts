@@ -1,21 +1,14 @@
-import { hasFolderLabel } from "@ishtarservices/core";
+import { hasFolderLabel, httpUrl } from "@ishtarservices/core";
 import type { NostrEvent } from "@/types/nostr";
-import type { MusicPlaylist, MusicVisibility } from "@/types/music";
-
-/** Determine visibility from event tags */
-function parseVisibility(event: NostrEvent): MusicVisibility {
-  if (event.tags.some((t) => t[0] === "h")) return "space";
-  const vis = event.tags.find((t) => t[0] === "visibility")?.[1];
-  if (vis === "private" || vis === "unlisted") return "private"; // backward compat
-  return "public";
-}
+import type { MusicPlaylist } from "@/types/music";
+import { visibilityOf } from "./visibilityOf";
 
 /** Parse a kind:30119 music playlist event into display data */
 export function parsePlaylistEvent(event: NostrEvent): MusicPlaylist {
   const dTag = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
   const title = event.tags.find((t) => t[0] === "title")?.[1] ?? "Untitled Playlist";
   const description = event.tags.find((t) => t[0] === "summary")?.[1] ?? (event.content || undefined);
-  const imageUrl = event.tags.find((t) => t[0] === "image")?.[1];
+  const imageUrl = httpUrl(event.tags.find((t) => t[0] === "image")?.[1]);
 
   // Ordered track refs from `a` tags pointing to kind:31683
   const trackRefs = event.tags
@@ -31,7 +24,7 @@ export function parsePlaylistEvent(event: NostrEvent): MusicPlaylist {
     imageUrl,
     trackRefs,
     createdAt: event.created_at,
-    visibility: parseVisibility(event),
+    visibility: visibilityOf(event.tags),
     ...(event.tags.some((t) => t[0] === "h" && t[1])
       ? { spaceIds: [...new Set(event.tags.filter((t) => t[0] === "h" && t[1]).map((t) => t[1]))] }
       : {}),

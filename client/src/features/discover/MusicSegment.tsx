@@ -73,13 +73,21 @@ interface SearchResults {
   albums: MusicSearchHit[];
 }
 
+type SearchType = "all" | "track" | "album";
+
+const SEARCH_CHIPS: ChipOption<SearchType>[] = [
+  { value: "all", label: "All" },
+  { value: "track", label: "Tracks" },
+  { value: "album", label: "Albums" },
+];
+
 /** No coordinate-keyed zap store exists on the desktop yet, so ranking is
  *  honest recency and the why-line is age only. */
 const NO_ZAPS = {};
 
 /**
- * Music discovery: a wall of projects, a wall of loose tracks headed
- * "Trending" only when trending actually delivered, and published folders.
+ * Music discovery: a wall of projects, a "Trending" wall of the tracks people
+ * engaged with, a "Recent" wall of the newest others, and published folders.
  * Scenes and genres are ways in, so they live in the folded Browse block.
  * With a query of ≥2 characters it is search instead.
  */
@@ -104,6 +112,7 @@ export function MusicSegment({ query }: { query: string }) {
   const [scene, setScene] = useState("all");
   const [reloadTick, setReloadTick] = useState(0);
 
+  const [searchType, setSearchType] = useState<SearchType>("all");
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const searchSeq = useRef(0);
@@ -137,9 +146,8 @@ export function MusicSegment({ query }: { query: string }) {
     };
 
     (async () => {
-      // Trending rides a Redis sorted set the backend warms over time and is
-      // routinely empty; recent is fetched alongside so the fallback needs no
-      // second round-trip. Whichever we end up serving, the header says so.
+      // On a quiet day little trends, or nothing; recent is fetched alongside,
+      // so the page is never empty for it.
       const [trend, recent, albs, gen] = await Promise.allSettled([
         browseMusic({ sort: "trending", limit: TRACK_LIMIT }),
         browseMusic({ sort: "recent", limit: TRACK_LIMIT }),
@@ -148,7 +156,11 @@ export function MusicSegment({ query }: { query: string }) {
       ]);
       if (cancelled) return;
 
-      const trendRaw = trend.status === "fulfilled" ? trend.value.data.tracks : [];
+      // The server ends a short trending list with the newest releases: those
+      // are not trending. An older server sends no count, and all of its list
+      // is taken as trending.
+      const trending = trend.status === "fulfilled" ? trend.value.data : { tracks: [], engaged: 0 };
+      const trendRaw = trending.tracks.slice(0, trending.engaged);
       const recentRaw = recent.status === "fulfilled" ? recent.value.data.tracks : [];
       const albumRaw = albs.status === "fulfilled" ? albs.value.data.albums : [];
 
@@ -177,6 +189,7 @@ export function MusicSegment({ query }: { query: string }) {
             { kinds: [EVENT_KINDS.MUSIC_ALBUM], limit: ALBUM_LIMIT },
           ],
           relayUrls: [APP_RELAY],
+          priority: "view",
           timeoutMs: ONE_SHOT_TIMEOUT_MS,
         });
         if (cancelled) return;
@@ -206,6 +219,7 @@ export function MusicSegment({ query }: { query: string }) {
     const run = async (attempt: number) => {
       const { reason } = await subscriptionManager.subscribeOnce({
         filters: [{ kinds: [EVENT_KINDS.MUSIC_PLAYLIST], limit: PLAYLIST_LIMIT }],
+        priority: "view",
         timeoutMs: ONE_SHOT_TIMEOUT_MS,
       });
       if (cancelled) return;
@@ -230,12 +244,21 @@ export function MusicSegment({ query }: { query: string }) {
     }
     const seq = ++searchSeq.current;
     const timer = setTimeout(() => {
-      // One call, type omitted → the backend returns {tracks, albums}.
+      // With a type the answer is one list, without one it is both.
       // auth:false — the gateway's NIP-98 URL check drops query params.
-      api<SearchResults>(`/search/music?q=${encodeURIComponent(trimmed)}&limit=20`, { auth: false })
-        .then((res) => {
+      const typeParam = searchType === "all" ? "" : `&type=${searchType}`;
+      api<SearchResults | MusicSearchHit[]>(
+        `/search/music?q=${encodeURIComponent(trimmed)}&limit=20${typeParam}`,
+        { auth: false },
+      )
+        .then(({ data }) => {
           if (seq !== searchSeq.current) return;
-          setSearchResults({ tracks: res.data.tracks ?? [], albums: res.data.albums ?? [] });
+          const found: Partial<SearchResults> = !Array.isArray(data)
+            ? data
+            : searchType === "album"
+              ? { albums: data }
+              : { tracks: data };
+          setSearchResults({ tracks: found.tracks ?? [], albums: found.albums ?? [] });
           setSearchError(null);
         })
         .catch((e: unknown) => {
@@ -245,7 +268,7 @@ export function MusicSegment({ query }: { query: string }) {
         });
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [searchMode, trimmed]);
+  }, [searchMode, trimmed, searchType]);
 
   // ── Derived ──────────────────────────────────────────────────────────
   const pick = useCallback(
@@ -276,13 +299,12 @@ export function MusicSegment({ query }: { query: string }) {
     [source, albums],
   );
 
-  const trendingTracks = useMemo(() => pick(trendingIds), [pick, trendingIds]);
-  const trendingDelivered = trendingTracks.length > 0;
-  const rawTracks = trendingDelivered
-    ? trendingTracks
-    : source === "relay"
-      ? publicStoreTracks
-      : pick(recentIds);
+  const allTrending = useMemo(() => pick(trendingIds), [pick, trendingIds]);
+  const allRecent = useMemo(() => {
+    const trending = new Set(trendingIds);
+    const recent = source === "relay" ? publicStoreTracks : pick(recentIds);
+    return recent.filter((t) => !trending.has(t.addressableId));
+  }, [source, publicStoreTracks, pick, recentIds, trendingIds]);
   const rawAlbums = useMemo(
     () =>
       source === "relay"
@@ -298,9 +320,10 @@ export function MusicSegment({ query }: { query: string }) {
     [activeScene],
   );
 
-  // Recency baseline with a (currently inert) zap lift. The cold state is
-  // honest recency — which is exactly what the disclosure tells the reader.
-  const displayTracks = useMemo(() => rankTracks(rawTracks.filter(inScene), NO_ZAPS), [rawTracks, inScene]);
+  // Trending keeps the server's order. Recent is recency with a (currently
+  // inert) zap lift.
+  const trendingTracks = useMemo(() => allTrending.filter(inScene), [allTrending, inScene]);
+  const recentTracks = useMemo(() => rankTracks(allRecent.filter(inScene), NO_ZAPS), [allRecent, inScene]);
   const displayAlbums = useMemo(() => rawAlbums.filter(inScene), [rawAlbums, inScene]);
 
   const publicPlaylists = useMemo(
@@ -329,16 +352,12 @@ export function MusicSegment({ query }: { query: string }) {
     () => [
       { value: "all", label: "All" },
       ...sceneChips(scenes, {
-        tags: rawTracks.flatMap((t) => t.hashtags),
+        tags: [...allTrending, ...allRecent].flatMap((t) => t.hashtags),
         genres: genreList.map((g) => g.genre),
       }),
     ],
-    [scenes, rawTracks, genreList],
+    [scenes, allTrending, allRecent, genreList],
   );
-
-  // We asked for trending; if we served recency, say so instead of letting
-  // recency masquerade as trending.
-  const trackDisclosure = sortDisclosure("trending", trendingDelivered ? "trending" : "recent");
 
   // ── Actions ──────────────────────────────────────────────────────────
   const playFromList = useCallback(
@@ -456,6 +475,19 @@ export function MusicSegment({ query }: { query: string }) {
       : [];
     return (
       <div className={cn("@container", scrollPaddingClass)}>
+        <SectionHeader
+          title="Results"
+          right={
+            <ChipRow
+              options={SEARCH_CHIPS}
+              value={searchType}
+              onSelect={setSearchType}
+              label="Kind of release"
+              variant="text"
+              size="sm"
+            />
+          }
+        />
         {searchResults === null ? (
           <RowSkeleton count={4} />
         ) : hits.length === 0 ? (
@@ -490,14 +522,32 @@ export function MusicSegment({ query }: { query: string }) {
   const projectsHeader = source === "relay" ? "Recent projects" : "Projects";
   const nothing =
     status === "ready" &&
-    displayTracks.length === 0 &&
+    trendingTracks.length === 0 &&
+    recentTracks.length === 0 &&
     displayAlbums.length === 0 &&
     publicPlaylists.length === 0;
 
-  // An empty track wall under a wall of projects would say "No music yet"
-  // right below the music. The section only reports emptiness when the
-  // projects are empty too.
-  const showTracks = status !== "ready" || displayTracks.length > 0 || displayAlbums.length === 0;
+  // An empty wall under a full one would say "No music yet" right below the
+  // music. The section only reports emptiness when the others are empty too.
+  const showRecent =
+    status !== "ready" ||
+    recentTracks.length > 0 ||
+    (trendingTracks.length === 0 && displayAlbums.length === 0);
+
+  const trackWall = (list: MusicTrack[]) => (
+    <div className={WALL}>
+      {list.map((track, i) => (
+        <StoreTrackTile
+          key={track.addressableId}
+          track={track}
+          albums={albums}
+          isCurrent={player.currentTrackId === track.addressableId}
+          isPlaying={player.isPlaying}
+          onActivate={() => playFromList(list, i)}
+        />
+      ))}
+    </div>
+  );
 
   // Scenes filter projects and tracks alike; genres open Explore. Both are
   // ways in rather than content, so they sit in Browse, folded by default.
@@ -548,11 +598,19 @@ export function MusicSegment({ query }: { query: string }) {
         </section>
       )}
 
-      {showTracks && (
+      {trendingTracks.length > 0 && (
         <section>
+          <SectionHeader title="Trending" />
+          {trackWall(trendingTracks)}
+        </section>
+      )}
+
+      {showRecent && (
+        <section>
+          {/* We asked for trending: say so when there is none. */}
           <SectionHeader
-            title={trendingDelivered ? "Trending" : "Recent"}
-            disclosure={status === "ready" ? trackDisclosure : null}
+            title="Recent"
+            disclosure={status === "ready" && allTrending.length === 0 ? sortDisclosure("trending", "recent") : null}
           />
           {status === "loading" ? (
             <WallSkeleton className={WALL} />
@@ -562,25 +620,14 @@ export function MusicSegment({ query }: { query: string }) {
               message={loadError ?? "Couldn't load music."}
               action={{ label: "Try again", onClick: reload }}
             />
-          ) : displayTracks.length === 0 ? (
+          ) : recentTracks.length === 0 ? (
             activeScene ? (
               <EmptyState title="Nothing in this scene" message="Try another scene." />
             ) : (
               <EmptyState title="No music yet" message="Releases appear here as artists publish." />
             )
           ) : (
-            <div className={WALL}>
-              {displayTracks.map((track, i) => (
-                <StoreTrackTile
-                  key={track.addressableId}
-                  track={track}
-                  albums={albums}
-                  isCurrent={player.currentTrackId === track.addressableId}
-                  isPlaying={player.isPlaying}
-                  onActivate={() => playFromList(displayTracks, i)}
-                />
-              ))}
-            </div>
+            trackWall(recentTracks)
           )}
         </section>
       )}

@@ -12,7 +12,7 @@
  * A renderer treats the consecutive run of music naddrs (31683 / 33123 /
  * 30119) at the END of the text as the post's music. Pure.
  */
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 
 export type MusicRefType = "track" | "album" | "playlist";
 

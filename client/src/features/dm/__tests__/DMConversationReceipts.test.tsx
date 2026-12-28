@@ -71,6 +71,7 @@ beforeEach(() => {
   sendReceipt.mockClear();
   receiptResolvers.length = 0;
   Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
   // jsdom has no layout; the unread-divider scroll is irrelevant here.
   Element.prototype.scrollIntoView = vi.fn();
 });

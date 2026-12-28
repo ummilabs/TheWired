@@ -25,11 +25,11 @@ export interface RoomPresenceInfo {
 interface VoiceState {
   /** Currently connected voice room (null if not in a room) */
   connectedRoom: ConnectedRoom | null;
-  /** Participants in the current room keyed by pubkey */
+  /** Participants in the current room keyed by LiveKit identity */
   participants: Record<string, VoiceParticipant>;
   /** Local user state */
   localState: VoiceLocalState;
-  /** Currently active speakers (pubkeys) */
+  /** Currently active speakers (LiveKit identities, our own included) */
   activeSpeakers: string[];
   /** Connection quality of local user */
   connectionQuality: "excellent" | "good" | "poor" | "unknown";
@@ -133,25 +133,25 @@ export const voiceSlice = createSlice({
     },
 
     addParticipant(state, action: PayloadAction<VoiceParticipant>) {
-      state.participants[action.payload.pubkey] = action.payload;
+      state.participants[action.payload.identity] = action.payload;
     },
 
     removeParticipant(state, action: PayloadAction<string>) {
-      delete state.participants[action.payload];
-      state.activeSpeakers = state.activeSpeakers.filter(
-        (pk) => pk !== action.payload,
-      );
-      const prefix = `${action.payload}:`;
-      clearLayoutRefs(state.layout, (id) => id.startsWith(prefix));
+      const identity = action.payload;
+      delete state.participants[identity];
+      state.activeSpeakers = state.activeSpeakers.filter((id) => id !== identity);
+      // Tile ids are `<identity>:<source>`, and an identity may hold a colon
+      // too: only this device's tiles, not those of the person's other one.
+      clearLayoutRefs(state.layout, (id) => id.slice(0, id.lastIndexOf(":")) === identity);
     },
 
     updateParticipant(
       state,
-      action: PayloadAction<{ pubkey: string } & Partial<VoiceParticipant>>,
+      action: PayloadAction<{ identity: string } & Partial<VoiceParticipant>>,
     ) {
-      const { pubkey, ...updates } = action.payload;
-      if (state.participants[pubkey]) {
-        Object.assign(state.participants[pubkey], updates);
+      const { identity, ...updates } = action.payload;
+      if (state.participants[identity]) {
+        Object.assign(state.participants[identity], updates);
       }
     },
 
