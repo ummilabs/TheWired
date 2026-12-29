@@ -530,8 +530,10 @@ export const onboardingService = {
         .where(and(eq(spaceRoles.spaceId, spaceId), eq(spaceRoles.isAdmin, false), inArray(spaceRoles.id, mappedRoleIds)));
       roleIds = grantable.map((r) => r.id);
     }
-    for (const roleId of roleIds) {
-      await roleService.assignRole(spaceId, pubkey, roleId);
+    // In their turn: someone who was kicked or banned since the check at the
+    // top gets nothing, and nothing is saved for them.
+    if (roleIds.length > 0 && (await roleService.giveRoles(spaceId, pubkey, roleIds)) === null) {
+      throw new OnboardingError("Not a member of this space", 403);
     }
 
     // 6. Save member state

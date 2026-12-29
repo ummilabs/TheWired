@@ -268,8 +268,11 @@ export const moderationService = {
    */
   async kickMember(spaceId: string, pubkey: string, actorPubkey: string, reason?: string): Promise<boolean> {
     const removed = await db.transaction(async (tx) => {
-      // In a ban's order (membership, then roles): the other way round, a ban
-      // and a kick of one person at the same moment would wait for each other.
+      // In a ban's order: their turn, the membership, then the roles. The turn
+      // keeps a role that is being given, and their own leaving, from crossing
+      // this. The other way round, a ban and a kick of one person at the same
+      // moment would wait for each other.
+      await takeTurn(tx, spaceId, pubkey);
       const wasIn = await removeMembership(tx, spaceId, pubkey);
       const rolesRemoved = await stripRoles(tx, spaceId, pubkey);
       if (!wasIn) return false;

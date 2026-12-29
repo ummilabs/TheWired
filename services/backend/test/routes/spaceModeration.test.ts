@@ -611,6 +611,99 @@ describe("a ban and a kick at the same moment", () => {
   });
 });
 
+/** The two ways a moderator puts ZARA out. */
+const PUT_OUT = [
+  ["a kick", () => mod("POST", `kick/${ZARA.pubkey}`, LUNA)],
+  ["a ban", () => ban(LUNA)],
+] as const;
+
+describe("a role given at the moment someone is put out", () => {
+  const rolesOf = async (who: Who) => (await roleService.getMemberRoles(SPACE, who.pubkey)).map((r) => r.name);
+  let helper = "";
+  let question = "";
+  let answer = "";
+  beforeEach(async () => {
+    helper = (await roleService.createRole(SPACE, { name: "Helper", permissions: ["MANAGE_MESSAGES"] })).id;
+    const made = async (path: string, payload: object) =>
+      (await call("POST", `/spaces/${SPACE}/onboarding/${path}`, LUNA, payload)).json().data.id as string;
+    question = await made("questions", { title: "Will you help?" });
+    answer = await made(`questions/${question}/answers`, { label: "Yes" });
+    const mapped = await call("PUT", `/spaces/${SPACE}/onboarding/answers/${answer}/mappings`, LUNA, { mappings: [{ roleId: helper }] });
+    expect(mapped.statusCode).toBe(200);
+  });
+
+  const GIVEN = [
+    ["by a moderator", () => call("POST", `/spaces/${SPACE}/members/${ZARA.pubkey}/roles`, LUNA, { roleId: helper }), 404],
+    [
+      "for an answer of their own",
+      () => call("POST", `/spaces/${SPACE}/onboarding/submit`, ZARA, { answers: [{ questionId: question, answerIds: [answer] }] }),
+      403,
+    ],
+  ] as const;
+
+  describe.each(GIVEN)("%s", (_how, give, refusal) => {
+    describe.each(PUT_OUT)("and %s", (_way, putOut) => {
+      it("goes with them when the role had its turn first", async () => {
+        // ZARA was found in the space, and the role waits to be written.
+        const role = await hold(sql`SELECT 1 FROM app.space_roles WHERE id = ${helper} FOR UPDATE`);
+        const giving = give();
+        await waiting();
+        const removing = putOut();
+        await Promise.race([removing, waiting(2)]);
+        await role.letGo();
+
+        expect((await giving).statusCode).toBe(200);
+        expect((await removing).statusCode).toBe(200);
+        expect(await isMember(ZARA)).toBe(false);
+        expect(await rolesOf(ZARA)).toEqual([]);
+      });
+
+      it("is refused when they were put out first", async () => {
+        // They are out, and the log's entry about it is still to be written.
+        const log = await hold(sql`LOCK TABLE app.moderation_audit_log IN SHARE MODE`);
+        const removing = putOut();
+        await waiting();
+        const giving = give();
+        await Promise.race([giving, waiting(2)]);
+        await log.letGo();
+
+        expect((await removing).statusCode).toBe(200);
+        expect((await giving).statusCode).toBe(refusal);
+        expect(await rolesOf(ZARA)).toEqual([]);
+        expect(await entries("role_assign")).toEqual([]);
+      });
+    });
+  });
+
+  it("is on record with the role, by whoever gave it", async () => {
+    const res = await call("POST", `/spaces/${SPACE}/members/${ZARA.pubkey}/roles`, LUNA, { roleId: helper });
+    expect(res.statusCode).toBe(200);
+    expect(await rolesOf(ZARA)).toContain("Helper");
+    expect(await entries("role_assign")).toEqual([
+      { actor: LUNA.pubkey, target: ZARA.pubkey, details: { roleId: helper, role: "Helper" } },
+    ]);
+    // A second time it is theirs already: nothing to give, nothing to record.
+    await call("POST", `/spaces/${SPACE}/members/${ZARA.pubkey}/roles`, LUNA, { roleId: helper });
+    expect(await entries("role_assign")).toHaveLength(1);
+  });
+});
+
+describe.each(PUT_OUT)("%s at the moment they leave by themselves", (_way, putOut) => {
+  it("doesn't leave the two waiting for each other", async () => {
+    // Leaving holds the space's row and waits to take their roles away.
+    const roles = await hold(sql`LOCK TABLE app.member_roles IN SHARE MODE`);
+    const leaving = call("DELETE", `/spaces/${SPACE}/members/me`, ZARA);
+    await waiting();
+    const removing = putOut();
+    await waiting(2);
+    await roles.letGo();
+
+    expect([(await leaving).statusCode, (await removing).statusCode]).toEqual([200, 200]);
+    expect(await isMember(ZARA)).toBe(false);
+    expect(await db.select().from(memberRoles).where(and(eq(memberRoles.spaceId, SPACE), eq(memberRoles.pubkey, ZARA.pubkey)))).toEqual([]);
+  });
+});
+
 describe("what someone above you decided", () => {
   const lift = (who: Who, target: Who = ZARA) => mod("DELETE", `bans/${target.pubkey}`, who);
   const refused = async (res: Awaited<ReturnType<typeof ban>>, what: string) => {

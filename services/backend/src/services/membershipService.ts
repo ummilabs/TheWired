@@ -32,8 +32,8 @@ export async function refreshMemberCount(exec: Executor, spaceId: string): Promi
 }
 
 /** Is `pubkey` in the space right now: a membership row and no active ban? */
-export async function isMember(spaceId: string, pubkey: string): Promise<boolean> {
-  const [row] = await db
+export async function isMember(spaceId: string, pubkey: string, exec: Executor = db): Promise<boolean> {
+  const [row] = await exec
     .select({ pubkey: spaceMembers.pubkey })
     .from(spaceMembers)
     .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey), notBanned(spaceId, pubkey)))
@@ -45,7 +45,9 @@ export async function isMember(spaceId: string, pubkey: string): Promise<boolean
  * What is decided about someone's place in a space, and their joining it, takes
  * turns. Call it first in the transaction: a join that had its turn before a
  * ban is undone by it, one that comes later finds it, and whoever lifts or
- * replaces a ban or a mute judges the one that stands.
+ * replaces a ban or a mute judges the one that stands. Leaving, a kick and a
+ * role that is given take the same turn: a role goes to someone who is in, and
+ * two ways out of the space never hold what the other one needs.
  */
 export async function takeTurn(tx: Executor, spaceId: string, pubkey: string): Promise<void> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${spaceId}:${pubkey}`}, 0))`);
@@ -101,10 +103,13 @@ export type LeaveResult = "left" | "not_member" | "last_admin";
  *   holders and the permission check no longer re-adds them.
  *
  * The space row is locked for the duration, so two admins leaving at once
- * are serialised and can't both pass the "another admin remains" check.
+ * are serialised and can't both pass the "another admin remains" check. Their
+ * own turn comes before that: a kick of the same person locks the membership
+ * first and the space second, the other way round from here.
  */
 export async function leaveSpace(spaceId: string, pubkey: string): Promise<LeaveResult> {
   return db.transaction(async (tx) => {
+    await takeTurn(tx, spaceId, pubkey);
     const [space] = await tx
       .select({ creatorPubkey: spaces.creatorPubkey })
       .from(spaces)

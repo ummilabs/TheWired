@@ -84,9 +84,13 @@ member is anyone in either, **minus the active bans**. Every layer asks that sam
 question, so a ban holds even while a membership row is still there.
 
 What is decided about someone and their joining take turns, for each person in each
-space (`takeTurn` in `services/membershipService.ts`): bans, mutes, lifting a ban and
-every way to join. So a join that was under way when they were banned leaves nothing
-behind for when the ban is over.
+space (`takeTurn` in `services/membershipService.ts`): bans, mutes, kicks, lifting a
+ban, every way to join, leaving, and a role that is given (by a moderator, or for an
+answer in onboarding). So a join that was under way when they were banned leaves
+nothing behind for when the ban is over. A role is given in the same turn in which
+the person is found to be in the space: one that was on its way when they were
+kicked or banned goes with them, or is refused. And a kick never waits for the
+person's own leaving while that waits for the kick.
 
 | Path | Banned or kicked | Muted |
 |---|---|---|
