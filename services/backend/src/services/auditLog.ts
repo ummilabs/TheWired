@@ -11,7 +11,7 @@ import { db } from "../db/connection.js";
 import { moderationAuditLog } from "../db/schema/moderation.js";
 import { nanoid } from "../lib/id.js";
 import type { Executor } from "./membershipService.js";
-import { outranks } from "./spaceRank.js";
+import { outranks, outranksHeld } from "./spaceRank.js";
 
 export const SPACE_AUDIT_ACTIONS = [
   "ban",
@@ -84,9 +84,17 @@ export const AUDIT_PAGE_MAX = 100;
 
 /** Newest first. `nextBefore` is null on the last page. A settled report shows
  *  only to those who could have seen it open: nobody learns here that they, or
- *  someone who ranks with them or above, had been reported. */
+ *  someone who ranks with them or above, had been reported.
+ *
+ *  Their rank is taken twice: as it is today, and as the entry kept it
+ *  (`details.targetRank`). Today's alone would show a report about a moderator
+ *  to every other moderator once the first one is banned, because a ban takes
+ *  the roles the comparison goes by. */
 export async function listSpaceAudit(spaceId: string, query: SpaceAuditQuery) {
   const limit = Math.min(Math.max(query.limit ?? 50, 1), AUDIT_PAGE_MAX);
+  // Read as JSON for these entries only: the others need not be an object.
+  const rankThen = sql`(CASE WHEN ${moderationAuditLog.action} = 'report_settle'
+    THEN ${moderationAuditLog.details}::jsonb -> 'targetRank' END)`;
   const rows = await db
     .select()
     .from(moderationAuditLog)
@@ -99,7 +107,10 @@ export async function listSpaceAudit(spaceId: string, query: SpaceAuditQuery) {
         or(
           ne(moderationAuditLog.action, "report_settle"),
           isNull(moderationAuditLog.targetPubkey),
-          outranks(spaceId, query.viewer, moderationAuditLog.targetPubkey),
+          and(
+            outranks(spaceId, query.viewer, moderationAuditLog.targetPubkey),
+            outranksHeld(spaceId, query.viewer, rankThen),
+          ),
         ),
         // Compared in the database: created_at is finer than a JS Date, and
         // entries written together share it. An id of another space's entry

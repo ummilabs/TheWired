@@ -89,10 +89,12 @@ async function list(who: Who, space = SPACE, query = ""): Promise<Item[]> {
 const sees = async (who: Who, space = SPACE) => (await list(who, space)).map((r) => r.targetEventId ?? r.targetPubkey ?? r.key);
 const settle = (who: Who, id: string, outcome: string, space = SPACE) =>
   mod("POST", `reports/${id}/settle`, who, { outcome }, space);
-const log = async (who: Who = LUNA) =>
+const settled = async (who: Who = LUNA) =>
   ((await mod("GET", "audit-log?action=report_settle", who)).json().data as Array<{ actorPubkey: string; targetPubkey: string | null; details: string }>).map(
     (e) => ({ actor: e.actorPubkey, target: e.targetPubkey, ...JSON.parse(e.details) }),
   );
+/** What the log says was settled. The rank kept with each entry has tests of its own ("the log"). */
+const log = async (who: Who = LUNA) => (await settled(who)).map(({ targetRank: _kept, ...entry }) => entry);
 const copies = (space = SPACE) => db.select().from(spaceReports).where(eq(spaceReports.spaceId, space)).orderBy(asc(spaceReports.createdAt));
 const pushes = async () =>
   (await db.select().from(notificationQueue).where(eq(notificationQueue.type, "space_report")).orderBy(asc(notificationQueue.createdAt))).map((q) => ({
@@ -780,6 +782,91 @@ describe("the log", () => {
     expect((await mod("POST", "mutes", LUNA, { pubkey: DECKARD.pubkey, durationSeconds: 60, channelId: basement })).statusCode).toBe(200);
     const all = (await mod("GET", "audit-log", DECKARD)).json().data as Array<{ action: string; targetPubkey: string }>;
     expect(all.filter((e) => e.targetPubkey === DECKARD.pubkey).map((e) => e.action)).toEqual(["mute"]);
+  });
+
+  /** A second moderator, DECKARD's equal, and a third to be put out. */
+  async function equals() {
+    const [second, third] = [EXTRA[0], EXTRA[1]];
+    for (const who of [second, third]) {
+      await join(SPACE, who);
+      for (const role of [modRole, everyone]) await roleService.assignRole(SPACE, who.pubkey, role);
+    }
+    return { second, third };
+  }
+  const about = async (reader: Who) => (await log(reader)).map((e) => e.target).sort();
+
+  it("keeps a settled report about a moderator from their equals after the moderator is out", async () => {
+    const { second, third } = await equals();
+    // One that was looked at and dismissed, and one the removal itself settles.
+    for (const who of [DECKARD, third, ZARA]) await report(MARCUS, { user: who, space: SPACE });
+    for (const item of await list(LUNA)) expect((await settle(LUNA, item.id, "dismissed")).statusCode).toBe(200);
+    for (const who of [DECKARD, third, ZARA]) await report(SAGE, { user: who, space: SPACE });
+    expect(await about(second)).toEqual([ZARA.pubkey]);
+
+    // A ban, a kick and a ban of a member: each takes every role the person held.
+    expect((await mod("POST", "bans", LUNA, { pubkey: DECKARD.pubkey })).statusCode).toBe(200);
+    expect((await mod("POST", `kick/${third.pubkey}`, LUNA, {})).statusCode).toBe(200);
+    expect((await mod("POST", "bans", LUNA, { pubkey: ZARA.pubkey })).statusCode).toBe(200);
+
+    const all = await log(LUNA);
+    expect(all.map((e) => [e.target, e.outcome]).sort()).toEqual(
+      [
+        [DECKARD.pubkey, "dismissed"], [DECKARD.pubkey, "banned"],
+        [third.pubkey, "dismissed"], [third.pubkey, "kicked"],
+        [ZARA.pubkey, "dismissed"], [ZARA.pubkey, "banned"],
+      ].sort(),
+    );
+    // Their equal still reads only of the member they both ranked above.
+    expect(await about(second)).toEqual([ZARA.pubkey, ZARA.pubkey]);
+    // Back in as a plain member, the one who was kicked doesn't read of it either.
+    await join(SPACE, third);
+    await roleService.assignRole(SPACE, third.pubkey, modRole);
+    expect(await about(third)).toEqual([ZARA.pubkey, ZARA.pubkey]);
+  });
+
+  it("keeps it from them when the moderator left by themself, or lost the role", async () => {
+    const { second, third } = await equals();
+    for (const who of [DECKARD, third]) await report(MARCUS, { user: who, space: SPACE });
+    for (const item of await list(LUNA)) await settle(LUNA, item.id, "dismissed");
+
+    expect((await call("DELETE", `/spaces/${SPACE}/members/me`, DECKARD)).statusCode).toBe(200);
+    expect((await call("DELETE", `/spaces/${SPACE}/members/${third.pubkey}/roles/${modRole}`, LUNA)).statusCode).toBe(200);
+    expect(await about(second)).toEqual([]);
+    expect(await about(LUNA)).toEqual(pks(DECKARD, third));
+  });
+
+  it("goes on hiding a report about a member from those the member has risen to", async () => {
+    const { second } = await equals();
+    await report(MARCUS, { user: ZARA, space: SPACE });
+    for (const item of await list(LUNA)) await settle(LUNA, item.id, "dismissed");
+    expect(await about(second)).toEqual([ZARA.pubkey]);
+
+    await roleService.assignRole(SPACE, ZARA.pubkey, modRole);
+    expect(await about(second)).toEqual([]);
+    expect(await about(ZARA)).toEqual([]);
+  });
+
+  it("keeps the rank with the entry as ids, and shows an entry without one to the creator alone", async () => {
+    await report(MARCUS, { user: DECKARD, space: SPACE });
+    const msg = await posted(ZARA, { channel: basement });
+    await report(MARCUS, { event: msg.id, by: ZARA });
+    for (const item of await list(LUNA)) await settle(LUNA, item.id, "dismissed");
+    const ranks = new Map((await settled(LUNA)).map((e) => [e.target, e.targetRank]));
+    expect(ranks.get(DECKARD.pubkey)).toEqual({ role: modRole, admin: false });
+    expect(ranks.get(ZARA.pubkey)).toEqual({ role: everyone, admin: false });
+    // Ids and counts: nothing a message said.
+    const [stored] = await db.execute(sql`SELECT string_agg(details, ' ') AS all FROM app.moderation_audit_log WHERE space_id = ${SPACE}`) as unknown as Array<{ all: string }>;
+    expect(stored.all).not.toContain(msg.content);
+
+    // Written before the rank was kept, or about a rank that is gone since.
+    await db.execute(
+      sql`INSERT INTO app.moderation_audit_log (id, space_id, actor_pubkey, action, target_pubkey, details)
+          VALUES ('no-rank', ${SPACE}, ${LUNA.pubkey}, 'report_settle', ${MARCUS.pubkey}, '{"outcome":"dismissed","count":1}'),
+                 ('gone-rank', ${SPACE}, ${LUNA.pubkey}, 'report_settle', ${SAGE.pubkey},
+                  '{"outcome":"dismissed","count":1,"targetRank":{"role":"deleted-since","admin":false}}')`,
+    );
+    expect(await about(DECKARD)).toEqual([ZARA.pubkey]);
+    expect(await about(LUNA)).toEqual(pks(DECKARD, ZARA, MARCUS, SAGE));
   });
 });
 

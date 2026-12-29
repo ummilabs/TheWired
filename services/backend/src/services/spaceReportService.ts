@@ -31,7 +31,7 @@ import type { Executor } from "./membershipService.js";
 import { spacesMemberOf } from "./musicVisibility.js";
 import { getEventByCoordinate, getRelayEvent, type RelayEventRow } from "./platformModeration.js";
 import { isSpaceReport } from "./reportPlace.js";
-import { outranks } from "./spaceRank.js";
+import { outranks, rankHeld, type RankHeld } from "./spaceRank.js";
 import { activeMutesOf, covering } from "./spaceStanding.js";
 import { suspensionService } from "./suspensionService.js";
 
@@ -536,10 +536,18 @@ export const spaceReportService = {
     return settled > 0 ? { ok: true, settled } : settledAlready;
   },
 
-  /** Someone was kicked or banned: that answers every report about them here. */
-  async settleAbout(tx: Executor, spaceId: string, pubkey: string, outcome: "kicked" | "banned", actor: string): Promise<void> {
+  /** Someone was kicked or banned: that answers every report about them here.
+   *  `rank`: what they held before it was taken from them. */
+  async settleAbout(
+    tx: Executor,
+    spaceId: string,
+    pubkey: string,
+    outcome: "kicked" | "banned",
+    actor: string,
+    rank: RankHeld,
+  ): Promise<void> {
     const closed = await closeCopies(tx, spaceId, sql`sr.target_pubkey = ${pubkey}`, outcome, actor);
-    if (closed.length > 0) await logSettled(tx, spaceId, actor, pubkey, { outcome, count: closed.length });
+    if (closed.length > 0) await logSettled(tx, spaceId, actor, pubkey, { outcome, count: closed.length }, rank);
   },
 
   /** A moderator deleted these posts, reported or not. Whether any was. */
@@ -584,13 +592,20 @@ async function closeCopies(
   return closed.map((r) => r.target_pubkey);
 }
 
-/** The log line for it: ids and counts, never who reported it. */
+/**
+ * The log line for it: ids and counts, never who reported it. With it goes the
+ * rank of the person it is about, as it is now or as `rank` says it was: the
+ * log shows the entry to those who ranked above them (listSpaceAudit), and
+ * their roles may be gone by the time someone reads it.
+ */
 async function logSettled(
   tx: Executor,
   spaceId: string,
   actor: string,
   target: string | null,
   details: { outcome: SpaceReportOutcome; count: number; about?: ReportTargetType; eventIds?: string[] },
+  rank?: RankHeld,
 ): Promise<void> {
-  await logSpaceAudit({ spaceId, actor, action: "report_settle", target, details }, tx);
+  const targetRank = target ? (rank ?? (await rankHeld(tx, spaceId, target))) : undefined;
+  await logSpaceAudit({ spaceId, actor, action: "report_settle", target, details: { ...details, targetRank } }, tx);
 }

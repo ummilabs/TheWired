@@ -247,6 +247,12 @@ never the text of a message.
   expect a `channelId` it can't resolve.
 - `report_settle` shows only to those who outrank the person it is about: nobody
   learns from the log that they, an equal or someone above them was reported.
+  The entry keeps the rank the person held when it was written
+  (`details.targetRank`: the id of their best role, and whether they held an admin
+  role), and a reader has to outrank that as well as what the person holds today.
+  A ban, a kick and leaving take every role away, so today's rank alone would
+  show the entry to their former equals. An entry without a kept rank, or one
+  whose role was deleted since, shows to the creator alone.
 
 ### Reports in a space
 
