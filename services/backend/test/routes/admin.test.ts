@@ -639,6 +639,22 @@ describe("a report that names somebody else as the author", () => {
       pubkey: string;
       mode: string;
     }>).map((r) => [r.pubkey, r.mode]);
+  /** Its author deletes a post, as the relay records it. */
+  async function authorDeletes(ev: { id: string; pubkey: string }) {
+    await db.execute(sql`DELETE FROM relay.events WHERE id = ${ev.id}`);
+    await db.execute(
+      sql`INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES (${ev.id}, ${ev.pubkey}, ${ev.pubkey})
+          ON CONFLICT DO NOTHING`,
+    );
+  }
+  /** A release of LUNA's, the rival in these: gone again after the test. */
+  const RIVAL = "misnamed-rival-track";
+  const rivalAddress = `31683:${LUNA.pubkey}:${RIVAL}`;
+  const rivalRelease = () => insertMusicEvent({ kind: 31683, pubkey: LUNA.pubkey, slug: RIVAL });
+  afterEach(async () => {
+    await deleteRelayEventsByPubkey([LUNA.pubkey]);
+    await db.execute(sql`DELETE FROM relay.deleted_events WHERE pubkey = ${MARCUS.pubkey}`);
+  });
   /** A post of MARCUS's that an admin took down: only the kept copy is left. */
   async function takenDown() {
     const ev = note("spam, removed");
@@ -686,8 +702,30 @@ describe("a report that names somebody else as the author", () => {
     for (const reporter of [REPORTER, DECKARD.pubkey]) {
       await file({ reporterPubkey: reporter, targetType: "user", targetKind: null, targetPubkey: SAGE.pubkey });
     }
+    // Another post of the author's, reported under SAGE's name as well.
+    const other = note("buy my other coin");
+    await insertRelayEvent(other);
+    await misnamed({ reporterPubkey: DECKARD.pubkey, targetEventId: other.id });
     const r = await misnamed({ targetEventId: ev.id });
-    expect((await shown(r.id)).target).toMatchObject({ priorReports: 1, distinctReporters: 1 });
+    expect((await shown(r.id)).target).toMatchObject({ priorReports: 2, distinctReporters: 2 });
+  });
+
+  it("is filed under the author: in that account's queue, and answered when that account is suspended", async () => {
+    const [one, two] = [note("coin one"), note("coin two")];
+    for (const ev of [one, two]) await insertRelayEvent(ev);
+    const first = await misnamed({ targetEventId: one.id });
+    const second = await misnamed({ reporterPubkey: REPORTER, targetEventId: two.id });
+    const aboutNamed = await file({ reporterPubkey: REPORTER, targetType: "user", targetKind: null, targetPubkey: SAGE.pubkey });
+    const queue = async (target: string) =>
+      ((await server.inject({ method: "GET", url: `/admin/reports?target=${target}`, headers: asAdmin })).json().data.reports as Array<{ id: string }>)
+        .map((q) => q.id)
+        .sort();
+    expect(await queue(MARCUS.pubkey)).toEqual([first.id, second.id].sort());
+    expect(await queue(SAGE.pubkey)).toEqual([aboutNamed.id]);
+
+    expect((await resolve(first.id, "suspend_pubkey")).json().data.closedSiblings).toBe(1);
+    const status = new Map((await db.select().from(reports)).map((row) => [row.id, row.status]));
+    expect([status.get(second.id), status.get(aboutNamed.id)]).toEqual(["actioned", "open"]);
   });
 
   it.each(["suspend_pubkey", "shadow_pubkey"])("%s lands on the author", async (action) => {
@@ -726,28 +764,105 @@ describe("a report that names somebody else as the author", () => {
     expect(await suspended()).toEqual([[MARCUS.pubkey, "suspended"]]);
   });
 
-  it("acts on the account whose post it showed, when a report names two posts", async () => {
-    // By id a post of MARCUS's that is gone, by address a release of LUNA's that is here.
+  it("is about the post it names by id, when its address is somebody else's", async () => {
+    // By id a post of MARCUS's that was taken down, by address a release of LUNA's that is here.
     const gone = await takenDown();
-    const slug = "misnamed-two-posts";
-    try {
-      await insertMusicEvent({ kind: 31683, pubkey: LUNA.pubkey, slug });
-      const r = await misnamed({
-        reporterPubkey: REPORTER,
-        targetType: "track",
-        targetEventId: gone.id,
-        targetCoordinate: `31683:${LUNA.pubkey}:${slug}`,
-        targetKind: 31683,
-      });
+    const theirs = await rivalRelease();
+    const r = await file({
+      reporterPubkey: REPORTER,
+      targetType: "track",
+      targetEventId: gone.id,
+      targetCoordinate: rivalAddress,
+      targetKind: 31683,
+      targetPubkey: LUNA.pubkey,
+    });
 
-      const { report, target } = await shown(r.id);
-      expect(target.event.pubkey).toBe(LUNA.pubkey);
-      expect(report.targetPubkey).toBe(LUNA.pubkey);
-      await resolve(r.id, "suspend_pubkey");
-      expect(await suspended()).toEqual([[LUNA.pubkey, "suspended"]]);
-    } finally {
-      await deleteRelayEventsByPubkey([LUNA.pubkey]);
+    const { report, target } = await shown(r.id);
+    expect(target).toMatchObject({ presence: "removed", event: { id: gone.id, pubkey: MARCUS.pubkey } });
+    expect(report).toMatchObject({ targetPubkey: MARCUS.pubkey, namedPubkey: LUNA.pubkey });
+    // What it removes was removed before, and the suspension is MARCUS's.
+    expect((await resolve(r.id, "remove_music")).json().data.report).toMatchObject({ status: "actioned" });
+    expect(await relayRow(theirs)).toBeDefined();
+    await resolve(r.id, "suspend_pubkey");
+    expect(await suspended()).toEqual([[MARCUS.pubkey, "suspended"]]);
+  });
+
+  it("removes the release it showed, not the one at the address beside it", async () => {
+    const own = await insertMusicEvent({ kind: 31683, pubkey: MARCUS.pubkey, slug: TRACK });
+    const theirs = await rivalRelease();
+    const aboutTheirs = await file({ reporterPubkey: SAGE.pubkey, targetType: "track", targetCoordinate: rivalAddress, targetKind: 31683, targetPubkey: LUNA.pubkey });
+    const r = await file({
+      reporterPubkey: REPORTER,
+      targetType: "track",
+      targetEventId: own,
+      targetCoordinate: rivalAddress,
+      targetKind: 31683,
+      targetPubkey: LUNA.pubkey,
+    });
+    expect((await shown(r.id)).target.event).toMatchObject({ id: own, pubkey: MARCUS.pubkey });
+
+    const res = await resolve(r.id, "remove_music");
+    expect(res.statusCode).toBe(200);
+    expect(await relayRow(own)).toBeUndefined();
+    expect(await relayRow(theirs)).toBeDefined();
+    // The report about LUNA's release is not answered by this.
+    expect(res.json().data.closedSiblings).toBe(0);
+    expect((await db.select().from(reports).where(eq(reports.id, aboutTheirs.id)))[0].status).toBe("open");
+    const [audit] = await db.select().from(moderationAuditLog);
+    expect(audit).toMatchObject({ action: "report_remove_music", targetPubkey: MARCUS.pubkey });
+  });
+
+  it("stays about the author when the author deletes the post before anyone acts", async () => {
+    const ev = note("buy my coin, quick");
+    await insertRelayEvent(ev);
+    const r = await misnamed({ targetEventId: ev.id });
+    await authorDeletes(ev);
+
+    const { report, target } = await shown(r.id);
+    expect(target).toMatchObject({ presence: "deleted", profile: { pubkey: MARCUS.pubkey } });
+    expect(report).toMatchObject({ targetPubkey: MARCUS.pubkey, namedPubkey: SAGE.pubkey });
+    await resolve(r.id, "suspend_pubkey");
+    expect(await suspended()).toEqual([[MARCUS.pubkey, "suspended"]]);
+  });
+
+  it("keeps the author a reviewer was shown, for a report from before authors were kept", async () => {
+    const ev = note("buy my coin, quicker");
+    await insertRelayEvent(ev);
+    const r = await misnamed({ targetEventId: ev.id });
+    await db.update(reports).set({ authorPubkey: null }).where(eq(reports.id, r.id));
+
+    // The reviewer looks, the author deletes, the reviewer acts.
+    expect((await shown(r.id)).report.targetPubkey).toBe(MARCUS.pubkey);
+    await authorDeletes(ev);
+    await resolve(r.id, "suspend_pubkey");
+    expect(await suspended()).toEqual([[MARCUS.pubkey, "suspended"]]);
+  });
+
+  it("does not follow its address to somebody else's release once the post it named is gone", async () => {
+    const ev = note("spam, with a rival's address beside it");
+    await insertRelayEvent(ev);
+    const theirs = await rivalRelease();
+    const r = await file({
+      reporterPubkey: REPORTER,
+      targetType: "track",
+      targetEventId: ev.id,
+      targetCoordinate: rivalAddress,
+      targetKind: 31683,
+      targetPubkey: LUNA.pubkey,
+    });
+    await authorDeletes(ev);
+
+    const { report, target } = await shown(r.id);
+    expect(target).not.toHaveProperty("event");
+    expect(target).toMatchObject({ presence: "deleted", profile: { pubkey: MARCUS.pubkey } });
+    expect(report).toMatchObject({ targetPubkey: MARCUS.pubkey, namedPubkey: LUNA.pubkey });
+    for (const action of ["remove_music", "remove_event"]) {
+      const res = await resolve(r.id, action);
+      expect([res.statusCode, res.json().code], action).toEqual([404, "EVENT_NOT_FOUND"]);
     }
+    expect(await relayRow(theirs)).toBeDefined();
+    await resolve(r.id, "suspend_pubkey");
+    expect(await suspended()).toEqual([[MARCUS.pubkey, "suspended"]]);
   });
 
   it("dismissing them all closes what is about the author", async () => {
@@ -777,11 +892,12 @@ describe("a report that names somebody else as the author", () => {
     expect(await suspended()).toEqual([[SAGE.pubkey, "suspended"]]);
   });
 
-  it("never takes a message's sender from the key that signed its wrap", async () => {
-    // Stored like any event, and signed by a key made for this one message.
+  // Whatever the report calls it: a wrap is stored like any event.
+  it.each(["dm", "event"] as const)("never takes a message's sender from the key that signed its wrap (reported as %s)", async (targetType) => {
+    // Signed by a key made for this one message.
     const wrap = finalizeEvent({ kind: 1059, created_at: Math.floor(Date.now() / 1000), tags: [["p", LUNA.pubkey]], content: "" }, MARCUS.secretKey);
     await insertRelayEvent(wrap);
-    const r = await misnamed({ targetType: "dm", targetEventId: wrap.id, targetKind: 1059 });
+    const r = await misnamed({ targetType, targetEventId: wrap.id, targetKind: 1059 });
 
     const { report, target } = await shown(r.id);
     expect(target.profile).toMatchObject({ pubkey: SAGE.pubkey });

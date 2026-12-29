@@ -6,6 +6,7 @@ import { cachedProfiles } from "../db/schema/profiles.js";
 import { config } from "../config.js";
 import { nanoid } from "../lib/id.js";
 import { parseCoordinate, type ReportInput } from "../lib/reports/reportInput.js";
+import { reportIsAbout } from "../lib/reports/reportAbout.js";
 import {
   getEventByCoordinate,
   getRelayEvent,
@@ -74,7 +75,8 @@ export interface ReportDTO {
   targetEventId?: string;
   targetCoordinate?: string;
   /** The account the report is about: the author of the reported post where
-   *  this server holds it, else the account the reporter named. */
+   *  this server has one on record (`postsOf`), else the account the reporter
+   *  named. */
   targetPubkey?: string;
   /** The account the reporter named, when the post is somebody else's. */
   namedPubkey?: string;
@@ -133,8 +135,8 @@ export interface TargetAccountDTO {
 }
 
 /** Did its author, or a moderator of its space, delete this event? An id
- *  counts only together with the author the report names: anyone can ask to
- *  delete one that was never theirs. */
+ *  counts only together with its author (the one on record, else the one the
+ *  report names): anyone can ask to delete one that was never theirs. */
 async function wasDeleted(eventId: string, author: string | null): Promise<boolean> {
   if (!author) return false;
   const rows = (await db.execute(
@@ -145,57 +147,96 @@ async function wasDeleted(eventId: string, author: string | null): Promise<boole
 
 const values = (list: readonly string[]) => sql.join(list.map((v) => sql`${v}`), sql`, `);
 
+/** A gift wrap. It is signed by a throwaway key, so its "author" is nobody. */
+const KIND_GIFT_WRAP = 1059;
+
+/** What a report names, as far as this server's own record goes. */
+interface ReportedPost {
+  /** Whose post it is. Absent when the post was never here. */
+  author?: string;
+  /** The report's address, when it counts (see `postsOf`). */
+  coordinate: string | null;
+}
+
+type NamedPost = Pick<ReportRow, "id" | "targetType" | "targetEventId" | "targetCoordinate" | "authorPubkey">;
+
 /**
- * Whose post each report is about, by this server's own record: the author of
- * the stored event, or of the copy that was kept when it was taken down. The
- * account in a report is its reporter's word, and anyone can report a
- * spammer's post and name a rival as its author. What is shown to a reviewer,
- * and what a reviewer's action lands on, goes by this first.
+ * Whose post each report is about, by this server's own record. The account in
+ * a report is its reporter's word, and anyone can report a spammer's post and
+ * name a rival as its author. What is shown to a reviewer, and what a
+ * reviewer's action lands on, goes by this first.
  *
- * A report is missing from the answer when this server never had its post, and
- * when it is about a message: a gift wrap is signed by a throwaway key. Looked
- * up in the order `detail` shows a post: by id, by address, then the kept copy.
+ * The record, strongest first:
+ *  1. the stored event with the reported id;
+ *  2. the copy that was kept when that event was taken down;
+ *  3. the author that was on record the last time the report was looked at
+ *     (`author_pubkey`): a post can be deleted between the moment a reviewer
+ *     sees it and the moment they act;
+ *  4. an event stored at the reported address.
+ *
+ * An id and an address in one report are meant to name the same post. Where
+ * 1 to 3 give an author and the address is somebody else's, the address is the
+ * reporter's word again and does not count: `coordinate` is null, and nothing
+ * may be shown or removed by it.
+ *
+ * No author for a post this server never had, and none for a message.
  */
-async function postAuthors(rows: readonly ReportRow[]): Promise<Map<string, string>> {
+async function postsOf(rows: readonly NamedPost[]): Promise<Map<string, ReportedPost>> {
+  const out = new Map<string, ReportedPost>();
   const posts = rows.filter((r) => r.targetType !== "dm" && (r.targetEventId || r.targetCoordinate));
-  const authors = new Map<string, string>();
-  if (posts.length === 0) return authors;
+  for (const r of rows) out.set(r.id, { coordinate: r.targetCoordinate });
+  if (posts.length === 0) return out;
 
   type Found = Array<{ id: string; pubkey: string }>;
   const ids = [...new Set(posts.map((r) => r.targetEventId).filter((id): id is string => !!id))];
   const [stored, kept] = ids.length
     ? ((await Promise.all([
-        db.execute(sql`SELECT id, pubkey FROM relay.events WHERE id IN (${values(ids)})`),
-        db.execute(sql`SELECT event_id AS id, pubkey FROM relay.tombstones WHERE event_id IN (${values(ids)})`),
+        db.execute(sql`SELECT id, pubkey FROM relay.events WHERE id IN (${values(ids)}) AND kind <> ${KIND_GIFT_WRAP}`),
+        db.execute(
+          sql`SELECT event_id AS id, pubkey FROM relay.tombstones
+              WHERE event_id IN (${values(ids)}) AND kind IS DISTINCT FROM ${KIND_GIFT_WRAP}`,
+        ),
       ])) as unknown as [Found, Found])
     : [[], []];
   const storedBy = new Map(stored.map((e) => [e.id, e.pubkey]));
   const keptBy = new Map(kept.map((e) => [e.id, e.pubkey]));
 
+  const read = posts.map((r) => {
+    const known =
+      (r.targetEventId ? (storedBy.get(r.targetEventId) ?? keptBy.get(r.targetEventId)) : undefined) ??
+      r.authorPubkey ??
+      undefined;
+    const named = r.targetCoordinate ? parseCoordinate(r.targetCoordinate) : null;
+    const address = named && (!known || named.pubkey === known) ? named : null;
+    return { r, known, address };
+  });
+
   // An address names its author, but only an event stored there makes it this
   // server's record and not the reporter's.
-  const addressOf = (r: ReportRow) =>
-    r.targetCoordinate && !(r.targetEventId && storedBy.has(r.targetEventId)) ? parseCoordinate(r.targetCoordinate) : null;
-  const addresses = posts.map(addressOf).filter((a): a is NonNullable<typeof a> => a !== null);
-  const held = addresses.length
+  const asked = read.filter((p) => !p.known && p.address).map((p) => p.address!);
+  const held = asked.length
     ? ((await db.execute(
         sql`SELECT DISTINCT kind, pubkey, d_tag FROM relay.events
             WHERE (pubkey, kind, d_tag) IN (${sql.join(
-              addresses.map((a) => sql`(${a.pubkey}, ${a.kind}::int, ${a.d})`),
+              asked.map((a) => sql`(${a.pubkey}, ${a.kind}::int, ${a.d})`),
               sql`, `,
             )})`,
       )) as unknown as Array<{ kind: number; pubkey: string; d_tag: string }>)
     : [];
   const heldAt = new Set(held.map((e) => `${e.kind}:${e.pubkey}:${e.d_tag}`));
 
-  for (const r of posts) {
-    const address = addressOf(r);
+  for (const { r, known, address } of read) {
     const author =
-      (r.targetEventId ? storedBy.get(r.targetEventId) : undefined) ??
-      (address && heldAt.has(`${address.kind}:${address.pubkey}:${address.d}`) ? address.pubkey : undefined) ??
-      (r.targetEventId ? keptBy.get(r.targetEventId) : undefined);
-    if (author) authors.set(r.id, author);
+      known ?? (address && heldAt.has(`${address.kind}:${address.pubkey}:${address.d}`) ? address.pubkey : undefined);
+    out.set(r.id, { ...(author ? { author } : {}), coordinate: address ? r.targetCoordinate : null });
   }
+  return out;
+}
+
+/** The authors alone, for the wire shape. */
+async function postAuthors(rows: readonly ReportRow[]): Promise<Map<string, string>> {
+  const authors = new Map<string, string>();
+  for (const [id, post] of await postsOf(rows)) if (post.author) authors.set(id, post.author);
   return authors;
 }
 
@@ -392,6 +433,9 @@ export const reportService = {
         : answered
           ? { status: "actioned" as const, resolution: ALREADY_ANSWERED_RESOLUTION, ...bySystem }
           : {};
+    // Whose post it is, asked while the post is here to ask (postsOf).
+    const asFiled = { id: "", authorPubkey: null, ...input };
+    const author = (await postsOf([asFiled])).get(asFiled.id)?.author ?? null;
     const inserted = await db
       .insert(reports)
       .values({
@@ -403,6 +447,7 @@ export const reportService = {
         targetEventId: input.targetEventId,
         targetCoordinate: input.targetCoordinate,
         targetPubkey: input.targetPubkey,
+        authorPubkey: author,
         targetKind: input.targetKind,
         targetContext: input.targetContext,
         category: input.category,
@@ -492,7 +537,7 @@ export const reportService = {
   async list(opts: { status: ReportStatus; target?: string; cursor?: string; limit?: number }) {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
     const conditions = [eq(reports.status, opts.status)];
-    if (opts.target) conditions.push(eq(reports.targetPubkey, opts.target));
+    if (opts.target) conditions.push(reportIsAbout(opts.target));
     const after = opts.cursor ? decodeCursor(opts.cursor) : null;
     if (opts.cursor && !after) return null;
     if (after) {
@@ -521,11 +566,12 @@ export const reportService = {
   async detail(row: ReportRow): Promise<{ report: ReportDTO; target: Record<string, unknown>; reporter?: ReporterDTO }> {
     let event: RelayEventRow | null = null;
     let presence: PostPresence | undefined;
-    // Whose post it is, before the reporter's word for it (postAuthors).
-    let author = (await postAuthors([row])).get(row.id) ?? null;
+    // Whose post it is, before the reporter's word for it (postsOf).
+    const post = (await postsOf([row])).get(row.id);
+    let author = post?.author ?? null;
     if (row.targetType !== "dm" && (row.targetEventId || row.targetCoordinate)) {
       if (row.targetEventId) event = await getRelayEvent(row.targetEventId);
-      if (!event && row.targetCoordinate) event = await getEventByCoordinate(row.targetCoordinate);
+      if (!event && post?.coordinate) event = await getEventByCoordinate(post.coordinate);
       presence = event ? "here" : "absent";
       if (!event && row.targetEventId) {
         const tomb = await getTombstone(row.targetEventId);
@@ -537,7 +583,11 @@ export const reportService = {
         }
       }
       // The profile beside a post is its author's, whatever was read a moment before.
-      if (event) author = event.pubkey;
+      if (event && event.kind !== KIND_GIFT_WRAP) author = event.pubkey;
+    }
+    // Kept for the action that follows: the post may be gone by then.
+    if (author && author !== row.authorPubkey) {
+      await db.update(reports).set({ authorPubkey: author }).where(eq(reports.id, row.id));
     }
 
     const pubkey = author ?? row.targetPubkey ?? null;
@@ -562,7 +612,7 @@ export const reportService = {
     // same event / coordinate) in the window.
     const since = sql`NOW() - make_interval(days => ${PRIOR_WINDOW_DAYS})`;
     const sameTarget = pubkey
-      ? sql`target_pubkey = ${pubkey}`
+      ? reportIsAbout(pubkey)
       : row.targetEventId
         ? sql`target_event_id = ${row.targetEventId}`
         : row.targetCoordinate
@@ -613,7 +663,8 @@ export const reportService = {
    * remove_* / suspend_pubkey / shadow_pubkey also close the other open reports
    * they answer, with the same resolution. `opts.all` does the same for a
    * dismissal: every open report about that account (or that post, when the
-   * report names no account).
+   * report is about no account). "That account" is the one `postsOf` finds,
+   * the same as `detail` shows.
    */
   async resolve(
     id: string,
@@ -635,10 +686,12 @@ export const reportService = {
     }
 
     const ctx: ActionContext = { actor, reportId: row.id, note: note ?? null };
-    // The account this is about: the post's author where this server has the
-    // post, the reporter's word only where it doesn't. The same as `detail`
-    // shows, so an action lands on the account the reviewer was looking at.
-    const account = (await postAuthors([row])).get(row.id) ?? row.targetPubkey;
+    // The account this is about: the post's author by this server's record,
+    // the reporter's word only for a post that was never here. `detail` reads
+    // the same record and keeps what it found, so an action lands on the
+    // account the reviewer was shown, also when the post has gone since.
+    const post = (await postsOf([row])).get(row.id);
+    const account = post?.author ?? row.targetPubkey;
     const detail: Record<string, unknown> = {};
     let siblingScope: ReturnType<typeof sql> | null = null;
     let siblings = 0;
@@ -648,7 +701,7 @@ export const reportService = {
       case "escalate":
         if (opts.all && action === "dismiss") {
           siblingScope = account
-            ? sql`target_pubkey = ${account}`
+            ? reportIsAbout(account)
             : row.targetEventId
               ? sql`target_event_id = ${row.targetEventId}`
               : row.targetCoordinate
@@ -661,7 +714,9 @@ export const reportService = {
         if (!["event", "track", "album"].includes(row.targetType) || (!row.targetEventId && !row.targetCoordinate)) {
           return { ok: false, status: 400, code: "TARGET_NOT_REMOVABLE", error: "This report does not name a removable event" };
         }
-        const target = { eventId: row.targetEventId, coordinate: row.targetCoordinate };
+        // An address that names somebody else's post than the id does is not
+        // followed: it would remove what no reviewer was shown.
+        const target = { eventId: row.targetEventId, coordinate: post?.coordinate ?? null };
         const result = action === "remove_music" ? await removeMusic(target, ctx) : await removeEvent(target, ctx);
         if (!result.ok) {
           return result.code === "NOT_MUSIC"
@@ -673,9 +728,10 @@ export const reportService = {
         const byId = ids.length
           ? sql`target_event_id IN (${sql.join(ids.map((v) => sql`${v}`), sql`, `)})`
           : sql`FALSE`;
-        siblingScope = row.targetCoordinate
-          ? sql`(${byId} OR target_coordinate = ${row.targetCoordinate})`
-          : byId;
+        // The other reports this answers: of the same event, and of the
+        // address that was removed (the report's own, when it was gone already).
+        const address = result.coordinate === undefined ? target.coordinate : result.coordinate;
+        siblingScope = address ? sql`(${byId} OR target_coordinate = ${address})` : byId;
         break;
       }
       case "suspend_pubkey":

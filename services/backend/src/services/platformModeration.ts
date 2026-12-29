@@ -6,6 +6,7 @@ import { config } from "../config.js";
 import { nanoid } from "../lib/id.js";
 import { dropEventDoc } from "./eventSearchIndex.js";
 import { parseCoordinate } from "../lib/reports/reportInput.js";
+import { reportIsAbout, reportIsAboutNobody } from "../lib/reports/reportAbout.js";
 import { musicService } from "./musicService.js";
 import { suspensionService, type SuspensionMode } from "./suspensionService.js";
 import { voiceModeration } from "./voiceModeration.js";
@@ -180,8 +181,22 @@ async function purgeEventBlobs(row: RelayEventRow, ctx: ActionContext): Promise<
 }
 
 export type RemoveResult =
-  | { ok: true; removed: string[]; pubkey: string; music: boolean }
+  | {
+      ok: true;
+      removed: string[];
+      pubkey: string;
+      music: boolean;
+      /** The address of what was removed, null when it has none. Left out when
+       *  nothing was removed now (it was taken down before). */
+      coordinate?: string | null;
+    }
   | { ok: false; code: "EVENT_NOT_FOUND" | "NOT_MUSIC" };
+
+/** `kind:pubkey:d` of an addressable event, null for any other. */
+function addressOf(row: RelayEventRow): string | null {
+  if (row.kind < 30000 || row.kind >= 40000) return null;
+  return `${row.kind}:${row.pubkey}:${row.tags.find((t) => t[0] === "d")?.[1] ?? ""}`;
+}
 
 /**
  * Remove one event. A track / album is routed to `removeMusic` so its blobs go
@@ -197,10 +212,7 @@ export async function removeEvent(target: { eventId?: string | null; coordinate?
     }
     return { ok: false, code: "EVENT_NOT_FOUND" };
   }
-  if (MUSIC_KINDS.has(row.kind)) {
-    const d = row.tags.find((t) => t[0] === "d")?.[1] ?? "";
-    return removeMusic({ coordinate: `${row.kind}:${row.pubkey}:${d}` }, ctx);
-  }
+  if (MUSIC_KINDS.has(row.kind)) return removeMusic({ coordinate: addressOf(row) }, ctx);
 
   // Tombstone first, so the relay refuses a re-publish during the delete.
   await tombstone(row, ctx);
@@ -218,24 +230,26 @@ export async function removeEvent(target: { eventId?: string | null; coordinate?
     blobs: blobsPurged.length > 0 ? blobsPurged : undefined,
     note: ctx.note ?? undefined,
   });
-  return { ok: true, removed: [row.id], pubkey: row.pubkey, music: false };
+  return { ok: true, removed: [row.id], pubkey: row.pubkey, music: false, coordinate: addressOf(row) };
 }
 
-/** Remove a track / album (every stored version at the coordinate). */
+/**
+ * Remove a track / album (every stored version at the coordinate). Like
+ * `removeEvent`, the stored event with the given id decides what that is, and
+ * the coordinate only when no such event is here: the two come from a report,
+ * and a report can name one person's event and another's address.
+ */
 export async function removeMusic(
   target: { eventId?: string | null; coordinate?: string | null },
   ctx: ActionContext,
 ): Promise<RemoveResult> {
-  let coordinate = target.coordinate ?? null;
-  if (!coordinate && target.eventId) {
+  let coordinate: string | null = null;
+  if (target.eventId) {
     const row = await getRelayEvent(target.eventId);
-    if (row && MUSIC_KINDS.has(row.kind)) {
-      const d = row.tags.find((t) => t[0] === "d")?.[1] ?? "";
-      coordinate = `${row.kind}:${row.pubkey}:${d}`;
-    } else if (row) {
-      return { ok: false, code: "NOT_MUSIC" };
-    }
+    if (row && MUSIC_KINDS.has(row.kind)) coordinate = addressOf(row);
+    else if (row) return { ok: false, code: "NOT_MUSIC" };
   }
+  coordinate ??= target.coordinate ?? null;
   const c = coordinate ? parseCoordinate(coordinate) : null;
   if (!c) {
     const tomb = target.eventId ? await getTombstone(target.eventId) : null;
@@ -262,7 +276,8 @@ export async function removeMusic(
     eventIds: rows.map((r) => r.id),
     note: ctx.note ?? undefined,
   });
-  return { ok: true, removed: rows.map((r) => r.id), pubkey: c.pubkey, music: true };
+  const removed = `${c.kind}:${c.pubkey}:${c.d}`;
+  return { ok: true, removed: rows.map((r) => r.id), pubkey: c.pubkey, music: true, coordinate: removed };
 }
 
 export type SuspendResult = { ok: true; closedReports: number } | { ok: false; code: "TARGET_IS_ADMIN" };
@@ -313,8 +328,8 @@ async function closeOpenReportsAbout(pubkey: string, mode: SuspensionMode, ctx: 
             resolved_by = ${ctx.actor}, resolved_at = NOW(),
             resolution_note = ${ctx.reportId ? `via report ${ctx.reportId}` : "the account was actioned"}
         WHERE status = 'open' AND id <> ${ctx.reportId ?? ""}
-          AND (target_pubkey = ${pubkey}
-               OR (target_pubkey IS NULL
+          AND (${reportIsAbout(pubkey)}
+               OR (${reportIsAboutNobody}
                    AND (split_part(COALESCE(target_coordinate, ''), ':', 2) = ${pubkey}
                         OR target_event_id IN (SELECT id FROM relay.events WHERE pubkey = ${pubkey}))))
         RETURNING id`,
