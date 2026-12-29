@@ -142,8 +142,11 @@ describe("the invite of someone who is banned", () => {
     expect((await redeem(someoneElses)).statusCode).toBe(200);
   });
 
-  it("can still be revoked by whoever has its code", async () => {
+  it("can still be revoked by whoever may, and isn't there for anyone else", async () => {
+    // An invite that works says "not allowed" to someone who may not revoke it.
+    expect(answer(await call("DELETE", `/invites/${theirs}`, SAGE))).toEqual([403, "FORBIDDEN"]);
     await ban(MARCUS);
+    for (const who of [SAGE, JAYDEE]) expect(answer(await call("DELETE", `/invites/${theirs}`, who))).toEqual(GONE);
     expect((await call("DELETE", `/invites/${theirs}`, LUNA)).statusCode).toBe(200);
     await call("DELETE", `/spaces/${SPACE}/moderation/bans/${MARCUS.pubkey}`, LUNA);
     expect(answer(await redeem(theirs))).toEqual(GONE);

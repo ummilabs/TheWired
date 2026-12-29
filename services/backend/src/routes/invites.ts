@@ -106,12 +106,13 @@ function inviteUnavailable(
 }
 
 /** `inviteUnavailable`, with the standing of whoever made the invite looked up.
- *  Both the preview and the redeem ask this, so they refuse alike. */
+ *  Both the preview and the redeem ask this, so they refuse alike. The ban is
+ *  looked up for a revoked invite too: the two cost the same to answer. */
 async function unavailableNow(
   invite: InviteRow | undefined,
   opts: { exhaustedIfAvailable?: boolean } = {},
 ): Promise<Refusal | null> {
-  const banned = !!invite && !invite.revoked && (await makerBanned(invite));
+  const banned = !!invite && (await makerBanned(invite));
   return inviteUnavailable(invite, { ...opts, makerBanned: banned });
 }
 
@@ -374,11 +375,9 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     const pubkey = (request as any).pubkey as string | undefined;
     if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
 
-    // Unknown or already-revoked code → 404 (no longer a silent success).
+    // Unknown code → 404 (no longer a silent success).
     const [invite] = await db.select().from(invites).where(eq(invites.code, id)).limit(1);
-    if (!invite || invite.revoked) {
-      return reply.status(404).send({ error: "Invite not found", code: "NOT_FOUND" });
-    }
+    if (!invite) return reply.status(NOT_FOUND.status).send(NOT_FOUND.body);
 
     // Authorize: the creator of the space, the invite's own creator, or a member
     // holding MANAGE_INVITES on that space.
@@ -389,6 +388,11 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     if (!authorized) {
       authorized = (await permissionService.check(invite.spaceId, pubkey, "MANAGE_INVITES")).allowed;
     }
+    // One that was revoked isn't there. Nor, to someone who may not revoke it,
+    // is the invite of a banned person, as in the preview: "not allowed" would
+    // say that it exists. Both are answered after the same lookups.
+    const banned = await makerBanned(invite);
+    if (invite.revoked || (!authorized && banned)) return reply.status(NOT_FOUND.status).send(NOT_FOUND.body);
     if (!authorized) {
       return reply.status(403).send({ error: "Not allowed to revoke this invite", code: "FORBIDDEN" });
     }
