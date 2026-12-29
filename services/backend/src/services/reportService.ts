@@ -6,17 +6,17 @@ import { cachedProfiles } from "../db/schema/profiles.js";
 import { config } from "../config.js";
 import { nanoid } from "../lib/id.js";
 import { parseCoordinate, type ReportInput } from "../lib/reports/reportInput.js";
-import { reportIsAbout, reportIsAboutAddress } from "../lib/reports/reportAbout.js";
+import { reportIsAbout, reportIsAboutAddress, reportIsAboutNobody } from "../lib/reports/reportAbout.js";
 import {
   addressOf,
   getEventByCoordinate,
   getRelayEvent,
-  getTombstone,
   isThePost,
   logPlatformAudit,
   removeEvent,
   removeMusic,
   suspendPubkey,
+  takenDown,
   type ActionContext,
   type RelayEventRow,
 } from "./platformModeration.js";
@@ -282,6 +282,26 @@ async function decide(rows: readonly ReportRow[]): Promise<Map<string, ReportedP
   return out;
 }
 
+/** How many reports from before `decide` kept its answer are asked in one go. */
+const BACKLOG_BATCH = 500;
+
+/**
+ * Ask for every open report that has not been asked about yet. What is matched
+ * across reports (the queue for one account, the count of earlier reports, a
+ * dismissal of all, what a suspension or a removal answers) reads the kept
+ * answer of each row, and for a row without one that would be its reporter's
+ * word. Nothing to do once the reports from before are through: a new one is
+ * decided as it comes in.
+ */
+async function decideBacklog(): Promise<void> {
+  const waiting = await db
+    .select()
+    .from(reports)
+    .where(and(eq(reports.status, "open"), isNull(reports.postCheckedAt)))
+    .limit(BACKLOG_BATCH);
+  if (waiting.length > 0) await decide(waiting);
+}
+
 /** The account a report is about: the post's author, else the reporter's word. */
 const accountOf = (row: ReportRow, post: ReportedPost | undefined) => post?.author ?? row.targetPubkey;
 
@@ -541,6 +561,7 @@ export const reportService = {
     const foreign: string[] = [];
     const answered: string[] = [];
     let closed = 0;
+    await decideBacklog();
     const posts = await decide(open);
     for (const row of open) {
       const input = rowToInput(row);
@@ -582,6 +603,7 @@ export const reportService = {
   /** Newest first, keyset-paginated. */
   async list(opts: { status: ReportStatus; target?: string; cursor?: string; limit?: number }) {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
+    await decideBacklog();
     const conditions = [eq(reports.status, opts.status)];
     if (opts.target) conditions.push(reportIsAbout(opts.target));
     const after = opts.cursor ? decodeCursor(opts.cursor) : null;
@@ -614,6 +636,7 @@ export const reportService = {
     let presence: PostPresence | undefined;
     // What it is about, by this server's record and as it was kept (decide).
     // An event that is not that post is not shown as it, whatever its id.
+    await decideBacklog();
     const post = (await decide([row])).get(row.id) ?? NO_POST;
     if (row.targetType !== "dm" && (row.targetEventId || row.targetCoordinate)) {
       const byId = row.targetEventId ? await getRelayEvent(row.targetEventId) : null;
@@ -621,10 +644,10 @@ export const reportService = {
       if (!event && post.coordinate) event = await getEventByCoordinate(post.coordinate);
       presence = event ? "here" : "absent";
       if (!event && row.targetEventId) {
-        const tomb = await getTombstone(row.targetEventId);
-        if (tomb && !tomb.restored && tomb.pubkey === post.author) {
+        const kept = await takenDown(row.targetEventId, post);
+        if (kept) {
           presence = "removed";
-          event = tomb.event;
+          event = kept.event;
         } else if (await wasDeleted(row.targetEventId, accountOf(row, post))) {
           presence = "deleted";
         }
@@ -703,9 +726,10 @@ export const reportService = {
    *  - `resolution` echoes the last action string.
    * remove_* / suspend_pubkey / shadow_pubkey also close the other open reports
    * they answer, with the same resolution. `opts.all` does the same for a
-   * dismissal: every open report about that account (or that post, when the
-   * report is about no account). "That account" and "that post" are what
-   * `decide` kept, the same as `detail` shows.
+   * dismissal: every open report about that account, or, when the report is
+   * about no account, the others about none that name the same thing. "That
+   * account" and "that post" are what `decide` kept, the same as `detail`
+   * shows.
    */
   async resolve(
     id: string,
@@ -717,6 +741,7 @@ export const reportService = {
     | { ok: true; report: ReportRow; siblings: number; detail?: Record<string, unknown> }
     | { ok: false; status: number; code: string; error: string }
   > {
+    await decideBacklog();
     const row = await this.get(id);
     if (!row) return { ok: false, status: 404, code: "NOT_FOUND", error: "Report not found" };
     if (row.status === "dismissed") {
@@ -741,13 +766,14 @@ export const reportService = {
       case "dismiss":
       case "escalate":
         if (opts.all && action === "dismiss") {
-          siblingScope = account
-            ? reportIsAbout(account)
-            : row.targetEventId
-              ? sql`target_event_id = ${row.targetEventId}`
-              : row.targetCoordinate
-                ? sql`target_coordinate = ${row.targetCoordinate}`
-                : null;
+          // About no account: the others that are about none either and name
+          // the same thing. One that is about a post found here is somebody's.
+          const sameThing = row.targetEventId
+            ? sql`target_event_id = ${row.targetEventId}`
+            : row.targetCoordinate
+              ? sql`target_coordinate = ${row.targetCoordinate}`
+              : null;
+          siblingScope = account ? reportIsAbout(account) : sameThing && sql`(${reportIsAboutNobody} AND ${sameThing})`;
         }
         break;
       case "remove_event":
@@ -765,12 +791,15 @@ export const reportService = {
             : { ok: false, status: 404, code: "EVENT_NOT_FOUND", error: "The reported event is not on this relay" };
         }
         detail.removed = result.removed;
-        const ids = [row.targetEventId, ...result.removed].filter((v): v is string => !!v);
+        // The other reports this answers: of the events that were removed, and
+        // of the address that was. Not of the id this report names, unless it
+        // was that event: the id is the reporter's word, and the post may have
+        // been found by its address. When nothing was removed now, the post was
+        // taken down before, as the event with that id (`takenDown`).
+        const ids = result.removed.length > 0 ? result.removed : [row.targetEventId].filter((v): v is string => !!v);
         const byId = ids.length
           ? sql`target_event_id IN (${sql.join(ids.map((v) => sql`${v}`), sql`, `)})`
           : sql`FALSE`;
-        // The other reports this answers: of the same event, and of the
-        // address that was removed (the post's own, when it was gone already).
         const address = result.coordinate === undefined ? target.coordinate : result.coordinate;
         siblingScope = address ? sql`(${byId} OR ${reportIsAboutAddress(address)})` : byId;
         break;

@@ -411,13 +411,17 @@ Everything goes by what was kept:
   author. `namedPubkey` says whom the reporter named, when that is somebody else.
 - `suspend_pubkey`, `shadow_pubkey` and a dismissal with `all` act on that
   account, and the report is filed under it: `target` in the queue, the counts of
-  earlier reports and what a suspension answers.
+  earlier reports and what a suspension answers. A dismissal with `all` of a
+  report that is about no account closes the others that are about none and name
+  the same thing, never one that is about somebody's post.
 - Only that post is shown as the reported one: an event with the reported id that
   is somebody else's, or that sits elsewhere, is not.
 - `remove_event` and `remove_music` take down that post and nothing else, not
-  another post of the same author either. When it is gone they answer 404
-  `EVENT_NOT_FOUND`. The other reports they answer are those of the same event
-  and those about the same address.
+  another post of the same author either. When its author has deleted it they
+  answer 404 `EVENT_NOT_FOUND`; one that was taken down before is answered as
+  done. The other reports they answer are those of the events that were removed
+  and those about the same address, not every report that carries the id or the
+  address.
 
 The reporter's word decides only where this server had no such post when the
 report came in, and for a message: a wrap is signed by a key made for that one
@@ -425,8 +429,8 @@ message, whatever the report calls it. Such a report stays about the account it
 names. A post that arrives later is not shown under it and cannot be removed
 through it; a new report of that post is about its author.
 
-A report from before this was kept is asked the first time it is listed, opened
-or acted on.
+Reports from before this was kept are asked, all that are open, the first time
+the queue is listed or any report is opened or acted on.
 
 `pnpm reports triage` lists the open reports today's rules would not keep;
 `--apply` closes them.

@@ -224,10 +224,26 @@ export function isThePost(
 
 const NOT_FOUND = { ok: false, code: "EVENT_NOT_FOUND" } as const;
 
+/**
+ * The takedown of this post, when the event with that id was taken down, is
+ * still down, and is the post that is meant: not another post of the same
+ * author that happens to carry the id a report named. A copy that was kept
+ * without its event can't say where it sat, so it counts only for a post that
+ * has no address.
+ */
+export async function takenDown(
+  eventId: string | null | undefined,
+  post: { author: string | null; coordinate?: string | null },
+): Promise<{ event: RelayEventRow | null } | null> {
+  const tomb = eventId ? await getTombstone(eventId) : null;
+  if (!tomb || tomb.restored || !post.author || tomb.pubkey !== post.author) return null;
+  const same = tomb.event ? isThePost(tomb.event, post) : (post.coordinate ?? null) === null;
+  return same ? { event: tomb.event } : null;
+}
+
 /** Taken down before, and still down: asking again removes nothing and is no error. */
 async function removedBefore(target: RemoveTarget): Promise<boolean> {
-  const tomb = target.eventId ? await getTombstone(target.eventId) : null;
-  return !!tomb && !tomb.restored && tomb.pubkey === target.author;
+  return (await takenDown(target.eventId, target)) !== null;
 }
 
 /**
@@ -291,9 +307,10 @@ export async function removeMusic(target: RemoveTarget, ctx: ActionContext): Pro
   if (!MUSIC_KINDS.has(c.kind)) return { ok: false, code: "NOT_MUSIC" };
 
   const rows = (await db.execute(
+    // By the column, as everything else finds a release. `tags @> [["d", x]]`
+    // compares each tag as a set, so a release named "d" matched them all.
     sql`SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events
-        WHERE kind = ${c.kind} AND pubkey = ${c.pubkey}
-          AND tags @> ${JSON.stringify([["d", c.d]])}::jsonb`,
+        WHERE kind = ${c.kind} AND pubkey = ${c.pubkey} AND d_tag = ${c.d}`,
   )) as unknown as RelayEventRow[];
   if (rows.length === 0) return goneAlready();
   for (const row of rows) await tombstone({ ...row, created_at: Number(row.created_at) }, ctx);

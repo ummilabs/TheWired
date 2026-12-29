@@ -917,6 +917,81 @@ describe("a report that names somebody else as the author", () => {
     expect(await relayRow(lunas.id)).toBeDefined();
   });
 
+  // Which other reports an action answers. Closing one unread is how a report gets lost.
+  it("does not answer the reports of a post it only named beside the release it removed", async () => {
+    // LUNA's release is here. The post of MARCUS's that the report names by id is not, yet.
+    const release = await rivalRelease();
+    const spam = note("the post people will report");
+    const r = await file({ reporterPubkey: REPORTER, targetType: "track", targetEventId: spam.id, targetCoordinate: rivalAddress, targetKind: 31683, targetPubkey: LUNA.pubkey });
+    await insertRelayEvent(spam);
+    const honest = await file({ reporterPubkey: SAGE.pubkey, targetEventId: spam.id });
+
+    const res = await resolve(r.id, "remove_music");
+    expect(res.statusCode).toBe(200);
+    expect(await relayRow(release)).toBeUndefined();
+    expect(res.json().data.closedSiblings).toBe(0);
+    expect((await db.select().from(reports).where(eq(reports.id, honest.id)))[0].status).toBe("open");
+    expect(await relayRow(spam.id)).toBeDefined();
+  });
+
+  it("dismissing all of a report about nobody leaves the reports about somebody's post", async () => {
+    const late = note("reported before it was here");
+    const aboutNobody = await file({ reporterPubkey: REPORTER, targetEventId: late.id, targetPubkey: null });
+    const alsoNobody = await file({ reporterPubkey: DECKARD.pubkey, targetEventId: late.id, targetPubkey: null });
+    await insertRelayEvent(late);
+    const honest = await file({ reporterPubkey: SAGE.pubkey, targetEventId: late.id });
+
+    const res = await server.inject({ method: "POST", url: `/admin/reports/${aboutNobody.id}/resolve`, headers: asAdmin, payload: { action: "dismiss", all: true } });
+    expect(res.json().data.closedSiblings).toBe(1);
+    const status = new Map((await db.select().from(reports)).map((row) => [row.id, row.status]));
+    expect([status.get(alsoNobody.id), status.get(honest.id)]).toEqual(["dismissed", "open"]);
+  });
+
+  it("does not take another post of the author's that was taken down for the release it is about", async () => {
+    // Found by its address. The id beside it is another post of MARCUS's, which arrives and is taken down.
+    const release = await insertMusicEvent({ kind: 31683, pubkey: MARCUS.pubkey, slug: TRACK });
+    const other = note("another post of his");
+    const r = await file({ reporterPubkey: REPORTER, targetType: "track", targetEventId: other.id, targetCoordinate: address, targetKind: 31683 });
+    await insertRelayEvent(other);
+    const aboutOther = await file({ reporterPubkey: SAGE.pubkey, targetEventId: other.id });
+    expect((await resolve(aboutOther.id, "remove_event")).statusCode).toBe(200);
+    // And the release is gone by its author's own hand.
+    await db.execute(sql`DELETE FROM relay.events WHERE id = ${release}`);
+
+    const { target } = await shown(r.id);
+    expect(target).not.toHaveProperty("event");
+    expect(target.presence).toBe("absent");
+    const res = await resolve(r.id, "remove_music");
+    expect([res.statusCode, res.json().code]).toEqual([404, "EVENT_NOT_FOUND"]);
+  });
+
+  it("takes down the one release, also when its name is a single letter that every release carries", async () => {
+    // Each release has a tag ["d", <name>], and this one is named "d".
+    const named = await insertMusicEvent({ kind: 31683, pubkey: MARCUS.pubkey, slug: "d" });
+    const other = await insertMusicEvent({ kind: 31683, pubkey: MARCUS.pubkey, slug: TRACK });
+    const r = await file({ reporterPubkey: REPORTER, targetType: "track", targetCoordinate: `31683:${MARCUS.pubkey}:d`, targetKind: 31683 });
+
+    expect((await resolve(r.id, "remove_music")).statusCode).toBe(200);
+    expect(await relayRow(named)).toBeUndefined();
+    expect(await relayRow(other)).toBeDefined();
+    const down = (await db.execute(sql`SELECT event_id FROM relay.tombstones`)) as unknown as Array<{ event_id: string }>;
+    expect(down.map((t) => t.event_id)).toEqual([named]);
+  });
+
+  it("asks for every open report from before, ahead of what is matched across them", async () => {
+    // Two posts of MARCUS's, both reported under SAGE's name before authors were kept.
+    const [one, two] = [note("coin one, long ago"), note("coin two, long ago")];
+    for (const ev of [one, two]) await insertRelayEvent(ev);
+    const first = await misnamed({ targetEventId: one.id });
+    const second = await misnamed({ reporterPubkey: REPORTER, targetEventId: two.id });
+    await db.update(reports).set({ authorPubkey: null, postCoordinate: null, postCheckedAt: null });
+
+    // Nobody opened the second one. The suspension answers it all the same.
+    expect((await resolve(first.id, "suspend_pubkey")).json().data.closedSiblings).toBe(1);
+    expect(await suspended()).toEqual([[MARCUS.pubkey, "suspended"]]);
+    expect((await db.select().from(reports).where(eq(reports.id, second.id)))[0]).toMatchObject({ status: "actioned", authorPubkey: MARCUS.pubkey });
+  });
+
   it("is not answered in advance by the suspension of the account it only names", async () => {
     const gone = await takenDown();
     await suspendPubkey(SAGE.pubkey, { actor: "cli:test" });
