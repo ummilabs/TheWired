@@ -388,34 +388,44 @@ For whoever judges it, `GET /admin/reports/:id` adds what this server knows:
 A space is reported by its id, and the account such a report names is always the
 creator on record here, whoever the reporter's app named.
 
-**Whose post it is.** The account in a report is the reporter's word, and anyone
-can report somebody's spam and name a rival as its author. So a report about a
-post is about the post's author by this server's own record, in this order: the
-stored event with the reported id; the copy that was kept when that event was
-taken down; the author that was on record when the report came in or was last
-opened (`app.reports.author_pubkey`); an event stored at the reported address.
-The third is there because a post can be gone by the time somebody acts on its
-report. Its author deleting it must not hand the action to the account the
-reporter named.
+**What a report is about.** The account, the event id and the address in a
+report are the reporter's word. Anyone can report somebody's spam and name a
+rival as its author, or name one person's event and another's address. So when a
+report comes in, this server's own record is asked what it is about, in this
+order: the stored event with the reported id; the copy that was kept when that
+event was taken down; an event stored at the reported address. The post found
+that way is the answer: its author (`app.reports.author_pubkey`) and its own
+address when it has one (`post_coordinate`). An address the report gives beside
+an event that was found by its id is not looked at.
 
-That account is the one the queue and `GET /admin/reports/:id` show
-(`targetPubkey`, and with it the profile, the counts and whether it is
-suspended), the one `suspend_pubkey`, `shadow_pubkey` and a dismissal with `all`
-act on, and the one the report is filed under: `target` in the queue, the counts
-of earlier reports, and what a suspension answers all go by it. `namedPubkey`
-says whom the reporter named, when that is somebody else. The reporter's word
-decides only for a post this server never had, and for a message: a wrap is
-signed by a key made for that one message, whatever the report calls it.
+The answer is asked for once and kept (`post_checked_at`). What the relay holds
+changes under a report: between a reviewer's look and their action the author
+can delete the post, and anyone can publish somebody's event that has the
+reported id. Neither moves a report to another account or another post.
 
-A report can carry an id and an address. They are meant to name one post. Where
-the record has an author for the id and the address is somebody else's, the
-address does not count: nothing is shown by it and nothing is removed by it.
-`remove_music` and `remove_event` take down the stored event with the reported
-id, and go by the address only when no such event is here. The other reports
-they answer are those of that event and of the address that was removed.
+Everything goes by what was kept:
 
-Reports from before authors were kept get theirs the first time somebody opens
-them. Until then they are filed under the account they name.
+- The account the queue and `GET /admin/reports/:id` show (`targetPubkey`, and
+  with it the profile, the counts and whether it is suspended) is the post's
+  author. `namedPubkey` says whom the reporter named, when that is somebody else.
+- `suspend_pubkey`, `shadow_pubkey` and a dismissal with `all` act on that
+  account, and the report is filed under it: `target` in the queue, the counts of
+  earlier reports and what a suspension answers.
+- Only that post is shown as the reported one: an event with the reported id that
+  is somebody else's, or that sits elsewhere, is not.
+- `remove_event` and `remove_music` take down that post and nothing else, not
+  another post of the same author either. When it is gone they answer 404
+  `EVENT_NOT_FOUND`. The other reports they answer are those of the same event
+  and those about the same address.
+
+The reporter's word decides only where this server had no such post when the
+report came in, and for a message: a wrap is signed by a key made for that one
+message, whatever the report calls it. Such a report stays about the account it
+names. A post that arrives later is not shown under it and cannot be removed
+through it; a new report of that post is about its author.
+
+A report from before this was kept is asked the first time it is listed, opened
+or acted on.
 
 `pnpm reports triage` lists the open reports today's rules would not keep;
 `--apply` closes them.

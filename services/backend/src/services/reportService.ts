@@ -1,16 +1,18 @@
 import { createHmac } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { reports, type ReportRow, type ReportStatus } from "../db/schema/reports.js";
 import { cachedProfiles } from "../db/schema/profiles.js";
 import { config } from "../config.js";
 import { nanoid } from "../lib/id.js";
 import { parseCoordinate, type ReportInput } from "../lib/reports/reportInput.js";
-import { reportIsAbout } from "../lib/reports/reportAbout.js";
+import { reportIsAbout, reportIsAboutAddress } from "../lib/reports/reportAbout.js";
 import {
+  addressOf,
   getEventByCoordinate,
   getRelayEvent,
   getTombstone,
+  isThePost,
   logPlatformAudit,
   removeEvent,
   removeMusic,
@@ -75,7 +77,7 @@ export interface ReportDTO {
   targetEventId?: string;
   targetCoordinate?: string;
   /** The account the report is about: the author of the reported post where
-   *  this server has one on record (`postsOf`), else the account the reporter
+   *  this server has one on record (`decide`), else the account the reporter
    *  named. */
   targetPubkey?: string;
   /** The account the reporter named, when the post is somebody else's. */
@@ -150,70 +152,70 @@ const values = (list: readonly string[]) => sql.join(list.map((v) => sql`${v}`),
 /** A gift wrap. It is signed by a throwaway key, so its "author" is nobody. */
 const KIND_GIFT_WRAP = 1059;
 
-/** What a report names, as far as this server's own record goes. */
+/** What a report is about, by this server's own record. */
 interface ReportedPost {
-  /** Whose post it is. Absent when the post was never here. */
-  author?: string;
-  /** The report's address, when it counts (see `postsOf`). */
+  /** Whose post it is. Null when this server had no such post. */
+  author: string | null;
+  /** The post's own address, when it has one. */
   coordinate: string | null;
 }
 
-type NamedPost = Pick<ReportRow, "id" | "targetType" | "targetEventId" | "targetCoordinate" | "authorPubkey">;
+const NO_POST: ReportedPost = { author: null, coordinate: null };
+
+type NamedPost = Pick<ReportRow, "targetType" | "targetEventId" | "targetCoordinate">;
 
 /**
- * Whose post each report is about, by this server's own record. The account in
- * a report is its reporter's word, and anyone can report a spammer's post and
- * name a rival as its author. What is shown to a reviewer, and what a
- * reviewer's action lands on, goes by this first.
- *
- * The record, strongest first:
+ * Ask this server's record what each report is about. The account, the event
+ * id and the address in a report are its reporter's word: anyone can report a
+ * spammer's post and name a rival as its author, or name one person's event
+ * and another's address. The record, strongest first:
  *  1. the stored event with the reported id;
  *  2. the copy that was kept when that event was taken down;
- *  3. the author that was on record the last time the report was looked at
- *     (`author_pubkey`): a post can be deleted between the moment a reviewer
- *     sees it and the moment they act;
- *  4. an event stored at the reported address.
+ *  3. an event stored at the reported address.
+ * The post found that way is the whole answer: its author, and its own
+ * address. An address the report gives beside an event that was found by its
+ * id is not looked at.
  *
- * An id and an address in one report are meant to name the same post. Where
- * 1 to 3 give an author and the address is somebody else's, the address is the
- * reporter's word again and does not count: `coordinate` is null, and nothing
- * may be shown or removed by it.
+ * Nothing for a post this server does not have, and nothing for a message: a
+ * gift wrap is signed by a throwaway key, whatever the report calls it.
  *
- * No author for a post this server never had, and none for a message.
+ * Call it through `decide`, which asks once for each report and keeps the
+ * answer.
  */
-async function postsOf(rows: readonly NamedPost[]): Promise<Map<string, ReportedPost>> {
-  const out = new Map<string, ReportedPost>();
-  const posts = rows.filter((r) => r.targetType !== "dm" && (r.targetEventId || r.targetCoordinate));
-  for (const r of rows) out.set(r.id, { coordinate: r.targetCoordinate });
+async function lookUpPosts<T extends NamedPost>(named: readonly T[]): Promise<Map<T, ReportedPost>> {
+  const out = new Map<T, ReportedPost>();
+  const posts = named.filter((r) => r.targetType !== "dm" && (r.targetEventId || r.targetCoordinate));
   if (posts.length === 0) return out;
 
-  type Found = Array<{ id: string; pubkey: string }>;
   const ids = [...new Set(posts.map((r) => r.targetEventId).filter((id): id is string => !!id))];
+  type Stored = Array<{ id: string; pubkey: string; kind: number; d_tag: string | null }>;
+  type Kept = Array<{ id: string; pubkey: string; kind: number; tags: string[][] | null }>;
   const [stored, kept] = ids.length
     ? ((await Promise.all([
-        db.execute(sql`SELECT id, pubkey FROM relay.events WHERE id IN (${values(ids)}) AND kind <> ${KIND_GIFT_WRAP}`),
         db.execute(
-          sql`SELECT event_id AS id, pubkey FROM relay.tombstones
-              WHERE event_id IN (${values(ids)}) AND kind IS DISTINCT FROM ${KIND_GIFT_WRAP}`,
+          sql`SELECT id, pubkey, kind, d_tag FROM relay.events WHERE id IN (${values(ids)}) AND kind <> ${KIND_GIFT_WRAP}`,
         ),
-      ])) as unknown as [Found, Found])
+        db.execute(
+          sql`SELECT event_id AS id, pubkey, kind, event -> 'tags' AS tags FROM relay.tombstones
+              WHERE event_id IN (${values(ids)}) AND kind <> ${KIND_GIFT_WRAP}`,
+        ),
+      ])) as unknown as [Stored, Kept])
     : [[], []];
-  const storedBy = new Map(stored.map((e) => [e.id, e.pubkey]));
-  const keptBy = new Map(kept.map((e) => [e.id, e.pubkey]));
-
-  const read = posts.map((r) => {
-    const known =
-      (r.targetEventId ? (storedBy.get(r.targetEventId) ?? keptBy.get(r.targetEventId)) : undefined) ??
-      r.authorPubkey ??
-      undefined;
-    const named = r.targetCoordinate ? parseCoordinate(r.targetCoordinate) : null;
-    const address = named && (!known || named.pubkey === known) ? named : null;
-    return { r, known, address };
-  });
+  const byId = new Map<string, ReportedPost>();
+  // A copy kept without its tags can't say where it sat: it has no address then.
+  for (const e of kept) {
+    byId.set(e.id, { author: e.pubkey, coordinate: e.tags ? addressOf({ kind: e.kind, pubkey: e.pubkey, tags: e.tags }) : null });
+  }
+  for (const e of stored) {
+    byId.set(e.id, { author: e.pubkey, coordinate: addressOf({ kind: e.kind, pubkey: e.pubkey, tags: [["d", e.d_tag ?? ""]] }) });
+  }
 
   // An address names its author, but only an event stored there makes it this
   // server's record and not the reporter's.
-  const asked = read.filter((p) => !p.known && p.address).map((p) => p.address!);
+  const addressed = posts
+    .filter((r) => !(r.targetEventId && byId.has(r.targetEventId)))
+    .map((r) => ({ r, at: r.targetCoordinate ? parseCoordinate(r.targetCoordinate) : null }));
+  const asked = addressed.flatMap((p) => (p.at ? [p.at] : []));
   const held = asked.length
     ? ((await db.execute(
         sql`SELECT DISTINCT kind, pubkey, d_tag FROM relay.events
@@ -225,20 +227,63 @@ async function postsOf(rows: readonly NamedPost[]): Promise<Map<string, Reported
     : [];
   const heldAt = new Set(held.map((e) => `${e.kind}:${e.pubkey}:${e.d_tag}`));
 
-  for (const { r, known, address } of read) {
-    const author =
-      known ?? (address && heldAt.has(`${address.kind}:${address.pubkey}:${address.d}`) ? address.pubkey : undefined);
-    out.set(r.id, { ...(author ? { author } : {}), coordinate: address ? r.targetCoordinate : null });
+  for (const r of posts) {
+    const found = r.targetEventId ? byId.get(r.targetEventId) : undefined;
+    if (found) out.set(r, found);
+  }
+  for (const { r, at } of addressed) {
+    const address = at ? `${at.kind}:${at.pubkey}:${at.d}` : null;
+    if (at && address && heldAt.has(address)) out.set(r, { author: at.pubkey, coordinate: address });
   }
   return out;
 }
 
-/** The authors alone, for the wire shape. */
-async function postAuthors(rows: readonly ReportRow[]): Promise<Map<string, string>> {
-  const authors = new Map<string, string>();
-  for (const [id, post] of await postsOf(rows)) if (post.author) authors.set(id, post.author);
-  return authors;
+/**
+ * What each report is about, asked once and kept with the report
+ * (`author_pubkey`, `post_coordinate`, `post_checked_at`). Everything that
+ * shows a report or acts on one reads this and nothing else: the account
+ * (`author`, else the one the reporter named), which events may be shown as
+ * the reported post (`isThePost`), and what a removal may touch.
+ *
+ * Kept because the relay's contents change under a report. Between a
+ * reviewer's look and their action the author can delete the post, and anyone
+ * can publish somebody's event that has the reported id. Were the record asked
+ * again each time, either would move a suspension or a removal to an account
+ * or a post the reviewer never saw. A new report is decided as it comes in; one
+ * from before the columns existed, the first time it is listed, opened or acted
+ * on.
+ */
+async function decide(rows: readonly ReportRow[]): Promise<Map<string, ReportedPost>> {
+  const out = new Map<string, ReportedPost>();
+  const open = rows.filter((r) => !r.postCheckedAt);
+  for (const r of rows) if (r.postCheckedAt) out.set(r.id, { author: r.authorPubkey, coordinate: r.postCoordinate });
+  if (open.length === 0) return out;
+
+  const found = await lookUpPosts(open);
+  for (const r of open) {
+    const post = found.get(r) ?? NO_POST;
+    const kept = await db
+      .update(reports)
+      .set({ authorPubkey: post.author, postCoordinate: post.coordinate, postCheckedAt: new Date() })
+      .where(and(eq(reports.id, r.id), isNull(reports.postCheckedAt)))
+      .returning({ id: reports.id });
+    if (kept.length > 0) {
+      out.set(r.id, post);
+      continue;
+    }
+    // Decided by somebody else meanwhile: theirs stands.
+    const [theirs] = await db
+      .select({ author: reports.authorPubkey, coordinate: reports.postCoordinate })
+      .from(reports)
+      .where(eq(reports.id, r.id))
+      .limit(1);
+    out.set(r.id, theirs ?? post);
+  }
+  return out;
 }
+
+/** The account a report is about: the post's author, else the reporter's word. */
+const accountOf = (row: ReportRow, post: ReportedPost | undefined) => post?.author ?? row.targetPubkey;
 
 async function reporterContext(pubkey: string): Promise<ReporterDTO> {
   const [appUser, fp] = await Promise.all([isAppUser(pubkey), reporterFootprint(pubkey)]);
@@ -258,7 +303,7 @@ async function reporterContext(pubkey: string): Promise<ReporterDTO> {
 function serializeReport(
   r: ReportRow,
   spaces: ReadonlyMap<string, ReportSpaceDTO>,
-  authors: ReadonlyMap<string, string>,
+  posts: ReadonlyMap<string, ReportedPost>,
 ): ReportDTO {
   const out: ReportDTO = {
     id: r.id,
@@ -271,7 +316,7 @@ function serializeReport(
   if (r.reporterPubkey) out.reporterPubkey = r.reporterPubkey;
   if (r.targetEventId) out.targetEventId = r.targetEventId;
   if (r.targetCoordinate) out.targetCoordinate = r.targetCoordinate;
-  const about = authors.get(r.id) ?? r.targetPubkey;
+  const about = accountOf(r, posts.get(r.id));
   if (about) out.targetPubkey = about;
   if (r.targetPubkey && r.targetPubkey !== about) out.namedPubkey = r.targetPubkey;
   if (r.targetKind !== null && r.targetKind !== undefined) out.targetKind = r.targetKind;
@@ -289,14 +334,11 @@ function serializeReport(
   return out;
 }
 
-/** The wire shape, with the spaces they name and the authors of the posts they
- *  are about looked up (a few queries a page). `authors`: already looked up. */
-export async function serializeReports(
-  rows: readonly ReportRow[],
-  authors?: ReadonlyMap<string, string>,
-): Promise<ReportDTO[]> {
-  const [spaces, whose] = await Promise.all([reportSpaces(rows), authors ?? postAuthors(rows)]);
-  return rows.map((row) => serializeReport(row, spaces, whose));
+/** The wire shape, with the spaces they name looked up, and what each is about
+ *  (`decide`: read from the row, except for a report from before that was kept). */
+export async function serializeReports(rows: readonly ReportRow[]): Promise<ReportDTO[]> {
+  const [spaces, posts] = await Promise.all([reportSpaces(rows), decide(rows)]);
+  return rows.map((row) => serializeReport(row, spaces, posts));
 }
 
 /** Keyed hash of a guest reporter's IP — stable for flood detection, never reversible. */
@@ -422,9 +464,12 @@ export const reportService = {
       if (existing) return repeated(existing, input);
       if (input.source === "http") return { limited: true, report: null, created: false, notified: NOT_NOTIFIED };
     }
+    // What it is about, asked now and kept (`decide` says why).
+    const post = (await lookUpPosts([input])).get(input) ?? NO_POST;
     // An account that is already suspended keeps being reported from other
     // relays. With nothing of the report's left here, it is answered already.
-    const answered = !foreign && !limited && (await alreadyAnswered(input));
+    const about = { ...input, targetPubkey: post.author ?? input.targetPubkey };
+    const answered = !foreign && !limited && (await alreadyAnswered(about));
     const bySystem = { resolvedBy: SYSTEM_ACTOR, resolvedAt: new Date() };
     const closed = foreign
       ? { status: "dismissed" as const, resolution: FOREIGN_RESOLUTION, ...bySystem }
@@ -433,9 +478,6 @@ export const reportService = {
         : answered
           ? { status: "actioned" as const, resolution: ALREADY_ANSWERED_RESOLUTION, ...bySystem }
           : {};
-    // Whose post it is, asked while the post is here to ask (postsOf).
-    const asFiled = { id: "", authorPubkey: null, ...input };
-    const author = (await postsOf([asFiled])).get(asFiled.id)?.author ?? null;
     const inserted = await db
       .insert(reports)
       .values({
@@ -447,7 +489,9 @@ export const reportService = {
         targetEventId: input.targetEventId,
         targetCoordinate: input.targetCoordinate,
         targetPubkey: input.targetPubkey,
-        authorPubkey: author,
+        authorPubkey: post.author,
+        postCoordinate: post.coordinate,
+        postCheckedAt: new Date(),
         targetKind: input.targetKind,
         targetContext: input.targetContext,
         category: input.category,
@@ -497,11 +541,13 @@ export const reportService = {
     const foreign: string[] = [];
     const answered: string[] = [];
     let closed = 0;
+    const posts = await decide(open);
     for (const row of open) {
       const input = rowToInput(row);
       const verdict = await classify(input);
       const isForeign = verdict.origin === "foreign";
-      if (!isForeign && !(await alreadyAnswered(input))) continue;
+      const account = accountOf(row, posts.get(row.id));
+      if (!isForeign && !(await alreadyAnswered({ ...input, targetPubkey: account }))) continue;
       (isForeign ? foreign : answered).push(row.id);
       if (!opts.apply) continue;
       const updated = await db
@@ -518,7 +564,7 @@ export const reportService = {
         .returning({ id: reports.id });
       if (updated.length === 0) continue;
       closed += 1;
-      await logPlatformAudit(opts.actor, isForeign ? "report_foreign" : "report_already_suspended", row.targetPubkey, {
+      await logPlatformAudit(opts.actor, isForeign ? "report_foreign" : "report_already_suspended", account, {
         reportId: row.id,
         category: row.category,
         targetType: row.targetType,
@@ -566,31 +612,26 @@ export const reportService = {
   async detail(row: ReportRow): Promise<{ report: ReportDTO; target: Record<string, unknown>; reporter?: ReporterDTO }> {
     let event: RelayEventRow | null = null;
     let presence: PostPresence | undefined;
-    // Whose post it is, before the reporter's word for it (postsOf).
-    const post = (await postsOf([row])).get(row.id);
-    let author = post?.author ?? null;
+    // What it is about, by this server's record and as it was kept (decide).
+    // An event that is not that post is not shown as it, whatever its id.
+    const post = (await decide([row])).get(row.id) ?? NO_POST;
     if (row.targetType !== "dm" && (row.targetEventId || row.targetCoordinate)) {
-      if (row.targetEventId) event = await getRelayEvent(row.targetEventId);
-      if (!event && post?.coordinate) event = await getEventByCoordinate(post.coordinate);
+      const byId = row.targetEventId ? await getRelayEvent(row.targetEventId) : null;
+      if (byId && isThePost(byId, post)) event = byId;
+      if (!event && post.coordinate) event = await getEventByCoordinate(post.coordinate);
       presence = event ? "here" : "absent";
       if (!event && row.targetEventId) {
         const tomb = await getTombstone(row.targetEventId);
-        if (tomb && !tomb.restored) {
+        if (tomb && !tomb.restored && tomb.pubkey === post.author) {
           presence = "removed";
           event = tomb.event;
-        } else if (await wasDeleted(row.targetEventId, author ?? row.targetPubkey)) {
+        } else if (await wasDeleted(row.targetEventId, accountOf(row, post))) {
           presence = "deleted";
         }
       }
-      // The profile beside a post is its author's, whatever was read a moment before.
-      if (event && event.kind !== KIND_GIFT_WRAP) author = event.pubkey;
-    }
-    // Kept for the action that follows: the post may be gone by then.
-    if (author && author !== row.authorPubkey) {
-      await db.update(reports).set({ authorPubkey: author }).where(eq(reports.id, row.id));
     }
 
-    const pubkey = author ?? row.targetPubkey ?? null;
+    const pubkey = accountOf(row, post) ?? null;
     let profile: Record<string, string> | undefined;
     if (pubkey) {
       const [p] = await db.select().from(cachedProfiles).where(eq(cachedProfiles.pubkey, pubkey)).limit(1);
@@ -648,7 +689,7 @@ export const reportService = {
     }
     const place = await reportPlace(row, event);
     if (place) target.space = place;
-    const [report] = await serializeReports([row], new Map(author ? [[row.id, author]] : []));
+    const report = serializeReport(row, await reportSpaces([row]), new Map([[row.id, post]]));
     const out: { report: ReportDTO; target: Record<string, unknown>; reporter?: ReporterDTO } = { report, target };
     if (row.reporterPubkey) out.reporter = await reporterContext(row.reporterPubkey);
     return out;
@@ -663,8 +704,8 @@ export const reportService = {
    * remove_* / suspend_pubkey / shadow_pubkey also close the other open reports
    * they answer, with the same resolution. `opts.all` does the same for a
    * dismissal: every open report about that account (or that post, when the
-   * report is about no account). "That account" is the one `postsOf` finds,
-   * the same as `detail` shows.
+   * report is about no account). "That account" and "that post" are what
+   * `decide` kept, the same as `detail` shows.
    */
   async resolve(
     id: string,
@@ -686,12 +727,12 @@ export const reportService = {
     }
 
     const ctx: ActionContext = { actor, reportId: row.id, note: note ?? null };
-    // The account this is about: the post's author by this server's record,
-    // the reporter's word only for a post that was never here. `detail` reads
-    // the same record and keeps what it found, so an action lands on the
-    // account the reviewer was shown, also when the post has gone since.
-    const post = (await postsOf([row])).get(row.id);
-    const account = post?.author ?? row.targetPubkey;
+    // What this is about: the post's author by this server's record, the
+    // reporter's word only for a post that was never here. It is the answer
+    // that was kept (decide), the one `detail` and the queue show, so an action
+    // lands on what the reviewer was shown whatever the relay holds by now.
+    const post = (await decide([row])).get(row.id) ?? NO_POST;
+    const account = accountOf(row, post);
     const detail: Record<string, unknown> = {};
     let siblingScope: ReturnType<typeof sql> | null = null;
     let siblings = 0;
@@ -714,9 +755,9 @@ export const reportService = {
         if (!["event", "track", "album"].includes(row.targetType) || (!row.targetEventId && !row.targetCoordinate)) {
           return { ok: false, status: 400, code: "TARGET_NOT_REMOVABLE", error: "This report does not name a removable event" };
         }
-        // An address that names somebody else's post than the id does is not
-        // followed: it would remove what no reviewer was shown.
-        const target = { eventId: row.targetEventId, coordinate: post?.coordinate ?? null };
+        // Only the post it is about. Not what else the report's id or address
+        // may lead to by now: no reviewer was shown that.
+        const target = { eventId: row.targetEventId, coordinate: post.coordinate, author: post.author };
         const result = action === "remove_music" ? await removeMusic(target, ctx) : await removeEvent(target, ctx);
         if (!result.ok) {
           return result.code === "NOT_MUSIC"
@@ -729,9 +770,9 @@ export const reportService = {
           ? sql`target_event_id IN (${sql.join(ids.map((v) => sql`${v}`), sql`, `)})`
           : sql`FALSE`;
         // The other reports this answers: of the same event, and of the
-        // address that was removed (the report's own, when it was gone already).
+        // address that was removed (the post's own, when it was gone already).
         const address = result.coordinate === undefined ? target.coordinate : result.coordinate;
-        siblingScope = address ? sql`(${byId} OR target_coordinate = ${address})` : byId;
+        siblingScope = address ? sql`(${byId} OR ${reportIsAboutAddress(address)})` : byId;
         break;
       }
       case "suspend_pubkey":

@@ -825,17 +825,103 @@ describe("a report that names somebody else as the author", () => {
     expect(await suspended()).toEqual([[MARCUS.pubkey, "suspended"]]);
   });
 
-  it("keeps the author a reviewer was shown, for a report from before authors were kept", async () => {
+  // A report from before this was kept is asked the first time it is shown.
+  it.each([
+    ["opened", async (id: string) => (await shown(id)).report],
+    [
+      "listed",
+      async (id: string) =>
+        ((await server.inject({ method: "GET", url: "/admin/reports", headers: asAdmin })).json().data.reports as Array<{ id: string }>).find(
+          (q) => q.id === id,
+        ),
+    ],
+  ])("keeps the author a reviewer was shown when it was %s, for a report from before authors were kept", async (_how, look) => {
     const ev = note("buy my coin, quicker");
     await insertRelayEvent(ev);
     const r = await misnamed({ targetEventId: ev.id });
-    await db.update(reports).set({ authorPubkey: null }).where(eq(reports.id, r.id));
+    await db.update(reports).set({ authorPubkey: null, postCoordinate: null, postCheckedAt: null }).where(eq(reports.id, r.id));
 
     // The reviewer looks, the author deletes, the reviewer acts.
-    expect((await shown(r.id)).report.targetPubkey).toBe(MARCUS.pubkey);
+    expect(await look(r.id)).toMatchObject({ targetPubkey: MARCUS.pubkey });
     await authorDeletes(ev);
     await resolve(r.id, "suspend_pubkey");
     expect(await suspended()).toEqual([[MARCUS.pubkey, "suspended"]]);
+  });
+
+  // Anyone can bring somebody's signed event to the relay, at any moment.
+  it("is not moved to somebody else by an event with its id that is published later", async () => {
+    // By address a release of MARCUS's that is here. By id a post of LUNA's that is not, yet.
+    await insertMusicEvent({ kind: 31683, pubkey: MARCUS.pubkey, slug: TRACK });
+    const late = note("nothing wrong with this", LUNA.secretKey);
+    const r = await misnamed({ reporterPubkey: REPORTER, targetType: "track", targetEventId: late.id, targetCoordinate: address, targetKind: 31683 });
+    expect((await shown(r.id)).target.event).toMatchObject({ pubkey: MARCUS.pubkey });
+
+    await insertRelayEvent(late);
+    const { report, target } = await shown(r.id);
+    expect(target.event).toMatchObject({ pubkey: MARCUS.pubkey });
+    expect(report.targetPubkey).toBe(MARCUS.pubkey);
+    expect((await resolve(r.id, "remove_event")).statusCode).toBe(200);
+    expect(await relayRow(late.id)).toBeDefined();
+    expect(await relayRow(target.event.id)).toBeUndefined();
+    await resolve(r.id, "suspend_pubkey");
+    expect(await suspended()).toEqual([[MARCUS.pubkey, "suspended"]]);
+  });
+
+  it("stays about nothing that is here when its post only arrives later", async () => {
+    const late = note("published after the report", LUNA.secretKey);
+    const r = await misnamed({ targetEventId: late.id });
+    expect((await shown(r.id)).target).toMatchObject({ presence: "absent", profile: { pubkey: SAGE.pubkey } });
+
+    await insertRelayEvent(late);
+    const { report, target } = await shown(r.id);
+    expect(target).not.toHaveProperty("event");
+    expect(target).toMatchObject({ presence: "absent", profile: { pubkey: SAGE.pubkey } });
+    expect(report.targetPubkey).toBe(SAGE.pubkey);
+    const res = await resolve(r.id, "remove_event");
+    expect([res.statusCode, res.json().code]).toEqual([404, "EVENT_NOT_FOUND"]);
+    expect(await relayRow(late.id)).toBeDefined();
+    // The account that was shown, and LUNA is nowhere in it.
+    await resolve(r.id, "suspend_pubkey");
+    expect(await suspended()).toEqual([[SAGE.pubkey, "suspended"]]);
+  });
+
+  it("removes nothing else of the author's once the post it named is gone", async () => {
+    // By id a note of MARCUS's, by address a release of his that has nothing to do with it.
+    const ev = note("the post that was reported");
+    await insertRelayEvent(ev);
+    const release = await insertMusicEvent({ kind: 31683, pubkey: MARCUS.pubkey, slug: TRACK });
+    const r = await file({ reporterPubkey: REPORTER, targetType: "track", targetEventId: ev.id, targetCoordinate: address, targetKind: 31683 });
+    expect((await shown(r.id)).target.event).toMatchObject({ id: ev.id });
+
+    await authorDeletes(ev);
+    expect((await shown(r.id)).target).not.toHaveProperty("event");
+    for (const action of ["remove_music", "remove_event"]) {
+      const res = await resolve(r.id, action);
+      expect([res.statusCode, res.json().code], action).toEqual([404, "EVENT_NOT_FOUND"]);
+    }
+    expect(await relayRow(release)).toBeDefined();
+  });
+
+  it("answers the other reports of the release it removed, not one that only carries its address", async () => {
+    const release = await insertMusicEvent({ kind: 31683, pubkey: MARCUS.pubkey, slug: TRACK });
+    const lunas = note("a post of LUNA's", LUNA.secretKey);
+    await insertRelayEvent(lunas);
+    const track = { targetType: "track", targetCoordinate: address, targetKind: 31683 } as const;
+    const aboutLunas = await file({ ...track, reporterPubkey: SAGE.pubkey, targetEventId: lunas.id, targetPubkey: LUNA.pubkey });
+    const sameRelease = await file({ ...track, reporterPubkey: DECKARD.pubkey });
+    const r = await file({ ...track, reporterPubkey: REPORTER, targetEventId: release });
+
+    expect((await resolve(r.id, "remove_music")).json().data.closedSiblings).toBe(1);
+    const status = new Map((await db.select().from(reports)).map((row) => [row.id, row.status]));
+    expect([status.get(sameRelease.id), status.get(aboutLunas.id)]).toEqual(["actioned", "open"]);
+    expect(await relayRow(lunas.id)).toBeDefined();
+  });
+
+  it("is not answered in advance by the suspension of the account it only names", async () => {
+    const gone = await takenDown();
+    await suspendPubkey(SAGE.pubkey, { actor: "cli:test" });
+    const r = await misnamed({ targetEventId: gone.id });
+    expect(r).toMatchObject({ status: "open", authorPubkey: MARCUS.pubkey });
   });
 
   it("does not follow its address to somebody else's release once the post it named is gone", async () => {
