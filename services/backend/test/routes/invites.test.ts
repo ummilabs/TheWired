@@ -101,11 +101,33 @@ describe("the invite of someone who is banned", () => {
     expect(answer(refused)).toEqual(GONE);
     expect(await isIn(JAYDEE)).toBe(false);
     expect(await uses(theirs)).toBe(0);
-    // MARCUS himself is told of his own ban, on his invite as on any other.
-    for (const code of [theirs, someoneElses]) expect(answer(await redeem(code, MARCUS))).toEqual([403, "BANNED"]);
+    // MARCUS is told of his own ban on an invite that works, and of nothing on his own.
+    expect(answer(await redeem(someoneElses, MARCUS))).toEqual([403, "BANNED"]);
+    expect(answer(await redeem(theirs, MARCUS))).toEqual(GONE);
 
     await call("DELETE", `/invites/${someoneElses}`, LUNA);
-    expect((await redeem(theirs)).json()).toEqual((await redeem(someoneElses)).json());
+    for (const who of [JAYDEE, MARCUS]) {
+      expect((await redeem(theirs, who)).json()).toEqual((await redeem(someoneElses, who)).json());
+    }
+  });
+
+  // What else is true of the invite must not show through: a revocation is
+  // looked at before the expiry and the uses, and so is the ban.
+  it.each([
+    ["has expired", sql`expires_at = 1`],
+    ["is used up", sql`max_uses = 1, use_count = 1`],
+  ])("answers like a revoked one when it also %s", async (_what, state) => {
+    await db.execute(sql`UPDATE app.invites SET ${state} WHERE space_id = ${SPACE}`);
+    const preview = (code: string) => call("GET", `/invites/${code}`);
+    // As they stand, both say what is wrong with them.
+    for (const ask of [preview, redeem]) expect((await ask(theirs)).statusCode).toBe(410);
+
+    await ban(MARCUS);
+    await call("DELETE", `/invites/${someoneElses}`, LUNA);
+    for (const ask of [preview, redeem]) {
+      expect(answer(await ask(theirs))).toEqual(GONE);
+      expect((await ask(theirs)).json()).toEqual((await ask(someoneElses)).json());
+    }
   });
 
   it("shows no preview and is on nobody's list", async () => {

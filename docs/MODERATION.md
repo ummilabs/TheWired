@@ -72,10 +72,12 @@ the code has the role.
 
 A ban holds the invites the banned person made: one of them would let them
 straight back in as a second account. While the ban stands such an invite admits
-nobody, shows no preview and is on nobody's list. It answers like one that was
-revoked (404 `NOT_FOUND`), so a link doesn't tell anyone who is banned, and it
-can still be revoked by its code. When the ban is over it works as before. A
-kick and leaving leave a person's invites as they are.
+nobody, shows no preview (in the app or on the share page, `/invite/<code>`) and
+is on nobody's list. It answers as one that was revoked does (404 `NOT_FOUND`),
+whoever asks and whatever else is true of it: the ban is looked at where a
+revocation is, before the expiry and the uses. So a link doesn't tell anyone who
+is banned. It can still be revoked by its code. When the ban is over it works as
+before. A kick and leaving leave a person's invites as they are.
 
 ### Where it is enforced
 

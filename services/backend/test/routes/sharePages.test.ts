@@ -953,6 +953,21 @@ describe("spaces, channels, chat messages and invites", () => {
       }
     }
   });
+
+  // It admits nobody (routes/invites.ts), so it must not say which space it was for.
+  it("the invite of someone who is banned from its space is generic while the ban stands", async () => {
+    await db.execute(
+      sql`INSERT INTO app.bans (id, space_id, pubkey, banned_by) VALUES ('share-ban', 'sp-hidden', ${KAI}, ${LUNAR})`,
+    );
+    for (const host of [WIRED, SOOT]) {
+      const missing = await missingPage(host);
+      for (const url of ["/invite/INV-OK", "/invite/INV-OK/sp-hidden"]) {
+        expect((await get(url, host)).payload, `${host.host}${url}`).toBe(missing);
+      }
+    }
+    await db.execute(sql`UPDATE app.bans SET expires_at = EXTRACT(EPOCH FROM now())::bigint - 1 WHERE id = 'share-ban'`);
+    expect((await get("/invite/INV-OK")).payload).toContain("<h1>secret club</h1>");
+  });
 });
 
 // ── Preview image, embed, oEmbed, JSON ──────────────────────────────────────
