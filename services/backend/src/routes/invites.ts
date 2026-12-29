@@ -13,6 +13,7 @@ import { onboardingService } from "../services/onboardingService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { moderationService } from "../services/moderationService.js";
 import { addMember, refreshMemberCount } from "../services/membershipService.js";
+import { activeBanOf, notBanned } from "../services/spaceStanding.js";
 import { config } from "../config.js";
 import { getActorRank, canManageRole } from "../lib/authz.js";
 
@@ -67,6 +68,20 @@ async function readableInvites(spaceId: string, pubkey: string, rows: InviteRow[
 }
 
 /**
+ * Condition on `app.invites`: whoever made it isn't banned from its space. A
+ * ban takes the person out, and their invite would let them straight back in
+ * as a second account. So while the ban stands the invite is as good as
+ * revoked: it admits nobody, shows no preview and is on nobody's list.
+ */
+const makerNotBanned = notBanned(invites.spaceId, invites.createdBy);
+
+/** The answer for an invite that isn't there, whatever the reason: a code that
+ *  was never given out, one that was revoked, one whose maker is banned. */
+const NOT_FOUND = { status: 404, body: { error: "Invite not found", code: "NOT_FOUND" } } as const;
+
+const makerBanned = async (invite: InviteRow) => (await activeBanOf(invite.spaceId, invite.createdBy)) !== null;
+
+/**
  * Why an invite can't be redeemed right now, or null if it can. With
  * `exhaustedIfAvailable`, a row that looks available still reports
  * INVITE_EXHAUSTED: the atomic claim lost a race for its last use.
@@ -75,9 +90,7 @@ function inviteUnavailable(
   invite: InviteRow | undefined,
   opts: { exhaustedIfAvailable?: boolean } = {},
 ): { status: number; body: { error: string; code: string } } | null {
-  if (!invite || invite.revoked) {
-    return { status: 404, body: { error: "Invite not found", code: "NOT_FOUND" } };
-  }
+  if (!invite || invite.revoked) return NOT_FOUND;
   if (invite.expiresAt && invite.expiresAt < Date.now()) {
     return { status: 410, body: { error: "Invite has expired", code: "INVITE_EXPIRED" } };
   }
@@ -151,8 +164,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
       .limit(1);
 
     const row = rows[0];
-    if (!row || row.invite.revoked) {
-      return reply.status(404).send({ error: "Invite not found", code: "NOT_FOUND" });
+    if (!row || row.invite.revoked || (await makerBanned(row.invite))) {
+      return reply.status(NOT_FOUND.status).send(NOT_FOUND.body);
     }
 
     const inv = row.invite;
@@ -203,10 +216,12 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     const unavailable = inviteUnavailable(invite);
     if (unavailable) return reply.status(unavailable.status).send(unavailable.body);
 
-    // Bans hold across every join path.
+    // Bans hold across every join path. Their own first: it is the one they
+    // may be told about.
     if (await moderationService.isBanned(invite.spaceId, pubkey)) {
       return reply.status(403).send({ error: "You are banned from this space", code: "BANNED" });
     }
+    if (await makerBanned(invite)) return reply.status(NOT_FOUND.status).send(NOT_FOUND.body);
 
     const [existing] = await db
       .select({ pubkey: spaceMembers.pubkey })
@@ -257,6 +272,7 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
             and(
               eq(invites.code, code),
               eq(invites.revoked, false),
+              makerNotBanned,
               or(isNull(invites.expiresAt), gt(invites.expiresAt, now)),
               or(isNull(invites.maxUses), eq(invites.maxUses, 0), lt(invites.useCount, invites.maxUses)),
             ),
@@ -284,7 +300,11 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
         return reply.status(403).send({ error: "You are banned from this space", code: "BANNED" });
       }
       const [latest] = await db.select().from(invites).where(eq(invites.code, code)).limit(1);
-      const refusal = inviteUnavailable(latest, { exhaustedIfAvailable: true })!;
+      // Its maker was banned since the look above: that is why the claim found nothing.
+      const refusal =
+        latest && !latest.revoked && (await makerBanned(latest))
+          ? NOT_FOUND
+          : inviteUnavailable(latest, { exhaustedIfAvailable: true })!;
       return reply.status(refusal.status).send(refusal.body);
     }
 
@@ -316,7 +336,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
   });
 
   // List a space's active invites: whoever may create them sees their own,
-  // MANAGE_INVITES shows everyone's.
+  // MANAGE_INVITES shows everyone's. Not the ones a banned person made, which
+  // admit nobody while the ban stands.
   server.get<{ Params: { spaceId: string } }>("/space/:spaceId", async (request, reply) => {
     const pubkey = (request as any).pubkey;
     if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
@@ -337,6 +358,7 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
       .where(and(
         eq(invites.spaceId, spaceId),
         eq(invites.revoked, false),
+        makerNotBanned,
         manage.allowed ? undefined : eq(invites.createdBy, pubkey),
       ));
 

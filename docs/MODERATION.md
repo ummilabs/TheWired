@@ -70,6 +70,13 @@ revokes their own; everyone's takes `MANAGE_INVITES`. Even then, the list leaves
 out an invite that gives a role the reader could not give, because whoever has
 the code has the role.
 
+A ban holds the invites the banned person made: one of them would let them
+straight back in as a second account. While the ban stands such an invite admits
+nobody, shows no preview and is on nobody's list. It answers like one that was
+revoked (404 `NOT_FOUND`), so a link doesn't tell anyone who is banned, and it
+can still be revoked by its code. When the ban is over it works as before. A
+kick and leaving leave a person's invites as they are.
+
 ### Where it is enforced
 
 Membership has two sources (`app.space_members` and `relay.group_members`); a
