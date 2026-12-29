@@ -369,6 +369,18 @@ For whoever judges it, `GET /admin/reports/:id` adds what this server knows:
 A space is reported by its id, and the account such a report names is always the
 creator on record here, whoever the reporter's app named.
 
+**Whose post it is.** The account in a report is the reporter's word, and anyone
+can report somebody's spam and name a rival as its author. Where this server has
+the reported post, stored or as the copy kept from a takedown, the report is about
+the post's author. That is the account the queue and `GET /admin/reports/:id`
+show (`targetPubkey`, and with it the profile, the counts and whether it is
+suspended), and the one `suspend_pubkey`, `shadow_pubkey` and a dismissal with
+`all` act on. `namedPubkey` says whom the reporter named, when that is somebody
+else. The reporter's word counts only for a post that was never here, and for a
+message: its wrap is signed by a key made for that one message. Which other
+reports are about the same account (`target`, `all`, what a suspension closes)
+still goes by the account each of them names.
+
 `pnpm reports triage` lists the open reports today's rules would not keep;
 `--apply` closes them.
 
