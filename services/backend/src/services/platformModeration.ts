@@ -210,9 +210,15 @@ export interface RemoveTarget {
   eventId?: string | null;
   /** The post's own address, when it has one. */
   coordinate?: string | null;
-  /** Null: this server never had the post, so there is nothing to remove. */
-  author: string | null;
+  /** Whose post it is. Null: this server never had the post, so there is
+   *  nothing to remove. Left out only by a caller that names the event itself
+   *  and not through a report: the id and the address are then taken as given. */
+  author?: string | null;
 }
+
+/** May this removal touch that event? */
+const meant = (row: RelayEventRow, target: RemoveTarget) =>
+  target.author === undefined || isThePost(row, { author: target.author, coordinate: target.coordinate });
 
 /** Is this event the post that is meant, or another version of it? */
 export function isThePost(
@@ -241,9 +247,15 @@ export async function takenDown(
   return same ? { event: tomb.event } : null;
 }
 
-/** Taken down before, and still down: asking again removes nothing and is no error. */
-async function removedBefore(target: RemoveTarget): Promise<boolean> {
-  return (await takenDown(target.eventId, target)) !== null;
+/** Taken down before, and still down: asking again removes nothing and is no
+ *  error. Answers whose post it was, null when it wasn't taken down. */
+async function removedBefore(target: RemoveTarget): Promise<string | null> {
+  if (target.author === undefined) {
+    const tomb = target.eventId ? await getTombstone(target.eventId) : null;
+    return tomb && !tomb.restored ? tomb.pubkey : null;
+  }
+  const { author, coordinate } = target;
+  return author && (await takenDown(target.eventId, { author, coordinate })) ? author : null;
 }
 
 /**
@@ -252,14 +264,15 @@ async function removedBefore(target: RemoveTarget): Promise<boolean> {
  */
 export async function removeEvent(target: RemoveTarget, ctx: ActionContext): Promise<RemoveResult> {
   const { author } = target;
-  if (!author) return NOT_FOUND;
+  if (author === null) return NOT_FOUND;
   const byId = target.eventId ? await getRelayEvent(target.eventId) : null;
-  let row = byId && isThePost(byId, target) ? byId : null;
-  if (!row && target.coordinate && parseCoordinate(target.coordinate)?.pubkey === author) {
+  let row = byId && meant(byId, target) ? byId : null;
+  if (!row && target.coordinate && (author === undefined || parseCoordinate(target.coordinate)?.pubkey === author)) {
     row = await getEventByCoordinate(target.coordinate);
   }
   if (!row) {
-    return (await removedBefore(target)) ? { ok: true, removed: [], pubkey: author, music: false } : NOT_FOUND;
+    const whose = await removedBefore(target);
+    return whose === null ? NOT_FOUND : { ok: true, removed: [], pubkey: whose, music: false };
   }
   if (MUSIC_KINDS.has(row.kind)) return removeMusic({ coordinate: addressOf(row), author: row.pubkey }, ctx);
 
@@ -290,20 +303,22 @@ export async function removeEvent(target: RemoveTarget, ctx: ActionContext): Pro
  */
 export async function removeMusic(target: RemoveTarget, ctx: ActionContext): Promise<RemoveResult> {
   const { author } = target;
-  if (!author) return NOT_FOUND;
+  if (author === null) return NOT_FOUND;
   let coordinate: string | null = null;
   if (target.eventId) {
     const row = await getRelayEvent(target.eventId);
-    if (row && isThePost(row, target)) {
+    if (row && meant(row, target)) {
       if (!MUSIC_KINDS.has(row.kind)) return { ok: false, code: "NOT_MUSIC" };
       coordinate = addressOf(row);
     }
   }
   coordinate ??= target.coordinate ?? null;
   const c = coordinate ? parseCoordinate(coordinate) : null;
-  const goneAlready = async (): Promise<RemoveResult> =>
-    (await removedBefore(target)) ? { ok: true, removed: [], pubkey: author, music: true } : NOT_FOUND;
-  if (!c || c.pubkey !== author) return goneAlready();
+  const goneAlready = async (): Promise<RemoveResult> => {
+    const whose = await removedBefore(target);
+    return whose === null ? NOT_FOUND : { ok: true, removed: [], pubkey: whose, music: true };
+  };
+  if (!c || (author !== undefined && c.pubkey !== author)) return goneAlready();
   if (!MUSIC_KINDS.has(c.kind)) return { ok: false, code: "NOT_MUSIC" };
 
   const rows = (await db.execute(
