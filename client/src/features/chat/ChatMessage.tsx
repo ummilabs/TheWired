@@ -13,6 +13,7 @@ import { useAppSelector } from "../../store/hooks";
 import { eventsSelectors } from "../../store/slices/eventsSlice";
 import { aggregateReactions } from "../../store/slices/reactionsSlice";
 import { toggleReaction } from "../reactions/reactionToggle";
+import { reactionEmojiTag } from "../emoji/customEmoji";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { useZap } from "../wallet/WalletProvider";
 import { PollCard } from "../polls/PollCard";
@@ -105,12 +106,13 @@ function MessageRow({
 
   // Pill tap: same emoji you set → un-react (kind:5, h-tagged); else add it.
   const handlePillToggle = useCallback(
-    (content: string) => {
+    (content: string, emojiUrl?: string) => {
       if (!myPubkey) return;
       toggleReaction({
         myPubkey,
         target: { eventId: event.id, pubkey: event.pubkey, kind: event.kind },
         content,
+        emojiTag: reactionEmojiTag(content, emojiUrl),
         space: activeSpace,
       }).catch((err) => {
         console.error("[reactions] toggle failed", err);

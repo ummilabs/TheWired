@@ -157,7 +157,8 @@ describe.each([chat, dm])("the message box of $where", ({ composer, sent, messag
     [
       "a custom emoji", ":pa", ":parrot:",
       { content: ":parrot:", emojiTags: [["emoji", "parrot", PARROT]] },
-      { content: ":parrot:", emojiTags: undefined },
+      // Typed out it is known too: it is one of theirs.
+      { content: ":parrot:", emojiTags: [["emoji", "parrot", PARROT]] },
     ],
   ])("still knows %s after everything was deleted and that was undone", async (_, half, item, known, unknown) => {
     show();

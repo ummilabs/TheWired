@@ -2,11 +2,16 @@ import { useState, useCallback, useRef, useEffect, useLayoutEffect } from "react
 import { createPortal } from "react-dom";
 import { SmilePlus } from "lucide-react";
 import { useAppSelector } from "@/store/hooks";
-import { useEmojiMartCustomCategories } from "@/hooks/useCustomEmojis";
+import { BUILTIN_GROUP, useOfferedEmoji } from "@/hooks/useCustomEmojis";
+import { BUILTIN_EMOJI, emojiSrc, emojiTag } from "@/features/emoji/customEmoji";
 import { toggleReaction } from "@/features/reactions/reactionToggle";
 import type { CustomEmoji } from "@/types/emoji";
+import { EmojiMart } from "./EmojiMart";
 
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👀"];
+
+/** From the built-in pack, next to them. */
+const QUICK_CATS = ["soot_lurk", "soot_headphones"].flatMap((c) => BUILTIN_EMOJI.filter((e) => e.shortcode === c));
 
 /** Approximate heights for positioning before first paint */
 const COMPACT_HEIGHT = 48;
@@ -22,19 +27,19 @@ interface ReactionPickerProps {
   onClose: () => void;
   /**
    * Select-only mode: instead of publishing a kind:7 the picker hands the chosen
-   * unicode emoji to the caller (DM reactions travel as NIP-17 rumors, not
-   * kind:7). Implies `unicodeOnly`.
+   * emoji to the caller (DM reactions travel as NIP-17 rumors, not kind:7). A DM
+   * keeps a reaction's name and no address, so of the custom emoji only the
+   * built-in ones are offered.
    */
   onSelect?: (emoji: string) => void;
-  /** Hide NIP-30 custom emojis (DMs are plain unicode only, matching mobile). */
-  unicodeOnly?: boolean;
   /** The reaction didn't go through, and why. */
   onError?: (reason: string) => void;
 }
 
-// Lazy-loaded emoji-mart modules (shared across instances)
-let emojiData: unknown = null;
-let PickerComponent: React.ComponentType<Record<string, unknown>> | null = null;
+/** A DM reaction can carry only these. */
+const DM_GROUPS = [BUILTIN_GROUP];
+
+const LAYOUT = { perLine: 9, emojiSize: 28, emojiButtonSize: 36, maxFrequentRows: 2, navPosition: "bottom" };
 
 export function ReactionPicker({
   targetEventId,
@@ -43,11 +48,9 @@ export function ReactionPicker({
   anchorRef,
   onClose,
   onSelect,
-  unicodeOnly = false,
   onError,
 }: ReactionPickerProps) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
-  const shortcodeIndex = useAppSelector((s) => s.emoji.shortcodeIndex);
   const spaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   // Chat reactions are h-tagged with the active space and published to its
   // relay set; note reactions follow the space's read/write mode. Selected as
@@ -55,11 +58,10 @@ export function ReactionPicker({
   const activeSpace = useAppSelector((s) =>
     s.spaces.activeSpaceId ? s.spaces.list.find((sp) => sp.id === s.spaces.activeSpaceId) : undefined,
   );
-  const customCategories = useEmojiMartCustomCategories(spaceId);
-  const nativeOnly = unicodeOnly || !!onSelect;
+  const offered = useOfferedEmoji(spaceId);
+  const groups = onSelect ? DM_GROUPS : offered;
 
   const [showFull, setShowFull] = useState(false);
-  const [pickerLoaded, setPickerLoaded] = useState(!!PickerComponent);
   const pickerRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<React.CSSProperties>({ opacity: 0 });
 
@@ -107,7 +109,7 @@ export function ReactionPicker({
   // Position before paint (after render / size changes)
   useLayoutEffect(() => {
     reposition();
-  }, [reposition, pickerLoaded]);
+  }, [reposition]);
 
   // ── Close on click outside ──
   useEffect(() => {
@@ -145,24 +147,6 @@ export function ReactionPicker({
     return () => window.removeEventListener("scroll", handleScroll, true);
   }, [onClose]);
 
-  // ── Lazy-load emoji-mart when full picker is requested ──
-  useEffect(() => {
-    if (!showFull || PickerComponent) return;
-
-    let mounted = true;
-    Promise.all([
-      import("@emoji-mart/data"),
-      import("@emoji-mart/react"),
-    ]).then(([dataModule, pickerModule]) => {
-      if (!mounted) return;
-      emojiData = dataModule.default;
-      PickerComponent = pickerModule.default;
-      setPickerLoaded(true);
-    });
-
-    return () => { mounted = false; };
-  }, [showFull]);
-
   // ── Reaction handlers ──
 
   const react = useCallback(
@@ -197,27 +181,12 @@ export function ReactionPicker({
   );
 
   const handleCustomReaction = useCallback(
-    (emoji: CustomEmoji) =>
-      react(`:${emoji.shortcode}:`, ["emoji", emoji.shortcode, emoji.url]),
+    (emoji: CustomEmoji) => react(`:${emoji.shortcode}:`, emojiTag(emoji)),
     [react],
   );
 
-  const handleFullPickerSelect = useCallback(
-    (emoji: Record<string, unknown>) => {
-      if (emoji.src) {
-        if (nativeOnly) return;
-        react(
-          `:${emoji.id as string}:`,
-          ["emoji", emoji.id as string, emoji.src as string],
-        );
-      } else if (emoji.native) {
-        react(emoji.native as string);
-      }
-    },
-    [react, nativeOnly],
-  );
-
-  const customEmojis = nativeOnly ? [] : Object.values(shortcodeIndex).slice(0, 16);
+  // Two of the space's own (or else the person's) behind the built-in cats.
+  const quickCustom = [...QUICK_CATS, ...(groups.find((g) => g.id !== BUILTIN_GROUP.id)?.emojis.slice(0, 2) ?? [])];
 
   // ── Render via portal to escape scroll container clipping ──
 
@@ -230,30 +199,7 @@ export function ReactionPicker({
       {/* Full emoji-mart picker */}
       {showFull && (
         <div className="rounded-t-xl overflow-hidden">
-          {pickerLoaded && PickerComponent ? (
-            <PickerComponent
-              data={emojiData}
-              onEmojiSelect={handleFullPickerSelect}
-              theme="dark"
-              set="native"
-              custom={!nativeOnly && customCategories.length > 0 ? customCategories : undefined}
-              autoFocus={true}
-              perLine={9}
-              emojiSize={28}
-              emojiButtonSize={36}
-              maxFrequentRows={2}
-              previewPosition="none"
-              skinTonePosition="search"
-              navPosition="bottom"
-            />
-          ) : (
-            <div
-              className="flex items-center justify-center bg-panel"
-              style={{ width: 360, height: 400 }}
-            >
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-            </div>
-          )}
+          <EmojiMart groups={groups} onNative={handleUnicodeReaction} onCustom={handleCustomReaction} options={LAYOUT} />
         </div>
       )}
 
@@ -271,16 +217,16 @@ export function ReactionPicker({
           </button>
         ))}
 
-        {!showFull && customEmojis.length > 0 && customEmojis.slice(0, 3).map((emoji) => (
+        {!showFull && quickCustom.map((emoji) => (
           <button
-            key={emoji.shortcode}
+            key={emoji.url}
             type="button"
             onClick={() => handleCustomReaction(emoji)}
             className="rounded-md p-1 hover:bg-surface-hover transition-colors hover:scale-110 active:scale-95"
-            title={`:${emoji.shortcode}:`}
+            title={emoji.label ?? `:${emoji.shortcode}:`}
           >
             <img
-              src={emoji.url}
+              src={emojiSrc(emoji.shortcode, emoji.url)}
               alt={`:${emoji.shortcode}:`}
               className="h-5 w-5 object-contain"
             />

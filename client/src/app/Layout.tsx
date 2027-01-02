@@ -17,6 +17,7 @@ import { ScreenSharePill } from "../features/voice/ScreenSharePill";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { ActiveCallFallback, IncomingCallFallback } from "../features/calling/CallOverlayFallback";
 import { useAudioPlayer } from "../features/music/useAudioPlayer";
+import { useEmojiSets } from "../features/emoji/useEmojiSets";
 import { lazyView } from "../components/ui/lazyView";
 import { livekitPreload } from "../lib/webrtc/livekit";
 import { useIdleRoutePreload } from "./routePreload";
@@ -58,6 +59,12 @@ function AudioEngine() {
   return null;
 }
 
+/** Keeps the custom emoji there are to pick up to date. */
+function EmojiSets() {
+  useEmojiSets(useAppSelector((s) => s.spaces.activeSpaceId));
+  return null;
+}
+
 export function Layout() {
   useExternalLinkHandler();
   useCallShortcuts();
@@ -82,6 +89,7 @@ export function Layout() {
       <UserPopoverProvider>
       <AIRoot />
       <ThemeBackground />
+      <EmojiSets />
       <div className="flex h-screen flex-col overflow-hidden bg-background">
         <TopBar
           sidebarExpanded={sidebarExpanded}

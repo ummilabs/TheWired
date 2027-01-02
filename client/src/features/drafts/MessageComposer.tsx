@@ -24,6 +24,8 @@ import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { registerGifShare } from "@/lib/api/gif";
 import type { UploadedAttachment } from "@/hooks/useFileUpload";
 import type { GifItem } from "@/types/emoji";
+import { useOfferedEmoji } from "@/hooks/useCustomEmojis";
+import { textEmojiTags } from "../emoji/customEmoji";
 import { useComposer, type MessageDraft } from "./messageDrafts";
 
 /** What space chat and DMs pass on as they get it. */
@@ -152,6 +154,7 @@ export function MessageComposer({
     });
   };
 
+  const offeredEmoji = useOfferedEmoji(spaceId);
   const usedEmoji = (shortcode: string, url: string) => ({ emojis: new Map(draft.emojis).set(shortcode, url) });
 
   const handleGifSelect = (gif: GifItem) => {
@@ -184,11 +187,7 @@ export function MessageComposer({
       mentionPubkeys.push(pubkey);
     }
 
-    const emojiTags: string[][] = [];
-    for (const [, shortcode] of text.matchAll(/:([a-zA-Z0-9_]+):/g)) {
-      const url = draft.emojis.get(shortcode);
-      if (url) emojiTags.push(["emoji", shortcode, url]);
-    }
+    const emojiTags = textEmojiTags(text, draft.emojis, offeredEmoji);
 
     handOver(
       onSend({ text, mentionPubkeys, emojiTags: emojiTags.length > 0 ? emojiTags : undefined, files, gif: draft.gif }),

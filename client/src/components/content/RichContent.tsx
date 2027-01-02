@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { FileText } from "lucide-react";
 import { isOwnBlobUrl, stripMediaGrant, withMediaGrant } from "@ishtarservices/core";
+import { builtinEmoji } from "@/features/emoji/customEmoji";
 import { ownBlossomOrigin } from "@/lib/api/blossom";
 import { contentParser, type ContentSegment, type MediaHints, type MediaSource } from "@/lib/content/parseContent";
 import { isMediaSegment, splitMessageSegments } from "@/lib/content/messageLayout";
@@ -183,6 +184,13 @@ function useBlockRenderer(wanted: boolean): BlockRenderer | undefined {
   return wanted ? loaded : undefined;
 }
 
+/** A message that is only custom emoji, and no more than a few: they are drawn
+ *  big. */
+function onlyEmoji(flow: readonly ContentSegment[]): boolean {
+  const emoji = flow.filter((seg) => seg.type === "custom-emoji").length;
+  return emoji > 0 && emoji <= 6 && flow.every((seg) => seg.type === "custom-emoji" || (seg.type === "text" && !seg.text.trim()));
+}
+
 /**
  * Chat / DM layout: text, then media, then cards — see `splitMessageSegments`.
  * Cards inside know they're in a message (`EmbedSurfaceContext`) and size
@@ -212,7 +220,12 @@ function MessageBody({
   } else {
     const message = splitMessageSegments(parse(content), isMusicCardUrl);
     attachments = message.attachments;
-    if (message.flow.length > 0) text = message.flow.map(inline);
+    if (message.flow.length > 0) {
+      const big = onlyEmoji(message.flow);
+      text = message.flow.map((seg, i) =>
+        big && seg.type === "custom-emoji" ? <CustomEmoji key={i} shortcode={seg.shortcode} url={seg.url} big /> : inline(seg, i),
+      );
+    }
   }
   const media = attachments.filter(isMediaSegment).map(toGalleryMedia);
   const cards = attachments.filter((seg) => !isMediaSegment(seg));
@@ -238,11 +251,19 @@ function openTokened(e: React.MouseEvent, url: string) {
 }
 
 /** The picture's address is the author's choice: with click-to-load it stays text. */
-function CustomEmoji({ shortcode, url }: { shortcode: string; url: string }) {
+function CustomEmoji({ shortcode, url, big }: { shortcode: string; url: string; big?: boolean }) {
   const text = `:${shortcode}:`;
-  if (!useAppSetting("autoLoadMedia")) return <>{text}</>;
+  const ours = builtinEmoji(shortcode, url);
+  // One from the app itself asks no server for anything.
+  if (!useAppSetting("autoLoadMedia") && !ours) return <>{text}</>;
   return (
-    <img src={url} alt={text} title={text} className="inline-block h-5 w-5 align-text-bottom object-contain" loading="lazy" />
+    <img
+      src={ours?.src ?? url}
+      alt={text}
+      title={text}
+      className={`inline-block align-text-bottom object-contain ${big ? "h-11 w-11" : "h-5 w-5"}`}
+      loading="lazy"
+    />
   );
 }
 

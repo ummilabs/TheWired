@@ -4,6 +4,7 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { setUserEmojis } from "@/store/slices/emojiSlice";
+import { BUILTIN_EMOJI } from "@/features/emoji/customEmoji";
 import { EmojiAutocomplete } from "../EmojiAutocomplete";
 import { MentionAutocomplete } from "../MentionAutocomplete";
 
@@ -26,9 +27,12 @@ const names = {
 const emojis = {
   list: "emojis",
   element: (query: string) => <EmojiAutocomplete query={query} onSelect={onSelect} onClose={onClose} />,
-  entries: [":pat:", ":paul:", ":paula:"],
+  entries: [":pat:", ":paul:", ":paula:", ":soot_paw:"],
   marked: "bg-primary/10",
-  picked: (code: string) => [code.replaceAll(":", ""), `https://emoji.test/${code.replaceAll(":", "")}`],
+  picked: (code: string) => {
+    const name = code.replaceAll(":", "");
+    return [name, BUILTIN_EMOJI.find((e) => e.shortcode === name)?.url ?? `https://emoji.test/${name}`];
+  },
 };
 
 const scrolledTo = vi.fn<(entry: string | null) => void>();
@@ -39,7 +43,8 @@ beforeEach(() => {
 });
 
 describe.each([names, emojis])("the list of $list", ({ element, entries, marked, picked }) => {
-  const [first, second, last] = entries;
+  const [first, second] = entries;
+  const last = entries[entries.length - 1];
 
   function show(query: string) {
     const store = createTestStore();

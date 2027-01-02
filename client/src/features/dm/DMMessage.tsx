@@ -259,7 +259,6 @@ function MessageRow({
             anchorRef={bubbleRef}
             onClose={() => setShowReactionPicker(false)}
             onSelect={handlePickerSelect}
-            unicodeOnly
           />
         )}
         <ReactionPills

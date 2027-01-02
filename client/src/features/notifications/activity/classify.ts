@@ -1,3 +1,4 @@
+import { shortcodeOf } from "@/features/emoji/customEmoji";
 import { parseThreadRef, repostTargetId } from "@ishtarservices/core";
 import { tagsCrowd } from "@/lib/content/replies";
 import { readPublishedAt } from "@/lib/nostr/publishedAt";
@@ -37,7 +38,7 @@ export function reactionEmoji(content: string): string | null {
   const c = content.trim();
   if (c === "" || c === "+") return "+";
   if (c === "-") return null;
-  return [...c].length <= 16 ? c : "+";
+  return shortcodeOf(c) || [...c].length <= 16 ? c : "+";
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;

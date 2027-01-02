@@ -57,3 +57,9 @@ export function parseUserEmojiListEvent(event: NostrEvent): {
 
   return { emojis, setRefs };
 }
+
+/** The image of a `:shortcode:` reaction, from its own matching tag. */
+export function reactionEmojiUrl(event: Pick<NostrEvent, "content" | "tags">): string | undefined {
+  if (!event.content.startsWith(":")) return undefined;
+  return httpUrl(event.tags.find((t) => t[0] === "emoji" && `:${t[1]}:` === event.content)?.[2]);
+}

@@ -1,87 +1,37 @@
 import { useMemo } from "react";
 import { useAppSelector } from "@/store/hooks";
+import { BUILTIN_EMOJI } from "@/features/emoji/customEmoji";
 import type { CustomEmoji } from "@/types/emoji";
 
-interface EmojiMartCustomCategory {
+export interface EmojiGroup {
   id: string;
   name: string;
-  emojis: Array<{
-    id: string;
-    name: string;
-    keywords: string[];
-    skins: Array<{ src: string }>;
-  }>;
+  emojis: readonly CustomEmoji[];
 }
 
-/** Get all available custom emojis for the current context (user + space) */
-export function useCustomEmojis(spaceId?: string | null) {
+/** The built-in pack alone: what a DM reaction can carry. */
+export const BUILTIN_GROUP: EmojiGroup = { id: "soot", name: "soot", emojis: BUILTIN_EMOJI };
+
+/** The custom emoji there are to pick here: the space's, the person's own and
+ *  the packs on their list, and the built-in pack. */
+export function useOfferedEmoji(spaceId?: string | null): EmojiGroup[] {
+  const space = useAppSelector((s) => (spaceId ? s.emoji.bySpace[spaceId] : undefined));
   const userEmojis = useAppSelector((s) => s.emoji.userEmojis);
+  const setRefs = useAppSelector((s) => s.emoji.setRefs);
   const emojiSets = useAppSelector((s) => s.emoji.emojiSets);
-  const spaceEmojiSetIds = useAppSelector((s) =>
-    spaceId ? s.emoji.spaceEmojiSets[spaceId] : undefined,
-  );
+  const me = useAppSelector((s) => s.identity.pubkey);
 
   return useMemo(() => {
-    const allEmojis: CustomEmoji[] = [...userEmojis];
-
-    // Add space-scoped emojis
-    if (spaceEmojiSetIds) {
-      for (const setId of spaceEmojiSetIds) {
-        const set = emojiSets[setId];
-        if (set) {
-          allEmojis.push(...set.emojis);
-        }
-      }
+    const groups: EmojiGroup[] = [];
+    if (space) groups.push({ id: "space", name: "This space", emojis: space });
+    groups.push({ id: "mine", name: "My emoji", emojis: userEmojis });
+    for (const set of Object.values(emojiSets)) {
+      if (set.pubkey !== me && !setRefs.includes(set.addressableId)) continue;
+      groups.push({ id: set.addressableId, name: set.title || set.dTag || "Emoji", emojis: set.emojis });
     }
-
-    return allEmojis;
-  }, [userEmojis, emojiSets, spaceEmojiSetIds]);
-}
-
-/** Transform custom emojis into emoji-mart custom categories format */
-export function useEmojiMartCustomCategories(spaceId?: string | null): EmojiMartCustomCategory[] {
-  const userEmojis = useAppSelector((s) => s.emoji.userEmojis);
-  const emojiSets = useAppSelector((s) => s.emoji.emojiSets);
-  const spaceEmojiSetIds = useAppSelector((s) =>
-    spaceId ? s.emoji.spaceEmojiSets[spaceId] : undefined,
-  );
-
-  return useMemo(() => {
-    const categories: EmojiMartCustomCategory[] = [];
-
-    // User's personal emojis
-    if (userEmojis.length > 0) {
-      categories.push({
-        id: "my-emojis",
-        name: "My Emojis",
-        emojis: userEmojis.map((e) => ({
-          id: e.shortcode,
-          name: e.shortcode,
-          keywords: [e.shortcode],
-          skins: [{ src: e.url }],
-        })),
-      });
-    }
-
-    // Space-scoped emoji sets
-    if (spaceEmojiSetIds) {
-      for (const setId of spaceEmojiSetIds) {
-        const set = emojiSets[setId];
-        if (set && set.emojis.length > 0) {
-          categories.push({
-            id: set.addressableId,
-            name: set.title || "Space Emojis",
-            emojis: set.emojis.map((e) => ({
-              id: e.shortcode,
-              name: e.shortcode,
-              keywords: [e.shortcode],
-              skins: [{ src: e.url }],
-            })),
-          });
-        }
-      }
-    }
-
-    return categories;
-  }, [userEmojis, emojiSets, spaceEmojiSetIds]);
+    // Once the pack is on the person's list it came with the sets above.
+    const builtinListed = groups.some((g) => g.id === BUILTIN_EMOJI[0].setAddress);
+    if (!builtinListed) groups.push(BUILTIN_GROUP);
+    return groups.filter((g) => g.emojis.length > 0);
+  }, [space, userEmojis, setRefs, emojiSets, me]);
 }

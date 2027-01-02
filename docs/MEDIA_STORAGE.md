@@ -14,7 +14,7 @@ has to pick one.
 |---|---|---|---|---|
 | `space` (gateable) | attachments on `h`-tagged events in a Platform / A-lite space | our server only | `h=<spaceId>` (members-only) | never |
 | `space` (not gateable) | attachments in a NIP-29-native group (any relay) | our server only | none | never |
-| `spaceAsset` | space icon, onboarding images, space emoji sets, images inside space-exclusive articles | our server only | none | never |
+| `spaceAsset` | space icon, onboarding images, the space's emoji, images inside space-exclusive articles | our server only | none | never |
 | `dm` | NIP-17 DM / room attachments (AES-GCM ciphertext, `DM_WIRE_CONTRACT.md` §3.4) | personal list | none | never |
 | `private` | local-only content (desktop "private" music notes) | personal list | none | never |
 | `public` | notes, replies, public articles, profile picture/banner | personal list | none | `PUBLIC_FALLBACK_SERVERS` when `publicFallback` is on |

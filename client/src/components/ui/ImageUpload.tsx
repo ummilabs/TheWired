@@ -13,7 +13,7 @@ const WEB_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
  * icon set on a Mac shows everywhere else as a broken image. Throws when this
  * webview can't decode it either.
  */
-async function toWebImage(file: File): Promise<File> {
+export async function toWebImage(file: File): Promise<File> {
   if (WEB_IMAGE_TYPES.includes(file.type)) return file;
   const unsupported = new Error("Unsupported image format. Use JPEG, PNG, WebP or GIF.");
   const src = URL.createObjectURL(file);

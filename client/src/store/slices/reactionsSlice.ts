@@ -1,10 +1,13 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import { reactionKey } from "@/features/emoji/customEmoji";
 import { recordOf } from "../recordOf";
 
 /** A reaction's reactor + content, keyed by its kind:7 event id. */
 interface ReactionEntry {
   reactor: string;
   content: string;
+  /** A custom emoji's image, from the reaction itself. */
+  emojiUrl?: string;
 }
 
 interface ReactionsState {
@@ -25,6 +28,8 @@ export interface ReactionInput {
   reactor: string;
   content: string;
   eventId: string;
+  /** From the event's NIP-30 tag; only for a `:shortcode:`. */
+  emojiUrl?: string;
 }
 
 function applyReaction(state: ReactionsState, r: ReactionInput): void {
@@ -33,7 +38,11 @@ function applyReaction(state: ReactionsState, r: ReactionInput): void {
     target = {};
     state.byTarget[r.targetEventId] = target;
   }
-  target[r.eventId] = { reactor: r.reactor, content: r.content || "+" }; // NIP-25: "" ⇒ "+"
+  target[r.eventId] = {
+    reactor: r.reactor,
+    content: r.content || "+", // NIP-25: "" ⇒ "+"
+    ...(r.emojiUrl ? { emojiUrl: r.emojiUrl } : {}),
+  };
   state.byEventId[r.eventId] = r.targetEventId;
 }
 
@@ -104,16 +113,17 @@ export function selectMyReactionEventIds(
   targetId: string,
   myPubkey: string | null,
   content?: string,
+  emojiUrl?: string,
 ): string[] {
   if (!myPubkey) return [];
   const t = state.reactions.byTarget[targetId];
   if (!t) return [];
-  const wanted = content === undefined ? undefined : content || "+";
+  const wanted = content === undefined ? undefined : reactionKey(content || "+", emojiUrl);
   const ids: string[] = [];
   for (const id of Object.keys(t)) {
     const entry = t[id];
     if (entry.reactor !== myPubkey) continue;
-    if (wanted !== undefined && entry.content !== wanted) continue;
+    if (wanted !== undefined && reactionKey(entry.content, entry.emojiUrl) !== wanted) continue;
     ids.push(id);
   }
   return ids;
@@ -136,6 +146,8 @@ export function selectReactionEventIdsFor(
 
 export interface ReactionPill {
   content: string;
+  /** A custom emoji's image, as the first of its reactions brought it. */
+  emojiUrl?: string;
   count: number;
   /** True when `myPubkey` (if given) is among this emoji's reactors. */
   mine: boolean;
@@ -148,14 +160,15 @@ export function aggregateReactions(
   myPubkey?: string | null,
 ): ReactionPill[] {
   if (!map) return [];
-  const grouped: Record<string, { count: number; mine: boolean }> = {};
-  for (const id of Object.keys(map)) {
-    const { content, reactor } = map[id];
-    const g = grouped[content] ?? (grouped[content] = { count: 0, mine: false });
-    g.count += 1;
-    if (myPubkey && reactor === myPubkey) g.mine = true;
+  const grouped = new Map<string, ReactionPill>();
+  for (const { content, reactor, emojiUrl } of Object.values(map)) {
+    const key = reactionKey(content, emojiUrl);
+    let pill = grouped.get(key);
+    if (!pill) grouped.set(key, (pill = { content, count: 0, mine: false, ...(emojiUrl ? { emojiUrl } : {}) }));
+    pill.count += 1;
+    if (myPubkey && reactor === myPubkey) pill.mine = true;
   }
-  return Object.entries(grouped).map(([content, { count, mine }]) => ({ content, count, mine }));
+  return [...grouped.values()];
 }
 
 export function selectReactionAggregate(
