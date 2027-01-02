@@ -449,7 +449,9 @@ describe("push pipeline, relay socket to push service", () => {
       .to(IOS)
       .map((m) => String(m.data?.url))
       .sort();
-    expect(spacesPushed).toEqual(
+    // Each links its channel at the message that names the member.
+    for (const url of spacesPushed) expect(url).toMatch(/\?m=[0-9a-f]{64}$/);
+    expect(spacesPushed.map((url) => url.split("?")[0])).toEqual(
       ["soot://space/badge/channel/badge-general", "soot://space/hour/channel/hour-general", "soot://space/plain/channel/plain-general"].sort(),
     );
     for (const m of push.to(IOS)) expect(m).toMatchObject({ body: "mentioned you", channelId: "spaces" });
