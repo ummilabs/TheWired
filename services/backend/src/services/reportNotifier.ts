@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
-import type { ReportCategory, ReportRow } from "../db/schema/reports.js";
+import { URGENT_CATEGORY, type ReportCategory, type ReportRow } from "../db/schema/reports.js";
 import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { enqueueNotification } from "./notificationEnqueue.js";
@@ -37,6 +37,7 @@ const TARGET_NOUN: Record<ReportRow["targetType"], string> = {
 
 /** The reason as the report form words it; nothing for "something else". */
 export const REASON: Record<ReportCategory, string | null> = {
+  child_safety: "a child's safety",
   spam: "spam",
   harassment: "harassment or hate",
   nudity: "nudity or sexual content",
@@ -55,6 +56,8 @@ function targetNoun(row: ReportRow): string {
   if (row.targetType === "event" && row.targetKind === KIND_CHAT_MESSAGE) return "a message in a space";
   return TARGET_NOUN[row.targetType];
 }
+
+const isUrgent = (row: ReportRow) => row.category === URGENT_CATEGORY;
 
 /** Deep link soot's admin inbox opens. */
 export function reportDeepLink(id: string): string {
@@ -82,7 +85,7 @@ async function openCount(row: ReportRow): Promise<number> {
 
 /** The webhook text: what was reported and where to look, nothing personal. */
 export async function webhookMessage(row: ReportRow): Promise<string> {
-  const lines = [`**new report** \`${row.id}\` — ${row.category} · ${targetNoun(row)} (${row.source})`];
+  const lines = [`**${isUrgent(row) ? "URGENT report" : "new report"}** \`${row.id}\` — ${row.category} · ${targetNoun(row)} (${row.source})`];
   if (row.targetEventId && row.targetType !== "dm") lines.push(`event: \`${row.targetEventId}\``);
   if (row.targetType === "dm" && row.targetEventId) lines.push(`gift wrap: \`${row.targetEventId}\` (unreadable — judge the pattern)`);
   // The coordinate's `d` part is the reporter's text: no backticks or line
@@ -101,6 +104,9 @@ export async function webhookMessage(row: ReportRow): Promise<string> {
 export const WEBHOOK_BURST = 20;
 export const WEBHOOK_WINDOW_SEC = 600;
 const WEBHOOK_WINDOW_KEY = "reports:webhook:window";
+
+/** Urgent ones are counted apart: a flood of the others must not hold them back. */
+const URGENT_WINDOW_KEY = "reports:webhook:window:urgent";
 
 async function send(content: string): Promise<void> {
   const res = await fetch(config.reportWebhookUrl, {
@@ -121,8 +127,9 @@ async function postWebhook(row: ReportRow): Promise<void> {
   const redis = getRedis();
   // Create the window WITH its TTL in one command, then count: an INCR-then-
   // EXPIRE pair could leave a key without a TTL and mute the webhook for good.
-  await redis.set(WEBHOOK_WINDOW_KEY, "0", "EX", WEBHOOK_WINDOW_SEC, "NX");
-  const n = await redis.incr(WEBHOOK_WINDOW_KEY);
+  const window = isUrgent(row) ? URGENT_WINDOW_KEY : WEBHOOK_WINDOW_KEY;
+  await redis.set(window, "0", "EX", WEBHOOK_WINDOW_SEC, "NX");
+  const n = await redis.incr(window);
   if (n > WEBHOOK_BURST) {
     if (n === WEBHOOK_BURST + 1) {
       await send(
@@ -140,10 +147,11 @@ async function pushAdmins(row: ReportRow): Promise<void> {
     await enqueueNotification({
       pubkey: admin,
       type: "report",
-      title: "new report",
+      title: isUrgent(row) ? "urgent report" : "new report",
       body: [REASON[row.category], targetNoun(row)].filter(Boolean).join(" · "),
       url: reportDeepLink(row.id),
-      collapseKey: "report",
+      // Not replaced on the phone by the next ordinary one.
+      collapseKey: isUrgent(row) ? "report-urgent" : "report",
       data: { reportId: row.id, recipient: admin },
     });
   }

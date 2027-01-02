@@ -18,6 +18,7 @@ const REASONS: [ReportCategory, string][] = [
   ["spam", "Spam"],
   ["harassment", "Harassment or hate"],
   ["nudity", "Nudity or sexual content"],
+  ["child_safety", "It puts a child at risk"],
   ["illegal", "Violence or illegal content"],
   ["impersonation", "Pretending to be someone else"],
   ["malware", "Scam or harmful link"],

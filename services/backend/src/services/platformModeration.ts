@@ -7,6 +7,9 @@ import { nanoid } from "../lib/id.js";
 import { dropEventDoc } from "./eventSearchIndex.js";
 import { parseCoordinate } from "../lib/reports/reportInput.js";
 import { reportIsAbout, reportIsAboutNobody } from "../lib/reports/reportAbout.js";
+import { addressOf } from "./eventAddress.js";
+import { holdFiles } from "./heldFiles.js";
+import { forgetHiddenContent } from "./hiddenContent.js";
 import { musicService } from "./musicService.js";
 import { suspensionService, type SuspensionMode } from "./suspensionService.js";
 import { voiceModeration } from "./voiceModeration.js";
@@ -22,12 +25,14 @@ import { failureReason } from "../lib/failureReason.js";
  *
  *   remove_event   tombstone + delete from relay.events + Meilisearch, and
  *                  the own-server blobs its author uploaded for it are deleted
- *                  and denylisted. Reversible: `restoreEvent` re-publishes the
- *                  kept copy (the blobs are not recoverable).
+ *                  and denylisted, or set aside as evidence (`keepFiles`).
+ *                  Reversible: `restoreEvent` re-publishes the kept copy (the
+ *                  blobs are not recoverable).
  *   remove_music   the existing `musicService.deleteMusic` path (blobs, HLS,
  *                  plays, counts) + tombstones. The event is restorable, the
  *                  deleted audio is not.
- *   suspend_pubkey relay.suspended_pubkeys (the relay refuses writes) + hidden
+ *   suspend_pubkey relay.suspended_pubkeys (the relay refuses writes and serves
+ *                  what was posted before only to its author) + hidden
  *                  from API responses, refused API writes
  *                  (middleware/suspendedWriteGuard.ts) and taken out of voice.
  *                  Reversible: `liftSuspension`.
@@ -37,6 +42,8 @@ import { failureReason } from "../lib/failureReason.js";
  * The relay owns relay.tombstones / relay.suspended_pubkeys (relay migration
  * 006) and enforces them on its write path; deploy the relay first.
  */
+
+export { addressOf };
 
 export interface RelayEventRow {
   id: string;
@@ -53,6 +60,9 @@ export interface ActionContext {
   actor: string;
   reportId?: string;
   note?: string | null;
+  /** Keep the files of what is taken down, where nobody can open them, instead
+   *  of deleting them (services/heldFiles.ts). */
+  keepFiles?: boolean;
 }
 
 const MUSIC_KINDS = new Set([31683, 33123]);
@@ -124,6 +134,7 @@ async function tombstone(row: RelayEventRow, ctx: ActionContext): Promise<void> 
               removed_by = EXCLUDED.removed_by, reason = EXCLUDED.reason,
               report_id = EXCLUDED.report_id, event = COALESCE(EXCLUDED.event, relay.tombstones.event)`,
   );
+  forgetHiddenContent();
 }
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -161,20 +172,27 @@ export function referencedOwnBlobShas(event: { tags: string[][]; content: string
   return [...shas];
 }
 
-/**
- * Delete and denylist the own-server blobs a removed event carried
- * (docs/MEDIA_STORAGE.md §6). Only blobs the event's AUTHOR owns: an event can
- * point at anyone's blob, and removing it must not take a third party's media
- * down with it. Returns the purged shas.
- */
-async function purgeEventBlobs(row: RelayEventRow, ctx: ActionContext): Promise<string[]> {
+/** The own-server blobs an event carries that its AUTHOR owns: an event can
+ *  point at anyone's blob, and removing it must not take a third party's media
+ *  down with it. */
+async function ownBlobsOf(row: RelayEventRow): Promise<string[]> {
   const shas = referencedOwnBlobShas(row);
   if (shas.length === 0) return [];
   const owned = await db
     .select({ sha256: blobOwners.sha256 })
     .from(blobOwners)
     .where(and(eq(blobOwners.pubkey, row.pubkey), inArray(blobOwners.sha256, shas)));
-  const purged = owned.map((r) => r.sha256);
+  return owned.map((r) => r.sha256);
+}
+
+/**
+ * Delete and denylist the own-server blobs a removed event carried
+ * (docs/MEDIA_STORAGE.md §6), or set them aside. Returns their shas.
+ */
+async function purgeEventBlobs(row: RelayEventRow, ctx: ActionContext): Promise<string[]> {
+  const purged = await ownBlobsOf(row);
+  if (purged.length === 0) return [];
+  if (ctx.keepFiles) await holdFiles(purged, { eventId: row.id, pubkey: row.pubkey, reportId: ctx.reportId, by: ctx.actor });
   const reason = `removed with event ${row.id}${ctx.reportId ? ` (report ${ctx.reportId})` : ""}`;
   await purgeAndDenylistBlobs(purged, reason);
   return purged;
@@ -191,12 +209,6 @@ export type RemoveResult =
       coordinate?: string | null;
     }
   | { ok: false; code: "EVENT_NOT_FOUND" | "NOT_MUSIC" };
-
-/** `kind:pubkey:d` of an addressable event, null for any other. */
-export function addressOf(row: Pick<RelayEventRow, "kind" | "pubkey" | "tags">): string | null {
-  if (row.kind < 30000 || row.kind >= 40000) return null;
-  return `${row.kind}:${row.pubkey}:${row.tags.find((t) => t[0] === "d")?.[1] ?? ""}`;
-}
 
 /**
  * The one post a removal is meant for. A removal starts from a report, and a
@@ -290,6 +302,7 @@ export async function removeEvent(target: RemoveTarget, ctx: ActionContext): Pro
     eventId: row.id,
     kind: row.kind,
     blobs: blobsPurged.length > 0 ? blobsPurged : undefined,
+    filesKept: (ctx.keepFiles && blobsPurged.length > 0) || undefined,
     note: ctx.note ?? undefined,
   });
   return { ok: true, removed: [row.id], pubkey: row.pubkey, music: false, coordinate: addressOf(row) };
@@ -329,21 +342,54 @@ export async function removeMusic(target: RemoveTarget, ctx: ActionContext): Pro
   )) as unknown as RelayEventRow[];
   if (rows.length === 0) return goneAlready();
   for (const row of rows) await tombstone({ ...row, created_at: Number(row.created_at) }, ctx);
+  // Its files have to be written down before the release that names them goes.
+  const kept: string[] = [];
+  if (ctx.keepFiles) {
+    for (const row of rows) {
+      const files = await ownBlobsOf(row);
+      await holdFiles(files, { eventId: row.id, pubkey: row.pubkey, reportId: ctx.reportId, by: ctx.actor });
+      kept.push(...files);
+    }
+  }
   await musicService.deleteMusic(c.kind, c.pubkey, c.d);
+  // What is evidence can't be uploaded again either.
+  if (kept.length > 0) {
+    await purgeAndDenylistBlobs([...new Set(kept)], `removed with ${c.kind}:${c.pubkey}${ctx.reportId ? ` (report ${ctx.reportId})` : ""}`);
+  }
   const removed = `${c.kind}:${c.pubkey}:${c.d}`;
   await logPlatformAudit(ctx.actor, "report_remove_music", c.pubkey, {
     reportId: ctx.reportId,
     coordinate: removed,
     eventIds: rows.map((r) => r.id),
+    filesKept: kept.length > 0 || undefined,
     note: ctx.note ?? undefined,
   });
   return { ok: true, removed: rows.map((r) => r.id), pubkey: c.pubkey, music: true, coordinate: removed };
 }
 
+/**
+ * Take down a post this server doesn't have: one that the apps show from
+ * another relay. Nothing is deleted here, because nothing is here. Its id is
+ * refused from now on and the apps leave it out (services/hiddenContent.ts).
+ * The caller has checked the event's signature: that is what says whose it is.
+ */
+export async function removeElsewhere(row: RelayEventRow, ctx: ActionContext): Promise<void> {
+  const { id, pubkey, created_at, kind, tags, content, sig } = row;
+  await tombstone({ id, pubkey, created_at, kind, tags, content, sig }, ctx);
+  await logPlatformAudit(ctx.actor, MUSIC_KINDS.has(kind) ? "report_remove_music" : "report_remove_event", pubkey, {
+    reportId: ctx.reportId,
+    eventId: id,
+    kind,
+    elsewhere: true,
+    note: ctx.note ?? undefined,
+  });
+}
+
 export type SuspendResult = { ok: true; closedReports: number } | { ok: false; code: "TARGET_IS_ADMIN" };
 
 /**
- * Suspend an account: the relay refuses its writes, the API hides it. With
+ * Suspend an account: the relay refuses its writes and serves what it posted
+ * before only to itself, the API hides it, and the apps leave it out. With
  * `mode = "shadowed"` the relay keeps accepting its writes but serves them
  * only to the author (relay migration 008), and the API hides it the same
  * way — the account is not told. Re-running with the other mode switches
@@ -368,6 +414,7 @@ export async function suspendPubkey(
               report_id = EXCLUDED.report_id, mode = EXCLUDED.mode`,
   );
   suspensionService.invalidate();
+  forgetHiddenContent();
   // Not for a shadow: being thrown out of a call would tell them.
   if (mode === "suspended") voiceModeration.removeEverywhere(pubkey);
   await suspensionService.purgeSearchDocs(pubkey);
@@ -405,6 +452,7 @@ export async function liftSuspension(pubkey: string, actor: string, note?: strin
   )) as unknown as unknown[];
   if (rows.length === 0) return false;
   suspensionService.invalidate();
+  forgetHiddenContent();
   // The lift holds without it.
   await suspensionService.reindexSearchDocs(pubkey).catch((err) => {
     console.error("[suspensions] reindex failed:", failureReason(err));
@@ -470,11 +518,13 @@ export async function restoreEvent(eventId: string, actor: string, note?: string
   await db.execute(
     sql`UPDATE relay.tombstones SET restored_at = NOW(), restored_by = ${actor} WHERE event_id = ${eventId}`,
   );
+  forgetHiddenContent();
   const published = await publishToRelay(tomb.event);
   if (!published.ok) {
     await db.execute(
       sql`UPDATE relay.tombstones SET restored_at = NULL, restored_by = NULL WHERE event_id = ${eventId}`,
     );
+    forgetHiddenContent();
     return { ok: false, code: "RELAY_REFUSED", message: published.message };
   }
   await logPlatformAudit(actor, "event_restore", tomb.event.pubkey, { eventId, kind: tomb.event.kind, note: note ?? undefined });

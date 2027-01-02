@@ -2,6 +2,7 @@ import { text, integer, bigint, boolean, timestamp, jsonb, index, primaryKey } f
 import { appSchema, spaces } from "./spaces.js";
 
 export const REPORT_CATEGORIES = [
+  "child_safety",
   "spam",
   "harassment",
   "nudity",
@@ -12,6 +13,10 @@ export const REPORT_CATEGORIES = [
   "other",
 ] as const;
 export type ReportCategory = (typeof REPORT_CATEGORIES)[number];
+
+/** Seen to before anything else: first in the queue, a push of its own, and
+ *  the files of what is taken down for it are kept (services/heldFiles.ts). */
+export const URGENT_CATEGORY = "child_safety" satisfies ReportCategory;
 
 export const REPORT_TARGET_TYPES = ["event", "user", "dm", "voice", "track", "album"] as const;
 export type ReportTargetType = (typeof REPORT_TARGET_TYPES)[number];

@@ -591,6 +591,9 @@ async fn a_post_the_operator_puts_back_is_let_in_whatever_became_of_its_author()
         assert!(ok, "{why}");
         assert!(stored(&r.pool, &ev.id).await);
     }
+    // Back in place, but a suspended author's posts stay out of sight.
+    assert!(r.state.is_shadowed_for(&suspended.pubkey, None));
+    assert!(!r.state.is_shadowed_for(&muted.pubkey, None));
 
     // It lets that one event in, not its author.
     for who in &people {

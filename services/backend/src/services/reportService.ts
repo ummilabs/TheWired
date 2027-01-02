@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
-import { reports, type ReportRow, type ReportStatus } from "../db/schema/reports.js";
+import { reports, URGENT_CATEGORY, type ReportCategory, type ReportRow, type ReportStatus } from "../db/schema/reports.js";
 import { cachedProfiles } from "../db/schema/profiles.js";
 import { config } from "../config.js";
 import { nanoid } from "../lib/id.js";
@@ -13,6 +13,7 @@ import {
   getRelayEvent,
   isThePost,
   logPlatformAudit,
+  removeElsewhere,
   removeEvent,
   removeMusic,
   suspendPubkey,
@@ -20,6 +21,7 @@ import {
   type ActionContext,
   type RelayEventRow,
 } from "./platformModeration.js";
+import { verifyEvent } from "../lib/nostr/eventVerifier.js";
 import { notifyNewReport } from "./reportNotifier.js";
 import { spaceReportService, type SpaceReportNews } from "./spaceReportService.js";
 import { notifyModerators } from "./spaceReportNotifier.js";
@@ -412,11 +414,16 @@ export type FileResult =
 
 const NOT_NOTIFIED = Promise.resolve();
 
-/** The reporter already has `cap` open reports (counted up to the cap). */
-async function reporterAtCap(pubkey: string, cap: number): Promise<boolean> {
+/** The reporter already has `cap` open reports (counted up to the cap). Urgent
+ *  ones are counted by themselves: whoever reported a lot of spam must still
+ *  get one about a child through. */
+async function reporterAtCap(pubkey: string, category: ReportCategory, cap: number): Promise<boolean> {
   const [row] = (await db.execute(
     sql`SELECT COUNT(*)::int AS n FROM (
-          SELECT 1 FROM app.reports WHERE reporter_pubkey = ${pubkey} AND status = 'open' LIMIT ${cap}) o`,
+          SELECT 1 FROM app.reports
+          WHERE reporter_pubkey = ${pubkey} AND status = 'open'
+            AND (category = ${URGENT_CATEGORY}) = ${category === URGENT_CATEGORY}
+          LIMIT ${cap}) o`,
   )) as unknown as Array<{ n: number }>;
   return (row?.n ?? 0) >= cap;
 }
@@ -447,7 +454,39 @@ async function announce(report: ReportRow | null, news: readonly SpaceReportNews
 async function repeated(report: ReportRow, input: ReportInput): Promise<FileResult> {
   const replayed = input.reportEventId !== null && report.reportEventId === input.reportEventId;
   const news = report.status === "open" ? await spaceReportService.take(report, input, replayed) : [];
+  // The operators' copy keeps the first reason, except for the one that can't wait.
+  if (!replayed && input.category === URGENT_CATEGORY && report.category !== URGENT_CATEGORY) {
+    const [raised] = await db
+      .update(reports)
+      .set({ category: URGENT_CATEGORY, note: input.note ?? report.note })
+      .where(and(eq(reports.id, report.id), eq(reports.status, "open"), ne(reports.category, URGENT_CATEGORY)))
+      .returning();
+    if (raised) return { limited: false, report: raised, created: false, notified: announce(raised, news) };
+  }
   return { limited: false, report, created: false, notified: announce(null, news) };
+}
+
+/** Was this post reported over a child, in this report or another one? */
+async function overAChild(row: ReportRow, post: ReportedPost): Promise<boolean> {
+  if (row.category === URGENT_CATEGORY) return true;
+  const same = [
+    row.targetEventId ? sql`target_event_id = ${row.targetEventId}` : null,
+    post.coordinate ? reportIsAboutAddress(post.coordinate) : null,
+  ].filter((v) => v !== null);
+  if (same.length === 0) return false;
+  const found = (await db.execute(
+    sql`SELECT 1 FROM app.reports
+        WHERE category = ${URGENT_CATEGORY} AND status <> 'dismissed' AND (${sql.join(same, sql` OR `)}) LIMIT 1`,
+  )) as unknown as unknown[];
+  return found.length > 0;
+}
+
+/** Is this, signature checked, the event the report names? By its id; or, for
+ *  a report that gives only an address, by that. And never somebody else's
+ *  where this server knows whose post it is. */
+function isReportedEvent(event: RelayEventRow, row: ReportRow, post: ReportedPost): boolean {
+  const named = row.targetEventId ? event.id === row.targetEventId : addressOf(event) === row.targetCoordinate;
+  return named && (post.author === null || isThePost(event, post)) && verifyEvent(event);
 }
 
 export interface FileOptions {
@@ -478,7 +517,7 @@ export const reportService = {
     // report is not a new one — it folds in as it would below the cap.
     const cap = config.reportsMaxOpenPerReporter;
     const limited =
-      !foreign && cap > 0 && !!input.reporterPubkey && (await reporterAtCap(input.reporterPubkey, cap));
+      !foreign && cap > 0 && !!input.reporterPubkey && (await reporterAtCap(input.reporterPubkey, input.category, cap));
     if (limited) {
       const existing = await findExisting(input);
       if (existing) return repeated(existing, input);
@@ -600,7 +639,8 @@ export const reportService = {
     return row ?? null;
   },
 
-  /** Newest first, keyset-paginated. */
+  /** Newest first, keyset-paginated. What is open and about a child comes
+   *  before everything else. */
   async list(opts: { status: ReportStatus; target?: string; cursor?: string; limit?: number }) {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
     await decideBacklog();
@@ -612,14 +652,20 @@ export const reportService = {
       // Compare against the cursor row's stored timestamp: Postgres keeps
       // microseconds, a JS Date only milliseconds.
       conditions.push(
-        sql`(${reports.createdAt}, ${reports.id}) < (SELECT r.created_at, r.id FROM app.reports r WHERE r.id = ${after})`,
+        opts.status === "open"
+          ? sql`((category = 'child_safety'), created_at, id) < (SELECT (r.category = 'child_safety'), r.created_at, r.id FROM app.reports r WHERE r.id = ${after})`
+          : sql`(${reports.createdAt}, ${reports.id}) < (SELECT r.created_at, r.id FROM app.reports r WHERE r.id = ${after})`,
       );
     }
     const rows = await db
       .select()
       .from(reports)
       .where(and(...conditions))
-      .orderBy(desc(reports.createdAt), desc(reports.id))
+      .orderBy(
+        ...(opts.status === "open" ? [sql`(category = 'child_safety') DESC`] : []),
+        desc(reports.createdAt),
+        desc(reports.id),
+      )
       .limit(limit + 1);
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
@@ -736,7 +782,7 @@ export const reportService = {
     action: ReportAction,
     actor: string,
     note?: string | null,
-    opts: { all?: boolean } = {},
+    opts: { all?: boolean; keepFiles?: boolean; event?: RelayEventRow } = {},
   ): Promise<
     | { ok: true; report: ReportRow; siblings: number; detail?: Record<string, unknown> }
     | { ok: false; status: number; code: string; error: string }
@@ -784,13 +830,29 @@ export const reportService = {
         // Only the post it is about. Not what else the report's id or address
         // may lead to by now: no reviewer was shown that.
         const target = { eventId: row.targetEventId, coordinate: post.coordinate, author: post.author };
-        const result = action === "remove_music" ? await removeMusic(target, ctx) : await removeEvent(target, ctx);
+        ctx.keepFiles = opts.keepFiles ?? (await overAChild(row, post));
+        let result = action === "remove_music" ? await removeMusic(target, ctx) : await removeEvent(target, ctx);
+        if (!result.ok && result.code === "EVENT_NOT_FOUND" && opts.event) {
+          // Not here, but the reviewer has it from another relay.
+          const event = opts.event;
+          if (!isReportedEvent(event, row, post)) {
+            return { ok: false, status: 400, code: "EVENT_MISMATCH", error: "That is not the reported event" };
+          }
+          await removeElsewhere(event, ctx);
+          // Its signature says whose it is, so the reports of it know now.
+          await db
+            .update(reports)
+            .set({ authorPubkey: event.pubkey, postCoordinate: addressOf(event) })
+            .where(and(isNull(reports.authorPubkey), or(eq(reports.id, row.id), eq(reports.targetEventId, event.id))));
+          result = { ok: true, removed: [event.id], pubkey: event.pubkey, music: false, coordinate: addressOf(event) };
+        }
         if (!result.ok) {
           return result.code === "NOT_MUSIC"
             ? { ok: false, status: 400, code: "NOT_MUSIC", error: "The reported event is not a track or album" }
             : { ok: false, status: 404, code: "EVENT_NOT_FOUND", error: "The reported event is not on this relay" };
         }
         detail.removed = result.removed;
+        if (ctx.keepFiles) detail.filesKept = true;
         // The other reports this answers: of the events that were removed, and
         // of the address that was. Not of the id this report names, unless it
         // was that event: the id is the reporter's word, and the post may have

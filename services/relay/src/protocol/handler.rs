@@ -570,8 +570,10 @@ async fn handle_event(
             // A shadowed author's write goes through as normal (it must not
             // learn it is shadowed); make sure the live-broadcast filter
             // already knows the pubkey before this event is fanned out, even
-            // if the periodic refresh hasn't run since the operator acted.
-            if mstate.shadowed {
+            // if the periodic refresh hasn't run since the operator acted. The
+            // same for a removed post put back while its author is suspended,
+            // the one post of theirs that still gets this far.
+            if mstate.shadowed || (mstate.suspended && moderation_gate::hidden_by_suspension(event.kind)) {
                 state.note_shadowed(&event.pubkey);
             }
             mstate

@@ -17,7 +17,7 @@
  *   content = the reporter's optional note (never the reported text)
  *
  * Triage keys on the `l` category, not the NIP-56 type: harassment and
- * copyright both travel as NIP-56 "other". A plain NIP-56 report from another
+ * copyright both travel as NIP-56 "other", child_safety as "illegal". A plain NIP-56 report from another
  * client (no `l` tags) is still accepted, its category mapped from the type.
  */
 import {

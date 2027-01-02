@@ -5,15 +5,17 @@ import { buildMusicSearchDoc } from "../lib/musicSearchDoc.js";
 import { isIndexableMusic } from "../lib/musicListing.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { SEARCHABLE_KINDS } from "../lib/eventSearchDoc.js";
+import type { ReportCategory } from "../db/schema/reports.js";
 
 /**
  * Platform suspensions (`suspend_pubkey`, App Store 1.2) as the backend sees
  * them. The relay refuses a suspended account's writes on its own
- * (`relay.suspended_pubkeys`, relay migration 006); this module hides the
- * account from API responses: search, people, music browse, discovery,
- * trending, profiles and share pages. Events stay in relay.events and stay
- * readable over the relay — the owner chose API-only hiding — so lifting a
- * suspension restores everything by re-indexing.
+ * (`relay.suspended_pubkeys`, relay migration 006) and serves what it posted
+ * before only to itself; this module hides the account from API responses:
+ * search, people, music browse, discovery, trending, profiles and share pages.
+ * Events stay in relay.events, so lifting a suspension restores everything by
+ * re-indexing. Copies on other relays are left out by the apps
+ * (services/hiddenContent.ts).
  *
  * A row with `mode = 'shadowed'` (relay migration 008, `shadow_pubkey`) is
  * the softer tier: the relay keeps accepting the account's writes and serves
@@ -29,6 +31,9 @@ import { SEARCHABLE_KINDS } from "../lib/eventSearchDoc.js";
  * succeeded does it fail OPEN to "nobody is suspended" — a missing relay table
  * during a deploy must not take search down.
  */
+
+/** Reasons a suspended account isn't told. "other" says nothing. */
+const UNSAID_REASONS: ReadonlySet<ReportCategory> = new Set(["child_safety", "illegal", "other"]);
 
 export type SuspensionMode = "suspended" | "shadowed";
 
@@ -88,6 +93,23 @@ export const suspensionService = {
   /** The active tier for `pubkey`, or null when it is neither. */
   async modeOf(pubkey: string): Promise<SuspensionMode | null> {
     return (await modes()).get(pubkey) ?? null;
+  },
+
+  /**
+   * What a suspended account may know about it, null for anyone else. Never
+   * that an account is shadowed: it gets the answer everybody gets. The reason
+   * is the one the report gave, not the admin's note, and it is left out where
+   * saying it could warn someone the police should hear of first.
+   */
+  async ownStanding(pubkey: string): Promise<{ since: string; reason?: ReportCategory } | null> {
+    const [row] = (await db.execute(
+      sql`SELECT s.suspended_at, r.category
+          FROM relay.suspended_pubkeys s LEFT JOIN app.reports r ON r.id = s.report_id
+          WHERE s.pubkey = ${pubkey} AND s.lifted_at IS NULL AND s.mode IS DISTINCT FROM 'shadowed'`,
+    )) as unknown as Array<{ suspended_at: Date | string; category: ReportCategory | null }>;
+    if (!row) return null;
+    const reason = row.category && !UNSAID_REASONS.has(row.category) ? row.category : undefined;
+    return { since: new Date(row.suspended_at).toISOString(), ...(reason ? { reason } : {}) };
   },
 
   /** Drop items authored by a suspended account. No query when nobody is. */

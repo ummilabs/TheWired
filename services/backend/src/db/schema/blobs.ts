@@ -1,4 +1,4 @@
-import { text, bigint, integer, primaryKey, foreignKey } from "drizzle-orm/pg-core";
+import { text, bigint, integer, timestamp, primaryKey, foreignKey } from "drizzle-orm/pg-core";
 import { appSchema } from "./spaces.js";
 
 /** Content-addressed blob storage metadata (Blossom BUD-01/02) */
@@ -74,3 +74,21 @@ export const blobDenylist = appSchema.table("blob_denylist", {
   reason: text("reason"),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
 });
+
+/** Files of a removed post that are kept as evidence, migration 0074
+ *  (services/heldFiles.ts). */
+export const heldFiles = appSchema.table(
+  "held_files",
+  {
+    sha256: text("sha256").notNull(),
+    eventId: text("event_id").notNull(),
+    pubkey: text("pubkey").notNull(),
+    reportId: text("report_id"),
+    type: text("type"),
+    size: bigint("size", { mode: "number" }),
+    uploadedAt: bigint("uploaded_at", { mode: "number" }),
+    heldBy: text("held_by").notNull(),
+    heldAt: timestamp("held_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.sha256, t.eventId] })],
+);

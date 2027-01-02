@@ -15,6 +15,7 @@ import { removeCoverVariants } from "../lib/coverVariants.js";
 import type { SpooledUpload } from "../lib/spoolUpload.js";
 import { invalidateBlobStatus } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
+import { isHeld, setAside } from "./heldFiles.js";
 import { forgetGoneReleases } from "./protectedMedia.js";
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
@@ -150,7 +151,7 @@ export async function dropClaim(sha256: string, pubkey: string, tx: Tx): Promise
 
 /**
  * Remove the bytes of a file whose row is gone, with its cover sizes and the
- * stream made from it. Does nothing while the row is there, so it is safe to
+ * stream made from it. One that is kept as evidence is set aside instead. Does nothing while the row is there, so it is safe to
  * call for any file, and again after a deletion that broke off.
  */
 export async function removeUnclaimed(sha256: string): Promise<void> {
@@ -160,7 +161,8 @@ export async function removeUnclaimed(sha256: string): Promise<void> {
     await lockBlob(sha256, tx);
     const [blob] = await tx.select({ sha256: blobs.sha256 }).from(blobs).where(eq(blobs.sha256, sha256));
     if (blob) return;
-    await unlink(join(BLOB_DIR, sha256)).catch(() => {});
+    if (await isHeld(sha256, tx)) await setAside(sha256);
+    else await unlink(join(BLOB_DIR, sha256)).catch(() => {});
     await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
     await removeCoverVariants(BLOB_DIR, sha256);
   });

@@ -37,6 +37,7 @@ import { linkPreviewRoutes } from "./routes/linkPreview.js";
 import { shareAssetRoutes } from "./routes/shareAssets.js";
 import { reportsRoutes } from "./routes/reports.js";
 import { adminRoutes } from "./routes/admin.js";
+import { hiddenRoutes } from "./routes/hidden.js";
 import { accountRoutes } from "./routes/account.js";
 import { mediaGrantRoutes } from "./routes/mediaGrant.js";
 import { authContext } from "./middleware/authContext.js";
@@ -147,6 +148,7 @@ export async function createServer() {
   // account deletion (5.1.1(v)).
   await server.register(reportsRoutes, { prefix: "/reports" });
   await server.register(adminRoutes, { prefix: "/admin" });
+  await server.register(hiddenRoutes, { prefix: "/moderation" });
   await server.register(accountRoutes, { prefix: "/account" });
   // Viewer grants for gated space media (docs/MEDIA_STORAGE.md §4).
   await server.register(mediaGrantRoutes, { prefix: "/media-grant" });

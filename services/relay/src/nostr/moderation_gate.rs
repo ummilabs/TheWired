@@ -8,9 +8,11 @@
 //!   - `relay.suspended_pubkeys` — accounts the operator suspended. The relay
 //!     refuses their writes, except a NIP-09 deletion (kind 5) or a NIP-62
 //!     request to vanish (kind 62): a suspended account may still take its own
-//!     content down. A row with `mode = 'shadowed'` (migration 008) is the
-//!     softer tier: writes are accepted and stored with a normal OK, but the
-//!     read paths (`db::moderation::pg_not_shadowed_predicate`, the live
+//!     content down. What it posted before is served to nobody but itself
+//!     ([`hidden_by_suspension`]) and comes back when the suspension is lifted;
+//!     what other people need from it stays. A row with `mode = 'shadowed'`
+//!     (migration 008) is the softer tier: writes are accepted and stored with a normal OK, but the
+//!     read paths (`db::moderation::pg_not_hidden_predicate`, the live
 //!     broadcast filter in `connection.rs`) serve them only to the author.
 //!     A moderator's delete is the exception ([`hidden_by_shadow`]).
 //!
@@ -50,6 +52,21 @@ pub const KIND_MOD_DELETE: i32 = 9005;
 /// seen too, by the members' apps and by the space's log.
 pub fn hidden_by_shadow(kind: i32) -> bool {
     kind != KIND_MOD_DELETE
+}
+
+/// Kinds of a suspended account that others go on needing, so its suspension
+/// doesn't hide them: its deletions (5, 62), or copies of what it deleted would
+/// stay in people's apps; the keys it gave others to an encrypted space (4291),
+/// or they could no longer read one another there; and where it gets its mail
+/// (10002, 10050), because it may still read what it is sent.
+pub const KEPT_WHILE_SUSPENDED: [i32; 5] = [5, 62, 4291, 10002, 10050];
+/// The same for what it decided as a moderator in a group (NIP-29 9000-9022).
+pub const MOD_ACTIONS: std::ops::RangeInclusive<i32> = 9000..=9022;
+
+/// Is a stored event of this kind by a suspended account kept from everyone
+/// else? `db::moderation::pg_not_hidden_predicate` is the same rule in SQL.
+pub fn hidden_by_suspension(kind: i32) -> bool {
+    !KEPT_WHILE_SUSPENDED.contains(&kind) && !MOD_ACTIONS.contains(&kind)
 }
 
 /// Is this write from a shadowed session one that must reach nobody, without
@@ -156,6 +173,16 @@ mod tests {
         assert!(!hidden_by_shadow(9005));
         for kind in [0, 1, 5, 7, 9, 1111, 31683] {
             assert!(hidden_by_shadow(kind), "kind {kind}");
+        }
+    }
+
+    #[test]
+    fn a_suspension_hides_posts_and_leaves_what_others_need() {
+        for kind in [0, 1, 7, 9, 1111, 20, 30023, 31683] {
+            assert!(hidden_by_suspension(kind), "kind {kind}");
+        }
+        for kind in [5, 62, 4291, 9000, 9005, 9022, 10002, 10050] {
+            assert!(!hidden_by_suspension(kind), "kind {kind}");
         }
     }
 

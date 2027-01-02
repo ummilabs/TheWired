@@ -4,9 +4,9 @@ import { suspensionService } from "../services/suspensionService.js";
 
 const WRITE_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH"]);
 
-/** Writes a suspended account keeps: a batch read that happens to be a POST,
+/** Writes a suspended account keeps: reads that happen to be a POST,
  *  its own device and notification settings, and reporting someone. */
-const STILL_OPEN = ["/profiles/batch", "/push/", "/notifications/", "/reports"];
+const STILL_OPEN = ["/profiles/batch", "/moderation/hidden/check", "/push/", "/notifications/", "/reports"];
 
 /**
  * A suspended account can't act through the API either: no new spaces, joins,

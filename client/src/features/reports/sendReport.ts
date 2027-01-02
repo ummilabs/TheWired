@@ -21,6 +21,7 @@ import type { ReportTarget } from "./ReportProvider";
  */
 
 export type ReportCategory =
+  | "child_safety"
   | "spam"
   | "harassment"
   | "nudity"
@@ -34,8 +35,9 @@ export const REPORT_NOTE_MAX = 500;
 
 const LABEL = "app.soot.report";
 
-/** NIP-56 has no type for these two. The label tag says which it is. */
-const nip56Type = (c: ReportCategory) => (c === "harassment" || c === "copyright" ? "other" : c);
+/** NIP-56 has no type for these three. The label tag says which it is. */
+const nip56Type = (c: ReportCategory) =>
+  c === "child_safety" ? "illegal" : c === "harassment" || c === "copyright" ? "other" : c;
 
 /** The space the reported event was posted in. */
 export function reportedSpace(target: ReportTarget): string | undefined {
