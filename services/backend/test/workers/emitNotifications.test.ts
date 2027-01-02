@@ -173,7 +173,8 @@ describe("kind 1 through processEvent (own relay)", () => {
 
     const rows = await rowsFor(LUNA.pubkey);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ type: "reply", url: `soot://note/${parentId}` });
+    // The reply itself: its thread shows the note it answers above it.
+    expect(rows[0]).toMatchObject({ type: "reply", url: `soot://note/${reply.id}` });
   });
 });
 
@@ -222,6 +223,75 @@ describe("kind 7 preview gate (own relay)", () => {
     // The h-tagged row's author still gets the push — but content-free.
     expect(byUrl[`soot://note/${spaceScopedId}`].body).toBe("");
     expect(JSON.stringify(rows)).not.toContain("private space words");
+  });
+});
+
+describe("kind 7 on a space message through processEvent", () => {
+  // Luna wrote in the space; Marcus reacts. The push opens the channel at
+  // her message.
+  beforeEach(async () => {
+    await db.insert(spaces).values({ id: SPACE, name: "neon dungeon", hostRelay: "wss://relay.test", createdAt: Date.now() });
+    await db.insert(spaceMembers).values([MARCUS, LUNA, SAGE].map((u) => ({ spaceId: SPACE, pubkey: u.pubkey })));
+    await db.insert(spaceChannels).values([
+      { id: "general", spaceId: SPACE, type: "chat", label: "#general", position: 0, isDefault: true },
+      { id: "bars", spaceId: SPACE, type: "chat", label: "#bars", position: 1, isDefault: false },
+    ]);
+    await givePhone(LUNA.pubkey, SAGE.pubkey);
+  });
+
+  const message = (tags: string[][], kind = 9) =>
+    seedRelayRow({ pubkey: LUNA.pubkey, content: "doors at ten", hTag: SPACE, kind, tags: [["h", SPACE], ...tags] });
+  const react = (target: string, extra: string[][] = []) =>
+    signed(MARCUS.secretKey, { kind: 7, tags: [["e", target], ["p", LUNA.pubkey], ["k", "9"], ["h", SPACE], ...extra], content: "🔥" });
+
+  it("links the message's own channel, at the message", async () => {
+    const id = await message([["channel", "bars"]]);
+    await processEvent(react(id), own);
+    const rows = await rowsFor(LUNA.pubkey);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ type: "reaction", body: "", url: `soot://space/${SPACE}/channel/bars?m=${id}` });
+    expect(JSON.stringify(rows)).not.toContain("doors at ten");
+  });
+
+  it("an untagged message is in the space's default chat channel", async () => {
+    const id = await message([]);
+    await processEvent(react(id), own);
+    expect((await rowsFor(LUNA.pubkey))[0].url).toBe(`soot://space/${SPACE}/channel/general?m=${id}`);
+  });
+
+  it("a message we do not hold links the space", async () => {
+    await processEvent(react("f".repeat(64)), own);
+    expect((await rowsFor(LUNA.pubkey))[0].url).toBe(`soot://space/${SPACE}`);
+  });
+
+  it("a reaction that names this space on a message from another one never carries that message's channel", async () => {
+    const elsewhere = await seedRelayRow({
+      pubkey: LUNA.pubkey,
+      content: "other room",
+      hTag: "another-space",
+      kind: 9,
+      tags: [["h", "another-space"], ["channel", "secret-room"]],
+    });
+    await processEvent(react(elsewhere), own);
+    // Today the gate drops it outright; if it ever lets it through, the link is the space.
+    for (const row of await rowsFor(LUNA.pubkey)) expect(row.url).toBe(`soot://space/${SPACE}`);
+    expect(JSON.stringify(await rowsFor(LUNA.pubkey))).not.toContain("secret-room");
+  });
+
+  it("someone the reaction names who did not write the message gets the space, not the channel", async () => {
+    const id = await message([["channel", "bars"]]);
+    await processEvent(react(id, [["p", SAGE.pubkey]]), own);
+    expect((await rowsFor(LUNA.pubkey))[0].url).toBe(`soot://space/${SPACE}/channel/bars?m=${id}`);
+    const sage = await rowsFor(SAGE.pubkey);
+    for (const row of sage) expect(row.url).toBe(`soot://space/${SPACE}`);
+  });
+
+  it("a reaction to a note posted into the space opens the note, whatever the reaction says it is", async () => {
+    const id = await message([], 1);
+    await processEvent(react(id), own);
+    const [row] = await rowsFor(LUNA.pubkey);
+    expect(row).toMatchObject({ body: "", url: `soot://note/${id}` });
+    expect(row.title).toContain("to your note in neon dungeon");
   });
 });
 
@@ -393,13 +463,15 @@ describe("kind 9 @everyone through processEvent", () => {
   const allRows = () => db.select().from(notificationQueue);
 
   it("pushes every member who has a phone, never the author, when the author may ping everyone", async () => {
-    await processEvent(ping(MARCUS), own);
+    const sent = ping(MARCUS);
+    await processEvent(sent, own);
     const rows = await allRows();
     expect(rows.map((r) => r.pubkey).sort()).toEqual([LUNA.pubkey, SAGE.pubkey].sort());
     expect(rows[0]).toMatchObject({
       type: "chat",
       body: "mentioned everyone",
-      url: `soot://space/${SPACE}/channel/general`,
+      // The channel, at the message.
+      url: `soot://space/${SPACE}/channel/general?m=${sent.id}`,
     });
     expect(rows[0].title).toMatch(/ in neon dungeon$/);
     expect(JSON.parse(rows[0].data!)).toMatchObject({ spaceId: SPACE, everyone: true });

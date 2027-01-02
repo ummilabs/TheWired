@@ -439,6 +439,7 @@ export const NOTIFYING_KINDS = new Set([1, 7, 9735, 9, KIND_GIFT_WRAP, ...REPOST
 
 interface RelayEventRow {
   pubkey: string;
+  kind: number;
   content: string;
   tags: string[][];
   is_public: boolean;
@@ -466,6 +467,7 @@ async function relayEvent(id: string): Promise<RelayEventRow | undefined> {
     const tagList = Array.isArray(tags) ? (tags.filter((t) => Array.isArray(t)) as string[][]) : [];
     return {
       pubkey: row.pubkey,
+      kind: Number(row.kind),
       content: row.content,
       is_public: row.is_public && PREVIEW_KINDS.has(Number(row.kind)) && !isNonPublicEvent({ tags: tagList }),
       tags: tagList,
@@ -590,9 +592,24 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
     }
   }
 
+  // A reaction to a space message opens its channel at the message: the
+  // message's own `channel` tag, or the space's default chat channel when it
+  // has none (where clients show it). Only a chat message of the space the
+  // reaction names.
+  let chatChannel: string | undefined;
+  if (event.kind === 7 && spaceId && referenced?.kind === 9 && referenced.tags.some((t) => t[0] === "h" && t[1] === spaceId)) {
+    try {
+      chatChannel = channelTagOf(referenced.tags) ?? (await defaultChatChannelId(spaceId));
+    } catch {
+      chatChannel = undefined; // unknown → the push opens the space
+    }
+  }
+
   return {
     publicRelayUrl: config.publicRelayUrl,
     parentAuthorOf: (id) => (id === referencedId ? referenced?.pubkey : undefined),
+    kindOf: (id) => (id === referencedId ? referenced?.kind : undefined),
+    chatChannelOf: (id, space) => (id === referencedId && space === spaceId ? chatChannel : undefined),
     notePreviewOf: (id) => (id === referencedId && referenced?.is_public ? referenced.content : undefined),
     noteTagsOf: (id) => (id === referencedId && referenced?.is_public ? referenced.tags : undefined),
     // Never a hex stub: a person the profile cache has no name for is

@@ -6,8 +6,11 @@ import {
   isSignalWrap,
   isSilentWrap,
   MAX_PUSH_RECIPIENTS,
+  chatUrl,
+  ownAddressed,
   planNotifications,
   preview,
+  releaseUrl,
   SIGNAL_WRAP_MAX_TTL_SEC,
   threadParentId,
   type PlanDeps,
@@ -458,9 +461,12 @@ describe("planNotifications", () => {
       type: "reply",
       title: "reply from alice",
       body: "nice",
-      url: `soot://note/${NOTE}`,
+      // The reply itself, not my own note with the reply somewhere under it.
+      url: `soot://note/${reply.id}`,
       collapseKey: `activity:${ME}`,
+      data: { eventId: reply.id },
     });
+    expect(r.url).not.toContain(NOTE);
     expect(planNotifications(reply, own, deps())).toHaveLength(1);
 
     const mention = ev({ tags: [["e", OTHER_NOTE, "", "root"], ["p", ME]], content: "cc nostr:npub1zz" });
@@ -567,13 +573,138 @@ describe("planNotifications", () => {
       type: "reaction",
       title: "alice reacted 🔥 to your message in neon",
       body: "", // a space message is non-public: no preview in the push
+      // The channel is not known here: the space.
       url: "soot://space/s1",
       collapseKey: `space:s1:${ME}`,
       data: { targetEventId: NOTE, spaceId: "s1" },
     });
+    expect(r.data).not.toHaveProperty("channelId");
     // "+" / empty content never reads as "liked your note" for chat.
     const plus = ev({ kind: 7, tags: [["e", NOTE], ["p", ME], ["h", "s2"]], content: "+" });
     expect(planNotifications(plus, own, deps())[0].title).toBe("alice reacted to your message in a space");
+  });
+
+  it("kind 7: a chat reaction opens the channel at the message, for the message's author only", () => {
+    const chatRx = ev({ kind: 7, tags: [["e", NOTE], ["p", ME], ["p", BOB], ["k", "9"], ["h", "s1"]], content: "🔥" });
+    const inGeneral = deps({
+      kindOf: (id) => (id === NOTE ? 9 : undefined),
+      chatChannelOf: (id, space) => (id === NOTE && space === "s1" ? "general" : undefined),
+    });
+    const out = planNotifications(chatRx, own, inGeneral);
+    const mine = out.find((i) => i.recipient === ME)!;
+    expect(mine.url).toBe(`soot://space/s1/channel/general?m=${NOTE}`);
+    expect(mine.data).toMatchObject({ targetEventId: NOTE, spaceId: "s1", channelId: "general" });
+    expect(mine.title).toBe("alice reacted 🔥 to your message in neon");
+    // Someone the reaction merely names did not write the message: the space.
+    const theirs = out.find((i) => i.recipient === BOB)!;
+    expect(theirs.url).toBe("soot://space/s1");
+    expect(theirs.data).not.toHaveProperty("channelId");
+    // A channel id is typed by the message's author: written as a link needs it.
+    const odd = deps({ kindOf: () => 9, chatChannelOf: () => "a/b?c #d" });
+    expect(planNotifications(chatRx, own, odd).find((i) => i.recipient === ME)!.url).toBe(
+      `soot://space/s1/channel/${encodeURIComponent("a/b?c #d")}?m=${NOTE}`,
+    );
+  });
+
+  it("kind 7: a reaction to a note posted into a space says note and opens the note", () => {
+    const onNote = ev({ kind: 7, tags: [["e", NOTE], ["p", ME], ["k", "1"], ["h", "s1"]], content: "🔥" });
+    const [claimed] = planNotifications(onNote, own, deps());
+    expect(claimed).toMatchObject({
+      title: "alice reacted 🔥 to your note in neon",
+      body: "", // a space note is for its members: no preview
+      url: `soot://note/${NOTE}`,
+      collapseKey: `space:s1:${ME}`,
+    });
+    // Our own copy's kind wins over what the reaction says, both ways.
+    const saysChat = ev({ kind: 7, tags: [["e", NOTE], ["p", ME], ["k", "9"], ["h", "s1"]], content: "+" });
+    const [held] = planNotifications(saysChat, own, deps({ kindOf: () => 1, chatChannelOf: () => "general" }));
+    expect(held).toMatchObject({ title: "alice reacted to your note in neon", url: `soot://note/${NOTE}` });
+    const [chat] = planNotifications(onNote, own, deps({ kindOf: () => 9, chatChannelOf: () => "general" }));
+    expect(chat).toMatchObject({
+      title: "alice reacted 🔥 to your message in neon",
+      url: `soot://space/s1/channel/general?m=${NOTE}`,
+    });
+  });
+
+  it("a like, a repost and a zap of my own track, project or article name it and open its page", () => {
+    const track = `31683:${ME}:night bus/live?`;
+    const like = ev({ kind: 7, tags: [["e", NOTE], ["a", track], ["p", ME], ["k", "31683"]], content: "+" });
+    const [liked] = planNotifications(like, own, deps());
+    expect(liked).toMatchObject({
+      type: "reaction",
+      title: "alice liked your track",
+      body: "",
+      url: releaseUrl("track", track),
+    });
+    expect(liked.url).toBe(`soot://music/track/31683:${ME}:${encodeURIComponent("night bus/live?")}`);
+    const fire = ev({ kind: 7, tags: [["e", NOTE], ["a", `33123:${ME}:tape-one`], ["p", ME]], content: "🔥" });
+    expect(planNotifications(fire, own, deps())[0]).toMatchObject({
+      title: "alice reacted 🔥",
+      body: "to your project",
+      url: `soot://music/album/33123:${ME}:tape-one`,
+    });
+
+    const essay = ev({ kind: 7, tags: [["e", NOTE], ["a", `30023:${ME}:on-rooms`], ["p", ME], ["k", "30023"]], content: "+" });
+    const [article] = planNotifications(essay, own, deps());
+    expect(article.title).toBe("alice liked your article");
+    const naddr = article.url.replace("soot://article/", "");
+    expect(nip19.decode(naddr)).toMatchObject({ type: "naddr", data: { kind: 30023, pubkey: ME, identifier: "on-rooms" } });
+
+    const repost = ev({ kind: 16, tags: [["e", NOTE], ["a", track], ["p", ME], ["k", "31683"]] });
+    expect(planNotifications(repost, own, deps())[0]).toMatchObject({
+      title: "alice reposted your track",
+      body: "",
+      url: releaseUrl("track", track),
+      data: { repost: true },
+    });
+    const repostedEssay = ev({ kind: 16, tags: [["e", NOTE], ["a", `30023:${ME}:on-rooms`], ["p", ME], ["k", "30023"]] });
+    expect(planNotifications(repostedEssay, own, deps())[0]).toMatchObject({
+      title: "alice reposted your article",
+      url: article.url,
+    });
+
+    const bobSk = generateSecretKey();
+    const request = finalizeEvent(
+      { kind: 9734, created_at: 1_700_000_000, content: "", tags: [["amount", "21000"], ["p", ME], ["a", track]] },
+      bobSk,
+    );
+    const zap = ev({
+      kind: 9735,
+      pubkey: "d".repeat(64),
+      tags: [["p", ME], ["e", NOTE], ["a", track], ["bolt11", invoiceForSats(21)], ["description", JSON.stringify(request)]],
+    });
+    expect(planNotifications(zap, own, deps())[0]).toMatchObject({
+      type: "zap",
+      body: "for your track",
+      url: releaseUrl("track", track),
+    });
+  });
+
+  it("an address is only followed to the recipient's own page", () => {
+    // Somebody else's track, a kind with no page, a `k` that says otherwise, no d: the note link stays.
+    for (const tags of [
+      [["a", `31683:${BOB}:theirs`], ["k", "31683"]],
+      [["a", `34235:${ME}:clip`], ["k", "34235"]],
+      [["a", `31683:${ME}:mine`], ["k", "1"]],
+      [["a", `31683:${ME}:`], ["k", "31683"]],
+      [["a", "31683"]],
+    ]) {
+      const like = ev({ kind: 7, tags: [["e", NOTE], ["p", ME], ...tags], content: "+" });
+      expect(planNotifications(like, own, deps())[0].url).toBe(`soot://note/${NOTE}`);
+    }
+    expect(ownAddressed(ev({ kind: 7, tags: [["a", `31683:${ME}:mine`]] }), BOB)).toBeUndefined();
+    expect(ownAddressed(ev({ kind: 7, tags: [["a", `31683:${ME}:mine`]] }), ME)).toEqual({
+      noun: "track",
+      url: `soot://music/track/31683:${ME}:mine`,
+    });
+  });
+
+  it("chatUrl: the space, a channel, or a channel at one message", () => {
+    expect(chatUrl("s1")).toBe("soot://space/s1");
+    expect(chatUrl("s1", undefined, NOTE)).toBe("soot://space/s1");
+    expect(chatUrl("s1", "general")).toBe("soot://space/s1/channel/general");
+    expect(chatUrl("s1", "general", NOTE)).toBe(`soot://space/s1/channel/general?m=${NOTE}`);
+    expect(chatUrl("s1", "general", "not-an-id")).toBe("soot://space/s1/channel/general");
   });
 
   it("kind 9735: sats from the SIGNED 9734 requester; self-zaps and unsettled receipts are silent", () => {
@@ -672,7 +803,9 @@ describe("planNotifications", () => {
       type: "chat",
       title: "alice in neon",
       body: "mentioned you",
-      url: "soot://space/s1/channel/general",
+      // The channel, at the message that names me. A client that does not
+      // read `?m=` opens the channel.
+      url: `soot://space/s1/channel/general?m=${"1".repeat(64)}`,
       collapseKey: `space:s1:${ME}`,
     });
     const untagged = ev({ kind: 9, tags: [["h", "s1"], ["p", ME]] });
@@ -708,7 +841,9 @@ describe("planNotifications", () => {
     expect(mine).toMatchObject({
       type: "chat",
       title: "alice in neon",
-      url: "soot://space/s1/channel/general",
+      // The channel, at the message that names me. A client that does not
+      // read `?m=` opens the channel.
+      url: `soot://space/s1/channel/general?m=${"1".repeat(64)}`,
       collapseKey: `space:s1:${ME}`,
       data: { spaceId: "s1", channelId: "general", everyone: true },
     });
