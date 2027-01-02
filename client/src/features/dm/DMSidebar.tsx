@@ -15,6 +15,7 @@ import { notePerson } from "@/lib/nostr/dmPlacement";
 import { DMConversationContextMenu } from "./DMConversationContextMenu";
 import { NewDMModal } from "./NewDMModal";
 import { getDisplayName } from "./dmUtils";
+import { requestJump } from "./messageJump";
 import { SearchPanel } from "@/features/search/SearchPanel";
 import type { DMContact } from "@/store/slices/dmSlice";
 import type { MessageSearchResult } from "@/features/search/useMessageSearch";
@@ -64,92 +65,85 @@ export function DMSidebar({ activePartner, onSelectContact }: DMSidebarProps) {
 
   const handleSearchJump = useCallback(
     (result: MessageSearchResult) => {
-      if (result.partnerPubkey) {
-        onSelectContact(result.partnerPubkey);
-        // Scroll to the message after navigation renders
-        if (result.wrapId) {
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-              const el = document.querySelector(`[data-wrap-id="${result.wrapId}"]`);
-              if (el) {
-                el.scrollIntoView({ behavior: "smooth", block: "center" });
-                el.classList.add("animate-highlight-flash");
-                setTimeout(() => el.classList.remove("animate-highlight-flash"), 1500);
-              }
-            });
-          });
-        }
-      }
+      if (!result.partnerPubkey) return;
+      if (result.wrapId) requestJump(result.partnerPubkey, result.wrapId);
+      onSelectContact(result.partnerPubkey);
     },
     [onSelectContact],
   );
 
+  const openTab = (tab: SidebarTab) => {
+    setActiveTab(tab);
+    setSearchOpen(false);
+  };
+
   return (
-    <div className="flex flex-col flex-1">
+    <div className="flex min-h-0 flex-1 flex-col">
       {/* Tab bar */}
-      <div className="flex items-center border-b border-border">
+      <div className="@container flex shrink-0 items-center border-b border-border">
         <button
-          onClick={() => setActiveTab("messages")}
-          className={`flex flex-1 items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold transition-colors ${
+          onClick={() => openTab("messages")}
+          className={`flex min-w-0 flex-auto items-center justify-center gap-1.5 px-0.5 py-2.5 @[14rem]:flex-1 @[14rem]:px-3 text-xs font-semibold transition-colors ${
             activeTab === "messages"
               ? "border-b-2 border-primary text-primary"
               : "text-soft hover:text-heading"
           }`}
         >
-          <MessageCircle size={13} />
+          <MessageCircle size={13} className="hidden shrink-0 @[14rem]:block" />
           Messages
         </button>
         <button
-          onClick={() => setActiveTab("friends")}
-          className={`flex flex-1 items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold transition-colors ${
+          onClick={() => openTab("friends")}
+          className={`flex min-w-0 flex-auto items-center justify-center gap-1.5 px-0.5 py-2.5 @[14rem]:flex-1 @[14rem]:px-3 text-xs font-semibold transition-colors ${
             activeTab === "friends"
               ? "border-b-2 border-primary text-primary"
               : "text-soft hover:text-heading"
           }`}
         >
-          <Users size={13} />
+          <Users size={13} className="hidden shrink-0 @[14rem]:block" />
           Friends
           {friends.length > 0 && (
-            <span className="ml-0.5 text-[10px] text-muted">
+            <span className="ml-0.5 hidden text-[10px] text-muted @[14rem]:inline">
               {friends.length}
             </span>
           )}
         </button>
         <button
           onClick={() => setSearchOpen(!searchOpen)}
-          className={`rounded-lg p-1.5 transition-colors ${
+          className={`shrink-0 rounded-lg p-1.5 transition-colors ${
             searchOpen
               ? "text-primary bg-primary/10"
               : "text-muted hover:text-heading hover:bg-surface-hover"
           }`}
           title="Search all messages"
+          aria-pressed={searchOpen}
         >
           <Search size={15} />
         </button>
         <button
           onClick={() => setShowNewDM(true)}
-          className="mr-2 rounded-lg p-1.5 text-muted hover:text-heading hover:bg-surface-hover transition-colors"
+          className="mr-2 shrink-0 rounded-lg p-1.5 text-muted hover:text-heading hover:bg-surface-hover transition-colors"
           title="New message"
         >
           <SquarePen size={15} />
         </button>
       </div>
 
-      {/* Cross-conversation search panel */}
+      {/* The search of all conversations takes the place of the lists. */}
       {searchOpen && (
-        <div className="border-b border-border px-2 py-2">
-          <SearchPanel
-            mode="dm"
-            partnerPubkey={null}
-            onClose={() => setSearchOpen(false)}
-            onJumpToMessage={handleSearchJump}
-          />
-        </div>
+        <SearchPanel
+          mode="dm"
+          partnerPubkey={null}
+          layout="inline"
+          onClose={() => setSearchOpen(false)}
+          onJumpToMessage={handleSearchJump}
+          onOpenConversation={onSelectContact}
+        />
       )}
 
       {/* Contact filter */}
       {activeTab === "messages" && contacts.length > 3 && !searchOpen && (
-        <div className="px-3 py-2 border-b border-border">
+        <div className="shrink-0 px-3 py-2 border-b border-border">
           <div className="flex items-center gap-1.5 rounded-lg bg-field ring-1 ring-border px-2 py-1 transition-all focus-within:ring-primary/30">
             <Search size={11} className="text-muted shrink-0" />
             <input
@@ -172,7 +166,7 @@ export function DMSidebar({ activePartner, onSelectContact }: DMSidebarProps) {
       )}
 
       {/* Tab content */}
-      <div className="flex-1 overflow-y-auto">
+      <div className={searchOpen ? "hidden" : "min-h-0 flex-1 overflow-y-auto"}>
         {activeTab === "messages" ? (
           contacts.length === 0 ? (
             <div className="p-4 text-center text-xs text-muted">

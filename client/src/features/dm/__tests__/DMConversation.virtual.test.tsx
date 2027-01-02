@@ -86,6 +86,7 @@ vi.mock("@/features/search/SearchPanel", () => ({
 }));
 
 import { DMConversation } from "../DMConversation";
+import { requestJump } from "../messageJump";
 
 const DAY = 86_400;
 /** Noon UTC on a fixed day, so "same day" holds in every timezone the tests run in. */
@@ -270,6 +271,44 @@ describe("DMConversation (virtualized)", () => {
       act(() => fixture.searchJump!({ wrapId: "not-here" }));
       expect(container.querySelector('[data-wrap-id="w-1"]')!.className).toContain("animate-highlight-flash");
       expect(container.querySelectorAll(".animate-highlight-flash")).toHaveLength(1);
+    });
+  });
+
+  describe("a hit of the sidebar's search", () => {
+    const flashing = (container: HTMLElement) =>
+      [...container.querySelectorAll(".animate-highlight-flash")].map((el) => el.getAttribute("data-wrap-id"));
+
+    it("opens the conversation at the message, however far up it is", async () => {
+      requestJump(PEER, "w-40");
+      const { container } = renderDM(Array.from({ length: 3000 }, (_, i) => message(i)));
+      // No layout here: say how tall the list is, and that it is not at its end.
+      for (const [name, value] of Object.entries({ scrollHeight: 180_000, clientHeight: 600 })) {
+        Object.defineProperty(scroller(container), name, { value, configurable: true });
+      }
+      await virtualListSettled();
+      expect(screen.getByText("dm 40")).toBeInTheDocument();
+      expect(screen.queryByText("dm 2999")).toBeNull();
+      expect(flashing(container)).toEqual(["w-40"]);
+      expect(await screen.findByTitle("Scroll to bottom")).toBeInTheDocument();
+    });
+
+    it("goes there in a conversation that is open, also a second time", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { container } = renderDM([0, 1, 2, 3].map((n) => message(n)));
+      await virtualListSettled();
+      for (let i = 0; i < 2; i++) {
+        act(() => requestJump(PEER, "w-1"));
+        expect(flashing(container)).toEqual(["w-1"]);
+        act(() => void vi.advanceTimersByTime(1_600));
+        expect(flashing(container)).toEqual([]);
+      }
+    });
+
+    it("is not taken by another conversation", async () => {
+      requestJump("someone-else", "w-1");
+      const { container } = renderDM([0, 1, 2, 3].map((n) => message(n)));
+      await virtualListSettled();
+      expect(flashing(container)).toEqual([]);
     });
   });
 
