@@ -72,8 +72,8 @@ export interface VirtualFeedProps<T> {
   itemKey: (item: T) => string;
   /**
    * Render one row. `intro` is true only for the first moments after the list
-   * mounts, so entrance animations play once and not every time a row scrolls
-   * back into the window.
+   * mounts at its top, so entrance animations play once and not every time a
+   * row scrolls back into the window.
    */
   renderItem: (item: T, index: number, intro: boolean) => ReactNode;
   /** The element that scrolls. The list renders nothing until it is known. */
@@ -241,11 +241,18 @@ function VirtualFeedInner<T>({
     return () => scrollParent.removeEventListener("scroll", look);
   }, [scrollParent, keys]);
 
-  // Read once: where to start, and what each row measured last time.
-  const [initial] = useState(() => ({
-    location: resolveInitialLocation(keys, initialAnchor, gap),
-    estimates: initialHeightEstimates(heightScope, keys, estimatedItemHeight + gap),
-  }));
+  // Read once: where to start, and what each row measured last time. The
+  // virtualizer takes one height for all rows or a list of heights, and given
+  // both it drops the list. So it gets the one only when there is no list. The
+  // entry at the end of the list is for rows that arrive later.
+  const guess = estimatedItemHeight + gap;
+  const [initial] = useState(() => {
+    const known = initialHeightEstimates(heightScope, keys, guess);
+    return {
+      location: resolveInitialLocation(keys, initialAnchor, gap),
+      estimates: known && [...known, guess],
+    };
+  });
 
   useImperativeHandle(
     handleRef,
@@ -262,8 +269,9 @@ function VirtualFeedInner<T>({
     [gap, scrollParent],
   );
 
-  // Entrance animations are for the first paint only.
-  const [intro, setIntro] = useState(true);
+  // Entrance animations are for the first paint only, and not for a list that
+  // opens where the reader was: they move the row that is being put in place.
+  const [intro, setIntro] = useState(initial.location === undefined);
   useEffect(() => {
     const t = setTimeout(() => setIntro(false), INTRO_MS);
     return () => clearTimeout(t);
@@ -302,12 +310,13 @@ function VirtualFeedInner<T>({
   const rememberHeights = useCallback(
     (rendered: ListItem<T>[]) => {
       for (const row of rendered) {
-        if (row.size > 0 && row.data !== undefined) {
+        // A row that was not measured yet comes with the guess.
+        if (row.size > 0 && row.size !== guess && row.data !== undefined) {
           rememberItemHeight(heightScope, itemKey(row.data), row.size);
         }
       }
     },
-    [heightScope, itemKey],
+    [heightScope, itemKey, guess],
   );
 
   const computeKey = useCallback((_index: number, item: T) => itemKey(item), [itemKey]);
@@ -335,7 +344,7 @@ function VirtualFeedInner<T>({
       firstItemIndex={firstItemIndex}
       computeItemKey={computeKey}
       itemContent={itemContent}
-      defaultItemHeight={estimatedItemHeight + gap}
+      defaultItemHeight={initial.estimates ? undefined : guess}
       heightEstimates={initial.estimates}
       initialTopMostItemIndex={initial.location}
       increaseViewportBy={OVERSCAN}

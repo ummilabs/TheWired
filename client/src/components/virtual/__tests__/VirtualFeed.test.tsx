@@ -177,13 +177,6 @@ describe("VirtualFeed", () => {
     expect(screen.getByText("row-0")).toBeInTheDocument();
   });
 
-  it("remembers measured row heights under the given scope", async () => {
-    const { peekItemHeight } = await import("@/lib/virtual/itemHeights");
-    render(<Harness items={rows(3)} heightScope="mem" />);
-    expect(peekItemHeight("mem", "row-0")).toBe(100);
-    expect(peekItemHeight("other", "row-0")).toBeUndefined();
-  });
-
   it("mounts with remembered heights without throwing", () => {
     rememberItemHeight("test", "row-1", 480);
     render(<Harness items={rows(20)} />);

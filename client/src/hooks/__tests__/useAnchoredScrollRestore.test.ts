@@ -251,6 +251,17 @@ describe("useAnchoredScrollRestore with a virtualized list", () => {
     expect(ask).toHaveBeenCalledTimes(5); // waiting for the card to render
   });
 
+  it("asks for the card's top when asking for the place in it did not bring it in", () => {
+    // The list takes the card for shorter than 7000px and shows what is below it.
+    const ask = vi.fn(() => true);
+    const c = mount({ scrollTop: 41_000, anchorId: "long", anchorOffset: 7000 }, ask);
+    runFrames(25);
+    expect(ask.mock.calls).toEqual([["long", 7000], ["long", 0]]);
+    addCard(c, "long", 34_000);
+    runFrames(1);
+    expect(c.scrollTop).toBe(41_000);
+  });
+
   it("falls back to the pixel offset when the card is no longer in the list", () => {
     const ask = vi.fn(() => null);
     const c = mount({ scrollTop: 640, anchorId: "deleted", anchorOffset: 30 }, ask);
