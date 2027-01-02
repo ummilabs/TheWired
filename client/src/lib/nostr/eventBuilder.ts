@@ -488,13 +488,15 @@ export function buildModDeletionEvent(
   };
 }
 
-/** Build an unsigned kind:9 edit event for a chat message */
+/** Build an unsigned kind:9 edit event for a chat message. `after`: when it was
+ *  last changed, so two edits within a second keep their order. */
 export function buildChatEditEvent(
   pubkey: string,
   groupId: string,
   originalEventId: string,
   newContent: string,
   channelId?: string,
+  after = 0,
 ): UnsignedEvent {
   const tags: string[][] = [
     ["h", groupId],
@@ -505,7 +507,7 @@ export function buildChatEditEvent(
   }
   return {
     pubkey,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: Math.max(Math.floor(Date.now() / 1000), after + 1),
     kind: 9,
     tags,
     content: newContent,

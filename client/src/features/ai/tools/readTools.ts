@@ -3,6 +3,7 @@
  * since it can contain attacker-controlled note/DM/profile text. They reuse the
  * same context builders as "Ask AI" and drop what the user muted. (master plan §8.)
  */
+import { asItReads, editedBy } from "@/features/chat/edits";
 import { store } from "@/store";
 import type { NostrEvent } from "@/types/nostr";
 import {
@@ -111,8 +112,10 @@ const search_notes: ToolDef = {
     const state = store.getState();
     const matches: NostrEvent[] = [];
     for (const id of Object.keys(state.events.entities)) {
-      const e = state.events.entities[id];
-      if (!e || (e.kind !== 1 && e.kind !== 9)) continue;
+      const found = state.events.entities[id];
+      // An edit is found through the message it changed.
+      if (!found || (found.kind !== 1 && found.kind !== 9) || editedBy(found)) continue;
+      const e = asItReads(found, state.events);
       if (!notMuted(e)) continue;
       if (isEncryptedSpaceContent(e)) continue;
       if (e.content.toLowerCase().includes(query)) matches.push(e);

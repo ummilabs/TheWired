@@ -391,15 +391,15 @@ describe("editing a message", () => {
     expect(box()).toHaveValue("better text");
   });
 
-  it("says so when the 15 minutes are over, and keeps the text", async () => {
-    ownMessage("m1", 16);
+  it("says so when the day is over, and keeps the text", async () => {
+    ownMessage("m1", 24 * 60 + 1);
     show();
     fireEvent.click(await screen.findByText("edit m1"));
     type("too late");
     press("Enter");
     await settled();
     expect(signer.sent).toEqual([]);
-    expect(screen.getByRole("alert")).toHaveTextContent("Edit not saved. A message can be changed for 15 minutes.");
+    expect(screen.getByRole("alert")).toHaveTextContent("Edit not saved. A message can be changed for 24 hours.");
     expect(box()).toHaveValue("too late");
   });
 });

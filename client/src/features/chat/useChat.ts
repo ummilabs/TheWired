@@ -10,20 +10,19 @@ import { signAndPublish, signWithAccount } from "../../lib/nostr/publish";
 import { wasRefused } from "../../lib/nostr/spaceVerdicts";
 import { relayManager } from "../../lib/nostr/relayManager";
 import { deleteEvent, putEvent } from "../../lib/db/eventStore";
+import { EDIT_WINDOW_SECONDS, editsOf } from "./edits";
 import { hostVerdict, modDeleteRefusal } from "./modDelete";
 import { removePoll } from "../../store/slices/pollsSlice";
 import { addRefusedPost, dropRefusedPost, type RefusedPost } from "../../store/slices/spacePostsSlice";
 import { updateUserState } from "../../lib/db/userStateStore";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { PollDraft } from "../polls/PollComposer";
+import type { RootState } from "../../store";
 import { selectIsEncryptedSpace } from "../../store/slices/spaceE2eeSlice";
 // The sealing code (and the codec under it) loads with the first message sent
 // into an encrypted space, not at startup.
 const sealForSpace: typeof import("../spaces/e2ee/sealedChat").sealForSpace = async (unsigned, spaceId) =>
   (await import("../spaces/e2ee/sealedChat")).sealForSpace(unsigned, spaceId);
-
-/** 15 minutes in seconds */
-const EDIT_WINDOW_SECONDS = 15 * 60;
 
 const NO_REFUSED: RefusedPost[] = [];
 
@@ -234,13 +233,25 @@ export function useChat() {
     [dispatch],
   );
 
+  /** The edits of a message that are here. They hold its words, so a deletion
+   *  names them too, or the relay would keep what it was changed to. */
+  const loadedEdits = useCallback(
+    (eventId: string) =>
+      dispatch((_: unknown, getState: () => RootState) => {
+        const { entities } = getState().events;
+        const message = entities[eventId];
+        return message ? editsOf(Object.values(entities), message) : [];
+      }),
+    [dispatch],
+  );
+
   /** Publish a kind:5 deletion event (delete for everyone) */
   const deleteMessageForEveryone = useCallback(
     async (eventId: string, kind: number = EVENT_KINDS.CHAT_MESSAGE) => {
       if (!pubkey || !activeSpaceId) return;
       const unsigned = buildDeletionEvent(
         pubkey,
-        { eventIds: [eventId] },
+        { eventIds: [eventId, ...loadedEdits(eventId).map((e) => e.id)] },
         undefined,
         [String(kind)],
       );
@@ -253,7 +264,7 @@ export function useChat() {
         dispatch(removeChatMessage({ contextId: activeChannelId, eventId }));
       }
     },
-    [pubkey, activeSpaceId, relayTargets, dispatch, activeChannelId],
+    [pubkey, activeSpaceId, relayTargets, dispatch, activeChannelId, loadedEdits],
   );
 
   /** Publish a kind:9005 moderator deletion event. Only the space's host relay
@@ -264,7 +275,7 @@ export function useChat() {
     async (eventId: string) => {
       if (!pubkey || !activeSpaceId) return;
       if (!hostRelay) throw new Error("This space has no relay to delete from.");
-      const signed = await signWithAccount(buildModDeletionEvent(pubkey, activeSpaceId, [eventId]));
+      const signed = await signWithAccount(buildModDeletionEvent(pubkey, activeSpaceId, [eventId, ...loadedEdits(eventId).map((e) => e.id)]));
       for (const url of relayTargets) relayManager.connect(url, "read+write");
       const results = await relayManager.publishWithConfirmation(signed, relayTargets);
       const verdict = hostVerdict(results, hostRelay);
@@ -282,18 +293,18 @@ export function useChat() {
       deleteEvent(eventId).catch(() => {});
       putEvent(signed).catch(() => {});
     },
-    [pubkey, activeSpaceId, hostRelay, relayTargets, dispatch, activeChannelId],
+    [pubkey, activeSpaceId, hostRelay, relayTargets, dispatch, activeChannelId, loadedEdits],
   );
 
-  /** Edit a chat message (within 15-min window). Rejects when the edit did not
+  /** Edit a chat message (within a day). Rejects when the edit did not
    *  go out; the message is then still being edited. */
   const editMessage = useCallback(
     async (originalEvent: NostrEvent, newContent: string) => {
       if (!pubkey || !activeSpaceId) return;
 
-      // Client-enforced 15-minute edit window
+      // Only the app holds to this; the relay takes an edit at any age.
       const age = Math.floor(Date.now() / 1000) - originalEvent.created_at;
-      if (age > EDIT_WINDOW_SECONDS) throw new Error("A message can be changed for 15 minutes.");
+      if (age > EDIT_WINDOW_SECONDS) throw new Error("A message can be changed for 24 hours.");
 
       const channelIdPart = parseChannelIdPart(activeChannelId) || undefined;
       const unsigned = buildChatEditEvent(
@@ -302,6 +313,7 @@ export function useChat() {
         originalEvent.id,
         newContent,
         channelIdPart,
+        Math.max(originalEvent.created_at, ...loadedEdits(originalEvent.id).map((e) => e.created_at)),
       );
 
       setEditingMessage(null);
@@ -324,7 +336,7 @@ export function useChat() {
         throw err;
       }
     },
-    [pubkey, activeSpaceId, activeChannelId, editingMessage, setEditingMessage, relayTargets, encrypted, dispatch],
+    [pubkey, activeSpaceId, activeChannelId, editingMessage, setEditingMessage, relayTargets, encrypted, dispatch, loadedEdits],
   );
 
   // Edit goes away on time: the list does not re-render on its own, so a timer

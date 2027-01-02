@@ -1,7 +1,8 @@
 import { repostTargetId } from "@ishtarservices/core";
 import type { NostrEvent } from "../../../types/nostr";
 import { EVENT_KINDS } from "../../../types/nostr";
-import { indexChatMessage, indexReel, indexLongForm, indexLiveStream, indexNote, indexMusicTrack, indexMusicAlbum, indexReply, indexRepost, indexRepostByAuthor, indexQuote, indexEditedMessage } from "../../../store/slices/eventsSlice";
+import { addEvent, indexChatMessage, indexReel, indexLongForm, indexLiveStream, indexNote, indexMusicTrack, indexMusicAlbum, indexReply, indexRepost, indexRepostByAuthor, indexQuote, indexEditedMessage } from "../../../store/slices/eventsSlice";
+import { editedBy, isLaterEdit } from "../../../features/chat/edits";
 import { addReaction } from "../../../store/slices/reactionsSlice";
 import { addPollVote } from "../../../store/slices/pollsSlice";
 import { notifyMusicUpdate } from "../../../features/music/savedVersionSync";
@@ -29,6 +30,11 @@ import {
 import type { PipelineContext } from "./types";
 import type { Batching } from "./batching";
 
+/** Messages with an edit waiting for them, and the people whose edits of one
+ *  message are kept. Enough for a long replay; the oldest give way. */
+const MAX_EARLY_EDITS = 500;
+const MAX_EDITORS = 8;
+
 /** The handlers `indexEvent` hands off to (each lives in its own file). */
 export interface IndexHandlers {
   /** Author-scoped feeds; runs after the switch for every event (`spaceFeeds.ts`). */
@@ -50,7 +56,7 @@ export interface IndexHandlers {
  * The body is the code as it stood inside `createEventPipeline`.
  */
 export function createEventIndexer(ctx: PipelineContext, batching: Batching, handlers: IndexHandlers) {
-  const { dispatch, getState } = ctx;
+  const { dispatch, getState, earlyEdits } = ctx;
   const { emit, flushEventPipeline, forgetSeenEvents } = batching;
   const { indexEventIntoSpaceFeeds, indexDeletion, indexModDelete } = handlers;
 
@@ -93,6 +99,32 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
         emit(indexChatMessage({ groupId: hTag, eventId: event.id }));
       }
     }
+  }
+
+  /** An edit whose message isn't here yet: relays hand out history newest
+   *  first. Whether it is the author's own is asked when the message comes. */
+  function keepEarlyEdit(originalId: string, edit: NostrEvent): void {
+    const waiting = earlyEdits.get(originalId);
+    if (!waiting && earlyEdits.size >= MAX_EARLY_EDITS) {
+      earlyEdits.delete(earlyEdits.keys().next().value!);
+    }
+    // One per author is enough, the newest: nobody pushes out the real one.
+    const others = (waiting ?? []).filter((e) => e.pubkey !== edit.pubkey);
+    const same = waiting?.find((e) => e.pubkey === edit.pubkey);
+    const kept = same && isLaterEdit(same, edit) ? same : edit;
+    earlyEdits.set(originalId, [...others.slice(-MAX_EDITORS + 1), kept]);
+  }
+
+  /** The message is here: put the edit that waited for it in place. */
+  function applyEarlyEdit(message: NostrEvent): void {
+    const waiting = earlyEdits.get(message.id);
+    if (!waiting) return;
+    earlyEdits.delete(message.id);
+    const edit = waiting.find((e) => e.pubkey === message.pubkey);
+    if (!edit) return;
+    // Nothing pointed at it while it waited, so the sweep may have taken it.
+    if (!getState().events.entities[edit.id]) dispatch(addEvent(edit));
+    dispatch(indexEditedMessage({ originalId: message.id, editEventId: edit.id }));
   }
 
   async function indexEvent(event: NostrEvent, relayUrl: string): Promise<void> {
@@ -143,9 +175,8 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
         break;
       case EVENT_KINDS.CHAT_MESSAGE: {
         // Check if this is an edit event (has ["e", ..., "edit"] tag)
-        const editTag = event.tags.find((t) => t[0] === "e" && t[3] === "edit");
-        if (editTag?.[1]) {
-          const originalId = editTag[1];
+        const originalId = editedBy(event);
+        if (originalId) {
           // Apply buffered adds so a same-burst original message resolves.
           flushEventPipeline();
           const state = getState();
@@ -154,6 +185,8 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
           if (originalEvent && originalEvent.pubkey === event.pubkey) {
             dispatch(indexEditedMessage({ originalId, editEventId: event.id }));
             // Store the edit event but do NOT add to chatMessages index
+          } else if (!originalEvent) {
+            keepEarlyEdit(originalId, event);
           }
           break;
         }
@@ -161,6 +194,7 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
         if (hTag) {
           indexIntoChatChannel(event, hTag);
         }
+        applyEarlyEdit(event);
         break;
       }
       case EVENT_KINDS.POLL: {

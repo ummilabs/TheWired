@@ -21,7 +21,7 @@ function Probe() {
 beforeEach(() => { vi.useFakeTimers({ now: START * 1000 }); });
 afterEach(() => { vi.useRealTimers(); });
 
-describe("the 15 minute edit window", () => {
+describe("the edit window of a day", () => {
   it("closes on time for each own message in a channel where nothing else happens", () => {
     const store = createTestStore();
     store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
@@ -31,15 +31,16 @@ describe("the 15 minute edit window", () => {
       store.dispatch(addEvent({ id, pubkey, created_at, kind: 9, tags: [], content: id, sig: "" }));
       store.dispatch(indexChatMessage({ groupId: "space:general", eventId: id }));
     };
-    send("old", START - 3600);
+    const DAY = 24 * 3600;
+    send("old", START - DAY - 1);
     send("theirs", START - 700, "b".repeat(64));
-    send("first", START - 600);
-    send("second", START - 60);
+    send("first", START - DAY + 300);
+    send("second", START - DAY + 840);
     renderWithProviders(<Probe />, { store });
-    expect(screen.getByText("old:false theirs:false first:true second:true")).toBeInTheDocument();
+    expect(screen.getByText("old:false first:true second:true theirs:false")).toBeInTheDocument();
     act(() => { vi.advanceTimersByTime(302_000); });
-    expect(screen.getByText("old:false theirs:false first:false second:true")).toBeInTheDocument();
+    expect(screen.getByText("old:false first:false second:true theirs:false")).toBeInTheDocument();
     act(() => { vi.advanceTimersByTime(540_000); });
-    expect(screen.getByText("old:false theirs:false first:false second:false")).toBeInTheDocument();
+    expect(screen.getByText("old:false first:false second:false theirs:false")).toBeInTheDocument();
   });
 });

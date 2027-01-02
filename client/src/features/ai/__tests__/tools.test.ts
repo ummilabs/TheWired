@@ -26,7 +26,7 @@ const CTX = { conversationId: "c1", messageId: "m1", toolCallId: "call-1" };
 function baseState(over: Record<string, unknown> = {}) {
   return {
     identity: { pubkey: "me", signerType: "nip07", muteList: [] as unknown[] },
-    events: { entities: {}, replies: {}, notesByAuthor: {} },
+    events: { entities: {}, replies: {}, notesByAuthor: {}, editedMessages: {} },
     spaces: { list: [] as unknown[], channels: {} as Record<string, unknown[]> },
     spaceConfig: { myPermissions: {}, myChannelOverrides: {}, myAdmin: {} } as Record<string, unknown>,
     dm: { messages: {}, contacts: [] as unknown[] },
@@ -127,11 +127,23 @@ describe("search_notes", () => {
           { type: "tag", value: "ads" },
         ],
       },
-      events: { entities: Object.fromEntries(notes.map((n) => [n.id, n])), replies: {}, notesByAuthor: {} },
+      events: { entities: Object.fromEntries(notes.map((n) => [n.id, n])), replies: {}, notesByAuthor: {}, editedMessages: {} },
     });
     const { output } = await runTool("search_notes", JSON.stringify({ query: "bitcoin" }), CTX);
     expect(output).toContain("meetup on friday");
     for (const hidden of ["from mallory", "giveaway", "#ads"]) expect(output).not.toContain(hidden);
+  });
+
+  it("finds an edited message by its new words, once, and not by the old ones", async () => {
+    const message = { id: "m1", pubkey: "alice", content: "doors at nine", created_at: 1, kind: 9, tags: [["h", "s1"]], sig: "" };
+    const edit = { ...message, id: "m2", content: "doors at ten", created_at: 2, tags: [["h", "s1"], ["e", "m1", "", "edit"]] };
+    h.state = baseState({
+      events: { entities: { m1: message, m2: edit }, replies: {}, notesByAuthor: {}, editedMessages: { m1: "m2" } },
+    });
+    const search = async (query: string) => (await runTool("search_notes", JSON.stringify({ query }), CTX)).output;
+    expect((await search("doors")).match(/doors at/g)).toEqual(["doors at"]);
+    expect(await search("at ten")).toContain("(m1): doors at ten");
+    expect(await search("at nine")).toContain("No loaded notes match");
   });
 });
 
