@@ -129,6 +129,49 @@ test("posts that arrive above still leave the reader where they are", async ({ p
 });
 
 /**
+ * Going to another feed and back. Some posts are many screens high, which is
+ * common in a feed of everybody's posts, and the guess for a post is 200px.
+ */
+test.describe("coming back to a feed", () => {
+  const list: Post[] = posts(80, "post").map((post, i) => (i % 4 === 1 ? { ...post, height: 16_000 } : post));
+  const other = posts(30, "other");
+
+  const comeBack = async (page: Page, there = list) => {
+    await page.evaluate((other) => window.feed.set(other, "other"), other);
+    await page.waitForTimeout(400);
+    await page.evaluate((list) => window.feed.set(list), there);
+    await page.waitForTimeout(900);
+  };
+
+  test("far into a very high post is where the reader comes back to, every time", async ({ page }) => {
+    await open(page, list);
+    for (const scrollTop of [5_000, 14_000, 21_000, 40_000, 52_000]) {
+      await readAt(page, scrollTop);
+      const before = await onScreen(page);
+      await comeBack(page);
+      expect(await onScreen(page)).toEqual(before.map((row) => ({ ...row, card: expect.any(String) })));
+    }
+  });
+
+  test("also when the posts above are no longer as high as they were", async ({ page }) => {
+    await open(page, list);
+    await readAt(page, 40_000);
+    const [before] = await onScreen(page);
+    const at = list.findIndex((post) => post.id === before.id);
+    await comeBack(page, list.map((post, i) => (i < at ? { ...post, height: 300 } : post)));
+    expect((await onScreen(page))[0]).toMatchObject({ id: before.id, top: before.top });
+  });
+
+  test("and when the list arrives with posts that came in on top", async ({ page }) => {
+    await open(page, list);
+    await readAt(page, 40_000);
+    const [before] = await onScreen(page);
+    await comeBack(page, [...posts(20, "late"), ...list]);
+    expect((await onScreen(page))[0]).toMatchObject({ id: before.id, top: before.top });
+  });
+});
+
+/**
  * Lists nobody thought up: any length, any share of posts that leave, one by
  * one or in runs, read anywhere, scrolled to with the wheel or in one jump
  * (then most heights above are still guesses). The same ones on every run.

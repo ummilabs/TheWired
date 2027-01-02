@@ -13,6 +13,9 @@ import { FeedToolbar } from "../../features/spaces/FeedToolbar";
 import { LoadMoreButton } from "../../features/spaces/LoadMoreButton";
 import { selectFriendsFeedArticles } from "../../features/friends/friendsFeedSelectors";
 import { FRIENDS_FEED_ID } from "../../features/friends/friendsFeedConstants";
+import { FeedPlaceholder } from "../../features/friends/FeedPlaceholder";
+import { FeedSourcePicker } from "../../features/friends/FeedSourcePicker";
+import { NewPostsButton } from "../../features/friends/NewPostsButton";
 import { FeedPrefsButton } from "../../features/friends/FeedPrefsButton";
 import type { LongFormArticle } from "../../types/media";
 
@@ -32,7 +35,8 @@ export function LongFormView() {
   const [activeArticle, setActiveArticle] = useState<LongFormArticle | null>(
     null,
   );
-  const { meta, refresh, loadMore } = useFeedPagination("articles");
+  const { key: feedKey, meta, refresh, loadMore } = useFeedPagination("articles");
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const { rights } = usePermissions(isFriendsFeed ? null : activeSpaceId);
   const channelPart = parseChannelIdPart(activeChannelId);
   const channel = useAppSelector((s) =>
@@ -98,9 +102,14 @@ export function LongFormView() {
             </button>
           ) : undefined
         }
-      />
-      <div className="flex-1 overflow-y-auto p-4">
-        {articles.length === 0 ? (
+      >
+        {isFriendsFeed && <FeedSourcePicker />}
+      </FeedToolbar>
+      {isFriendsFeed && <NewPostsButton channelType="articles" feedKey={feedKey} scroller={scrollEl} />}
+      <div ref={setScrollEl} className="flex-1 overflow-y-auto p-4">
+        {articles.length === 0 && isFriendsFeed ? (
+          <FeedPlaceholder channelType="articles" meta={meta} onRefresh={refresh} onLoadMore={loadMore} />
+        ) : articles.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center">
             <p className="text-sm text-muted">No articles yet</p>
             {meta.hasMore && !meta.isRefreshing && loadMoreButton}

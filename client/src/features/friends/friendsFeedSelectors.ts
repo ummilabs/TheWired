@@ -6,7 +6,11 @@ import {
   selectSpaceMediaEvents,
   selectSpaceArticles,
   isRootNote,
+  selectFeedKey,
+  withoutMuted,
 } from "../spaces/spaceSelectors";
+import { selectMuteRules } from "@/lib/content/muted";
+import type { RootState } from "@/store";
 import { stableArray } from "@/store/eventSelectors";
 import {
   selectHiddenPubkeySet,
@@ -24,6 +28,12 @@ import {
 const withoutHidden = (events: NostrEvent[], hidden: ReadonlySet<string>) =>
   events.filter((e) => !hidden.has(e.pubkey));
 
+const ofNotesChannel = (e: NostrEvent, showReplies: boolean, showReposts: boolean): boolean => {
+  if (e.kind === EVENT_KINDS.REPOST) return showReposts;
+  if (e.kind === EVENT_KINDS.SHORT_TEXT) return showReplies || isRootNote(e);
+  return e.kind === EVENT_KINDS.POLL;
+};
+
 /**
  * Feed notes channel: root notes always; replies only when showReplies;
  * reposts (kind:6) only when showReposts. (Of a kind:6 only the reposter is
@@ -37,16 +47,7 @@ export const selectFriendsFeedNotes = createSelector(
     selectHiddenPubkeySet,
   ],
   (notes, showReplies, showReposts, hidden) =>
-    withoutHidden(notes, hidden).filter((e) => {
-      if (e.kind === EVENT_KINDS.REPOST) {
-        if (!showReposts) return false;
-      } else if (e.kind === EVENT_KINDS.SHORT_TEXT) {
-        if (!showReplies && !isRootNote(e)) return false;
-      } else if (e.kind !== EVENT_KINDS.POLL) {
-        return false;
-      }
-      return true;
-    }),
+    withoutHidden(notes, hidden).filter((e) => ofNotesChannel(e, showReplies, showReposts)),
   stableArray,
 );
 
@@ -75,3 +76,29 @@ export const selectFriendsFeedArticles = createSelector(
   withoutHidden,
   stableArray,
 );
+
+const NONE: string[] = [];
+const countWaiting = (channelType: string) =>
+  createSelector(
+    [
+      (state: RootState) => state.feed.meta[selectFeedKey(channelType)(state)]?.waiting ?? NONE,
+      (state: RootState) => state.events.entities,
+      selectShowReplies,
+      selectShowReposts,
+      selectHiddenPubkeySet,
+      selectMuteRules,
+    ],
+    (ids, entities, showReplies, showReposts, hidden, rules) => {
+      const posts = ids.flatMap((id) => entities[id] ?? []);
+      const shown = withoutHidden(withoutMuted(posts, rules), hidden);
+      return channelType === "notes" ? shown.filter((e) => ofNotesChannel(e, showReplies, showReposts)).length : shown.length;
+    },
+  );
+
+/** How many posts came in that the reader can ask for: of those that wait, the
+ *  ones that would show. */
+export const selectWaitingCount: Record<string, (state: RootState) => number> = {
+  notes: countWaiting("notes"),
+  media: countWaiting("media"),
+  articles: countWaiting("articles"),
+};

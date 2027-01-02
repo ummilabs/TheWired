@@ -4,6 +4,7 @@ import { stableArray } from "../../store/eventSelectors";
 import { mutedBy, selectMuteRules, type MuteRules } from "../../lib/content/muted";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { articleTime } from "../longform/articleTime";
+import { FRIENDS_FEED_ID, friendsFeedKey } from "../friends/friendsFeedConstants";
 import type { Space, SpaceChannel, SpaceChannelType } from "../../types/space";
 
 /** Resolve the context ID for a channel type within a space */
@@ -38,10 +39,17 @@ const selectLongform = (state: RootState) => state.events.longform;
 const selectSpaceFeedIds = (state: RootState, contextId: string) =>
   state.events.spaceFeeds[contextId] ?? [];
 
+/** The key under which the active space's feed of this type is kept. In the
+ *  Friends Feed each source has its own. */
+export const selectFeedKey = (channelType: string) => (state: RootState): string =>
+  state.spaces.activeSpaceId === FRIENDS_FEED_ID
+    ? friendsFeedKey(channelType, state.feedPrefs.source)
+    : `${state.spaces.activeSpaceId}:${channelType}`;
+
 /** Where the list of a feed ends while there is more to load (see FeedMeta).
  *  Music has no such end: the reader picks the order of that list. */
 const selectLoadedTo = (channelType: SpaceChannelType) => (state: RootState) =>
-  state.feed.meta[`${state.spaces.activeSpaceId}:${channelType}`]?.loadedTo ?? 0;
+  state.feed.meta[selectFeedKey(channelType)(state)]?.loadedTo ?? 0;
 
 /** The type of the channel on screen. In the Friends Feed, and before a space's
  *  channels have arrived, the channel is named by its type. */
@@ -105,13 +113,13 @@ export const selectSpaceFeedEvents = createSelector(
  * and mostly gives back the same array; this one then has nothing to do.
  * The events stay in the store, so an unmute shows them at once.
  */
-const withoutMuted = (events: NostrEvent[], rules: MuteRules) => events.filter((e) => !mutedBy(e, rules));
+export const withoutMuted = (events: NostrEvent[], rules: MuteRules) => events.filter((e) => !mutedBy(e, rules));
 
 const selectAllSpaceNotes = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds, selectEntities, selectActiveFeedAuthors, selectLoadedTo("notes")],
-  (activeSpaceId, spaceFeeds, entities, authors, loadedTo) => {
+  [selectActiveSpaceId, selectFeedKey("notes"), selectSpaceFeeds, selectEntities, selectActiveFeedAuthors, selectLoadedTo("notes")],
+  (activeSpaceId, key, spaceFeeds, entities, authors, loadedTo) => {
     if (!activeSpaceId) return [];
-    const ids = spaceFeeds[`${activeSpaceId}:notes`] ?? [];
+    const ids = spaceFeeds[key] ?? [];
     return eventsBy(ids, entities, authors)
       .filter((e) => e.created_at >= loadedTo)
       .sort((a, b) => b.created_at - a.created_at);
@@ -149,10 +157,10 @@ export const selectSpaceRootNoteIds = createSelector(
 
 /** Input selector: raw media event IDs for the active space */
 const selectMediaEventIds = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds],
-  (activeSpaceId, spaceFeeds) => {
+  [selectActiveSpaceId, selectFeedKey("media"), selectSpaceFeeds],
+  (activeSpaceId, key, spaceFeeds) => {
     if (!activeSpaceId) return [];
-    return spaceFeeds[`${activeSpaceId}:media`] ?? [];
+    return spaceFeeds[key] ?? [];
   },
   stableArray,
 );
@@ -167,12 +175,12 @@ const selectAllSpaceMedia = createSelector(
 export const selectSpaceMediaEvents = createSelector([selectAllSpaceMedia, selectMuteRules], withoutMuted, stableArray);
 
 const selectAllSpaceArticles = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds, selectLongform, selectEntities, selectActiveFeedAuthors, selectLoadedTo("articles")],
-  (activeSpaceId, spaceFeeds, longform, entities, authors, loadedTo) => {
+  [selectActiveSpaceId, selectFeedKey("articles"), selectSpaceFeeds, selectLongform, selectEntities, selectActiveFeedAuthors, selectLoadedTo("articles")],
+  (activeSpaceId, key, spaceFeeds, longform, entities, authors, loadedTo) => {
     if (!activeSpaceId) return [];
     // Articles may be in spaceFeeds or longform index. The second holds what was
     // posted in the space itself: that stays, like a chat message, whoever left.
-    const fromFeed = eventsBy(spaceFeeds[`${activeSpaceId}:articles`] ?? [], entities, authors);
+    const fromFeed = eventsBy(spaceFeeds[key] ?? [], entities, authors);
     const postedHere = eventsBy(longform[activeSpaceId] ?? [], entities, null);
     // Merge and deduplicate
     return [...new Set([...fromFeed, ...postedHere])]

@@ -59,6 +59,7 @@ export const ingestOpenedSealedEvent = defaultPipeline.ingestOpenedSealedEvent;
 
 /** Put what a relay has sent for a feed into that feed (see feedPager.ts). */
 export const indexFeedAnswer = defaultPipeline.indexFeedAnswer;
+export const currentCopies = defaultPipeline.currentCopies;
 
 /** Apply all buffered burst-path ops in one batch — see createEventPipeline. */
 export const flushEventPipeline = defaultPipeline.flushEventPipeline;

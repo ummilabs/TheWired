@@ -91,7 +91,8 @@ export function timesOf(filter: NostrFilter, events: NostrEvent[]): number[] {
   return events.filter((e) => isValidEventStructure(e) && matches(filter, e)).map((e) => e.created_at);
 }
 
-function matches(filter: NostrFilter, e: NostrEvent): boolean {
+/** Whether a post is what the request asks for. */
+export function matches(filter: NostrFilter, e: NostrEvent): boolean {
   if (filter.kinds && !filter.kinds.includes(e.kind)) return false;
   if (filter.authors && !filter.authors.includes(e.pubkey)) return false;
   if (filter.until !== undefined && e.created_at > filter.until) return false;

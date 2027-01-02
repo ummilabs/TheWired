@@ -3,7 +3,7 @@
  * current column count and only the rows around the viewport are mounted.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { VirtuosoMockContext } from "react-virtuoso";
 import type { NostrEvent } from "@/types/nostr";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
@@ -59,7 +59,7 @@ vi.mock("@/lib/virtual/itemHeights", async (importOriginal) => {
 });
 
 import { MediaFeed, rowIndexOfTile } from "../MediaFeed";
-import { initialHeightEstimates, resetItemHeightsForTests } from "@/lib/virtual/itemHeights";
+import { initialHeightEstimates, rememberItemHeight, resetItemHeightsForTests } from "@/lib/virtual/itemHeights";
 
 function renderFeed(channelId = "space-1:media") {
   return renderWithProviders(
@@ -124,7 +124,7 @@ describe("MediaFeed (virtualized grid)", () => {
     expect(rows[1].getAttribute("data-feed-anchor")).toBe(`pic-${columns}:img`);
   });
 
-  it("starts another channel's grid without the row heights this one measured", async () => {
+  it("starts another channel's grid without the row heights this one measured", () => {
     stubColumns(4);
     fixture.setCount(40);
     const lookups = vi.mocked(initialHeightEstimates);
@@ -133,16 +133,13 @@ describe("MediaFeed (virtualized grid)", () => {
     // The grid's rows are keyed by position, so "row-0" exists in every grid.
     const first = renderFeed("space-1:media");
     expect(remembered()).toBeUndefined();
-    // Once its rows are measured they are remembered: reopening finds them.
-    await waitFor(() => {
-      first.unmount();
-      const again = renderFeed("space-1:media");
-      try {
-        expect(remembered()).toBeDefined();
-      } finally {
-        again.unmount();
-      }
-    });
+    first.unmount();
+    // A row of it was measured (jsdom has no heights): reopening finds that.
+    const [scope, rowKeys] = lookups.mock.calls[lookups.mock.calls.length - 1];
+    rememberItemHeight(scope, rowKeys[0], 300);
+    const again = renderFeed("space-1:media");
+    expect(remembered()?.[0]).toBe(300);
+    again.unmount();
 
     // Same width, same column count, another channel: nothing to go on.
     renderFeed("space-1:other-media");

@@ -9,6 +9,9 @@ import { usePlaybackBarSpacing } from "../../hooks/usePlaybackBarSpacing";
 import { selectSpaceMediaEvents } from "./spaceSelectors";
 import { selectFriendsFeedMediaEvents } from "../friends/friendsFeedSelectors";
 import { FRIENDS_FEED_ID } from "../friends/friendsFeedConstants";
+import { FeedPlaceholder } from "../friends/FeedPlaceholder";
+import { FeedSourcePicker } from "../friends/FeedSourcePicker";
+import { NewPostsButton } from "../friends/NewPostsButton";
 import { FeedPrefsButton } from "../friends/FeedPrefsButton";
 import { EVENT_KINDS } from "../../types/nostr";
 import type { NostrEvent } from "../../types/nostr";
@@ -821,7 +824,9 @@ export function MediaFeed() {
   const activeChannelId = useAppSelector((s) => s.spaces.activeChannelId);
   const [activeItem, setActiveItem] = useState<MediaItem | null>(null);
   const [filter, setFilter] = useState<FilterTab>("all");
-  const { meta, refresh, loadMore } = useFeedPagination("media");
+  const { key: feedKey, meta, refresh, loadMore } = useFeedPagination("media");
+  // Each source of the Feed is a list of its own, with its own place.
+  const listId = isFriendsFeed ? feedKey : activeChannelId;
   const { scrollPaddingClass } = usePlaybackBarSpacing();
 
   // Media URLs are tokenized at parse time; re-derive when the grant lands.
@@ -886,7 +891,7 @@ export function MediaFeed() {
   // Position is remembered per channel and filter tab as the tile at the top
   // of the viewport. Changing the column count re-runs the restore, so the
   // same tile stays on screen when the window or sidebar changes the grid.
-  const positionKey = activeChannelId ? `${activeChannelId}:${filter}` : null;
+  const positionKey = listId ? `${listId}:${filter}` : null;
   const { containerRef } = useAnchoredScrollRestore({
     key: positionKey ? `${positionKey}:${columns}` : null,
     read: () => readFeedScroll(positionKey),
@@ -974,6 +979,7 @@ export function MediaFeed() {
         onRefresh={refresh}
         rightSlot={isFriendsFeed ? <FeedPrefsButton channelType="media" /> : undefined}
       >
+        {isFriendsFeed && <FeedSourcePicker />}
         {allItems.length > 0 && (
           <>
             <TabButton
@@ -1007,8 +1013,11 @@ export function MediaFeed() {
       </FeedToolbar>
 
       {/* Grid */}
+      {isFriendsFeed && <NewPostsButton channelType="media" feedKey={feedKey} scroller={scrollEl} />}
       <div ref={attachScroller} className={`flex-1 overflow-y-auto p-4 ${scrollPaddingClass}`}>
-        {filteredItems.length === 0 ? (
+        {filteredItems.length === 0 && isFriendsFeed ? (
+          <FeedPlaceholder channelType="media" meta={meta} onRefresh={refresh} onLoadMore={loadMore} />
+        ) : filteredItems.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center">
             <p className="text-sm text-muted">
               No media yet from space members

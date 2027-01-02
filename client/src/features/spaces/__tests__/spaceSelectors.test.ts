@@ -35,6 +35,7 @@ function makeState(
   return {
     identity: { pubkey: "me", muteList },
     spaces: { activeSpaceId, list },
+    feedPrefs: { source: "following" },
     events: { spaceFeeds, entities, longform },
     feed: { meta: Object.fromEntries(["notes", "media", "articles"].map((t) => [`space1:${t}`, { loadedTo }])) },
   } as unknown as RootState;

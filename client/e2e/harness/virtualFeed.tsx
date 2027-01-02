@@ -3,12 +3,15 @@
  * e2e/virtual-feed.spec.ts. Served by the Vite dev server at
  * /e2e/harness/virtualFeed.html; never bundled.
  *
- * The page's rows are whatever `window.feed.set` was last given.
+ * The page's rows are whatever `window.feed.set` was last given. Under another
+ * list name it is another feed in the same scroller, each with its own place.
  */
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { VirtualFeed } from "../../src/components/virtual/VirtualFeed";
+import { VirtualFeed, type VirtualFeedHandle } from "../../src/components/virtual/VirtualFeed";
+import { readFeedScroll, writeFeedScroll } from "../../src/hooks/feedScrollMemory";
+import { useAnchoredScrollRestore } from "../../src/hooks/useAnchoredScrollRestore";
 
 export interface Post {
   id: string;
@@ -18,7 +21,7 @@ export interface Post {
 
 declare global {
   interface Window {
-    feed: { set: (posts: Post[]) => void };
+    feed: { set: (posts: Post[], list?: string) => void };
   }
 }
 
@@ -32,6 +35,7 @@ function Card({ post }: { post: Post }) {
   return (
     <div
       data-post={post.id}
+      data-feed-anchor={post.id}
       data-card={card}
       style={{ height: post.height, border: "1px solid", boxSizing: "border-box" }}
     >
@@ -42,17 +46,36 @@ function Card({ post }: { post: Post }) {
 
 function Harness() {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  const [posts, setPosts] = useState<Post[]>([]);
-  window.feed = { set: (next) => flushSync(() => setPosts(next)) };
+  const [{ posts, list }, setShown] = useState<{ posts: Post[]; list: string }>({ posts: [], list: "harness" });
+  window.feed = { set: (posts, list = "harness") => flushSync(() => setShown({ posts, list })) };
+  // As in NotesFeed.
+  const feed = useRef<VirtualFeedHandle>(null);
+  const { containerRef } = useAnchoredScrollRestore({
+    key: list,
+    read: () => readFeedScroll(list),
+    write: (place) => writeFeedScroll(list, place),
+    cardAttr: "data-feed-anchor",
+    scrollToAnchor: (id, offset) => feed.current?.scrollToKey(id, offset) ?? false,
+  });
+  const attach = useCallback(
+    (node: HTMLDivElement | null) => {
+      containerRef(node);
+      setScroller(node);
+    },
+    [containerRef],
+  );
+  const place = readFeedScroll(list);
   return (
-    <div ref={setScroller} data-testid="scroller" style={{ height: 600, width: 500, overflowY: "auto" }}>
+    <div ref={attach} data-testid="scroller" style={{ height: 600, width: 500, overflowY: "auto" }}>
       <div style={{ height: 80 }}>a composer</div>
       <VirtualFeed
         items={posts}
         itemKey={postId}
         renderItem={(post) => <Card post={post} />}
         scrollParent={scroller}
-        listKey="harness"
+        listKey={list}
+        handleRef={feed}
+        initialAnchor={place?.anchorId ? { key: place.anchorId, offset: place.anchorOffset ?? 0 } : null}
         heightScope="harness"
         estimatedItemHeight={200}
         gap={16}

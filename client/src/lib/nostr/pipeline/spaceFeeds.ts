@@ -190,16 +190,21 @@ export function createSpaceFeedIndexer(ctx: PipelineContext, batching: Batching)
    * duplicate when it came again, so nothing has put it there yet.
    */
   function indexFeedAnswer(events: NostrEvent[], friends: boolean): void {
-    flushEventPipeline();
-    for (const { id } of events) {
-      const known = getState().events;
-      const event = known.entities[id];
-      // Not here: forged, or deleted. Or a newer version has taken its place.
-      if (!event || (isReplaceable(event.kind) && selectEventByAddress(known, addressOf(event)) !== event)) continue;
-      indexEventIntoSpaceFeeds(event, friends);
-    }
+    for (const event of currentCopies(events)) indexEventIntoSpaceFeeds(event, friends);
     flushEventPipeline();
   }
 
-  return { indexEventIntoSpaceFeeds, indexFeedAnswer };
+  /** Our own copies of what a relay has sent, the only ones that were checked. */
+  function currentCopies(events: NostrEvent[]): NostrEvent[] {
+    flushEventPipeline();
+    const known = getState().events;
+    return events.flatMap(({ id }) => {
+      const event = known.entities[id];
+      // Not here: forged, or deleted. Or a newer version has taken its place.
+      if (!event || (isReplaceable(event.kind) && selectEventByAddress(known, addressOf(event)) !== event)) return [];
+      return [event];
+    });
+  }
+
+  return { indexEventIntoSpaceFeeds, indexFeedAnswer, currentCopies };
 }
