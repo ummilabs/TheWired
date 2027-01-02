@@ -16,8 +16,8 @@ import { parseVoteEvent } from "../../../features/polls/pollParser";
 import { forgetHeldProjectKey } from "../../../features/music/sharedKey/projectKeys";
 import { addressOf, movedTargetOf } from "../../../features/music/sharedKey/members";
 import { evaluateCollaboratorNotification } from "../notificationEvaluator";
-import { addEmojiSet, setUserEmojis, setSpaceEmojiSets } from "../../../store/slices/emojiSlice";
-import { parseEmojiSetEvent, parseUserEmojiListEvent } from "../../../features/emoji/emojiSetParser";
+import { addEmojiSet, setEmojiSetRefs, setUserEmojis } from "../../../store/slices/emojiSlice";
+import { parseEmojiSetEvent, parseUserEmojiListEvent, reactionEmojiUrl } from "../../../features/emoji/emojiSetParser";
 import { scheduleMemberSync } from "../../../store/thunks/spaceMembers";
 import { parseSpaceConfigChanged, scheduleSpaceConfigSync } from "../../../store/thunks/spaceConfigSync";
 import { resubscribeMemberFeed } from "../../../features/spaces/resubscribeActiveChannel";
@@ -126,6 +126,7 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
             reactor: event.pubkey,
             content: event.content,
             eventId: event.id,
+            emojiUrl: reactionEmojiUrl(event),
           }));
         }
         break;
@@ -344,26 +345,18 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
         break;
       }
       case EVENT_KINDS.EMOJI_SET: {
-        // NIP-30: Custom emoji set (kind:30030)
-        const emojiSet = parseEmojiSetEvent(event);
-        dispatch(addEmojiSet(emojiSet));
-        // Track space-scoped emoji sets
-        const emojiHTag = event.tags.find((t) => t[0] === "h")?.[1];
-        if (emojiHTag) {
-          const state = getState();
-          const existing = state.emoji.spaceEmojiSets[emojiHTag] ?? [];
-          if (!existing.includes(emojiSet.addressableId)) {
-            dispatch(setSpaceEmojiSets({ spaceId: emojiHTag, setIds: [...existing, emojiSet.addressableId] }));
-          }
-        }
+        // A pack (NIP-51). An `h` tag on one makes it nobody's space emoji:
+        // any member can write that. A space's list comes from its server.
+        dispatch(addEmojiSet(parseEmojiSetEvent(event)));
         break;
       }
       case EVENT_KINDS.USER_EMOJI_LIST: {
         // NIP-51: User emoji list (kind:10030)
         const myPubkey = getState().identity.pubkey;
         if (event.pubkey === myPubkey) {
-          const { emojis } = parseUserEmojiListEvent(event);
+          const { emojis, setRefs } = parseUserEmojiListEvent(event);
           dispatch(setUserEmojis(emojis));
+          dispatch(setEmojiSetRefs(setRefs));
         }
         break;
       }

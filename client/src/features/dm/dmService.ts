@@ -63,6 +63,7 @@ import {
   type DMUnsentChange,
 } from "@/store/slices/dmSlice";
 import { setMuted } from "../mutes/setMuted";
+import { reactionEmojiTag } from "../emoji/customEmoji";
 import { getDMPrefs } from "./dmPrefs";
 
 export { DM_EDIT_WINDOW_SECONDS };
@@ -524,7 +525,8 @@ export async function deleteDMForEveryone(conversationId: string, originalRumorI
   );
 }
 
-/** React to a DM with a unicode emoji — a kind-7 rumor (spec form). */
+/** React to a DM — a kind-7 rumor (spec form): a unicode emoji, or one of the
+ *  built-in pack, whose name is all a DM keeps of it. */
 export async function reactToDM(conversationId: string, targetRumorId: string, emoji: string): Promise<void> {
   const content = emoji.trim();
   if (!content) throw new Error("Reaction emoji is required");
@@ -533,7 +535,7 @@ export async function reactToDM(conversationId: string, targetRumorId: string, e
     conversationId,
     targetRumorId,
     { type: "react", emoji: content },
-    { content, tags: reactionRumorTags({ targetRumorId }), kind: KIND_REACTION },
+    { content, tags: reactionRumorTags({ targetRumorId, emojiTag: reactionEmojiTag(content) }), kind: KIND_REACTION },
     (by, reactorPubkey) => store.dispatch(reactDMMessage({ ...by, emoji: content, reactorPubkey })),
   );
 }

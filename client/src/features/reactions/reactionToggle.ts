@@ -132,6 +132,7 @@ export async function retractReactions({
           reactor: myPubkey,
           content: entry.content,
           eventId: reactionEventId,
+          emojiUrl: entry.emojiUrl,
         }),
       );
       throw err;
@@ -152,7 +153,7 @@ export async function toggleReaction({
   space,
 }: BaseArgs & { content: string; emojiTag?: string[] }): Promise<"added" | "removed"> {
   const normalized = content || "+";
-  const mine = selectMyReactionEventIds(store.getState(), target.eventId, myPubkey, normalized);
+  const mine = selectMyReactionEventIds(store.getState(), target.eventId, myPubkey, normalized, emojiTag?.[2]);
   if (mine.length > 0) {
     await retractReactions({ myPubkey, target, reactionEventIds: mine, space });
     return "removed";

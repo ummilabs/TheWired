@@ -1,11 +1,11 @@
 import { memo } from "react";
-import { useAppSelector } from "@/store/hooks";
+import { emojiSrc, reactionKey, shortcodeOf } from "@/features/emoji/customEmoji";
 import type { ReactionPill } from "@/store/slices/reactionsSlice";
 
 interface ReactionPillsProps {
   pills: ReactionPill[];
   /** Tap handler — same emoji you already set = un-react, otherwise add. */
-  onToggle?: (content: string) => void;
+  onToggle?: (content: string, emojiUrl?: string) => void;
   /** Why new reactions can't be added here; your own can still be removed. */
   addBlocked?: string | null;
   className?: string;
@@ -14,8 +14,8 @@ interface ReactionPillsProps {
 /**
  * The emoji-pill row under a chat or DM message. Pills you reacted with are
  * highlighted; tapping a pill toggles that emoji for you (when `onToggle` is
- * given), matching the mobile client. Custom `:shortcode:` reactions render via
- * the NIP-30 shortcode index.
+ * given). A custom `:shortcode:` is drawn with the image its own reaction
+ * brought (NIP-30).
  */
 export const ReactionPills = memo(function ReactionPills({
   pills,
@@ -26,13 +26,13 @@ export const ReactionPills = memo(function ReactionPills({
   if (pills.length === 0) return null;
   return (
     <div className={`flex flex-wrap gap-1 ${className}`}>
-      {pills.map(({ content, count, mine }) => {
+      {pills.map(({ content, emojiUrl, count, mine }) => {
         const toggle = onToggle && (mine || !addBlocked) ? onToggle : undefined;
         return (
           <button
-            key={content}
+            key={reactionKey(content, emojiUrl)}
             type="button"
-            onClick={toggle ? () => toggle(content) : undefined}
+            onClick={toggle ? () => toggle(content, emojiUrl) : undefined}
             disabled={!toggle}
             aria-pressed={mine}
             title={mine ? "Remove your reaction" : (addBlocked ?? "React")}
@@ -42,11 +42,7 @@ export const ReactionPills = memo(function ReactionPills({
                 : "bg-surface-hover border-border text-body"
             } ${toggle ? "cursor-pointer hover:border-primary/40" : "cursor-default"}`}
           >
-            {content.startsWith(":") && content.endsWith(":") ? (
-              <ReactionEmoji shortcode={content} />
-            ) : (
-              <span>{content}</span>
-            )}
+            <ReactionEmoji content={content} url={emojiUrl} />
             {count > 1 && <span className="text-muted">{count}</span>}
           </button>
         );
@@ -55,20 +51,9 @@ export const ReactionPills = memo(function ReactionPills({
   );
 });
 
-/** Render a custom emoji reaction shortcode via the NIP-30 shortcode index */
-function ReactionEmoji({ shortcode }: { shortcode: string }) {
-  const shortcodeIndex = useAppSelector((s) => s.emoji.shortcodeIndex);
-  const clean = shortcode.replace(/^:|:$/g, "");
-  const emoji = shortcodeIndex[clean];
-
-  if (emoji) {
-    return (
-      <img
-        src={emoji.url}
-        alt={shortcode}
-        className="inline-block h-4 w-4 object-contain"
-      />
-    );
-  }
-  return <span>{shortcode}</span>;
+function ReactionEmoji({ content, url }: { content: string; url?: string }) {
+  const shortcode = shortcodeOf(content);
+  const src = shortcode && emojiSrc(shortcode, url);
+  if (!src) return <span>{content}</span>;
+  return <img src={src} alt={content} className="inline-block h-5 w-5 object-contain" />;
 }

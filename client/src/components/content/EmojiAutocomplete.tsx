@@ -1,3 +1,5 @@
+import { emojiSrc } from "@/features/emoji/customEmoji";
+import { useOfferedEmoji } from "@/hooks/useCustomEmojis";
 import { useAppSelector } from "@/store/hooks";
 import type { CustomEmoji } from "@/types/emoji";
 import { useListKeys } from "./useListKeys";
@@ -10,16 +12,18 @@ interface EmojiAutocompleteProps {
 
 /** Autocomplete dropdown for :shortcode: custom emojis */
 export function EmojiAutocomplete({ query, onSelect, onClose }: EmojiAutocompleteProps) {
-  const shortcodeIndex = useAppSelector((s) => s.emoji.shortcodeIndex);
+  const groups = useOfferedEmoji(useAppSelector((s) => s.spaces.activeSpaceId));
 
   // Filter matching emojis
   const matches: CustomEmoji[] = [];
   const lowerQuery = query.toLowerCase();
-  for (const [shortcode, emoji] of Object.entries(shortcodeIndex)) {
-    if (shortcode.toLowerCase().includes(lowerQuery)) {
-      matches.push(emoji);
-      if (matches.length >= 8) break;
-    }
+  const seen = new Set<string>();
+  for (const emoji of groups.flatMap((g) => g.emojis)) {
+    if (matches.length >= 8) break;
+    // A message has one picture per name: the first group's, the space's own.
+    if (!emoji.shortcode.toLowerCase().includes(lowerQuery) || seen.has(emoji.shortcode)) continue;
+    seen.add(emoji.shortcode);
+    matches.push(emoji);
   }
 
   const pick = (emoji: CustomEmoji) => onSelect(emoji.shortcode, emoji.url);
@@ -46,7 +50,7 @@ export function EmojiAutocomplete({ query, onSelect, onClose }: EmojiAutocomplet
           }`}
         >
           <img
-            src={emoji.url}
+            src={emojiSrc(emoji.shortcode, emoji.url)}
             alt={`:${emoji.shortcode}:`}
             className="h-5 w-5 object-contain"
           />

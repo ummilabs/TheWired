@@ -26,9 +26,10 @@ import { cleanupSpaceState } from "../../features/spaces/spaceCleanup";
 import { resubscribeActiveChannel } from "../../features/spaces/resubscribeActiveChannel";
 import { syncSpaceMembers } from "./spaceMembers";
 import { loadChannelLayout } from "./channelLayout";
+import { loadSpaceEmoji } from "./spaceEmoji";
 import type { SpaceRole, Ban, Mute } from "../../types/space";
 
-export const SPACE_CHANGE_KINDS = ["meta", "channels", "roles", "members", "moderation", "feed", "deleted"] as const;
+export const SPACE_CHANGE_KINDS = ["meta", "channels", "roles", "members", "moderation", "feed", "emoji", "deleted"] as const;
 export type SpaceChange = (typeof SPACE_CHANGE_KINDS)[number];
 
 /** `{ spaceId, changes }` from a nudge, or null when it isn't one we read. */
@@ -135,6 +136,8 @@ export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]
         }),
       );
     }
+
+    if (wants.has("emoji")) jobs.push(dispatch(loadSpaceEmoji(spaceId)));
 
     // My own standing may have moved with roles or member-roles.
     if (wants.has("roles") || wants.has("members")) {

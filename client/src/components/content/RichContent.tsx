@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { FileText } from "lucide-react";
 import { isOwnBlobUrl, stripMediaGrant, withMediaGrant } from "@ishtarservices/core";
+import { builtinEmoji } from "@/features/emoji/customEmoji";
 import { ownBlossomOrigin } from "@/lib/api/blossom";
 import { contentParser, type ContentSegment, type MediaHints, type MediaSource } from "@/lib/content/parseContent";
 import { isMediaSegment, splitMessageSegments } from "@/lib/content/messageLayout";
@@ -240,9 +241,11 @@ function openTokened(e: React.MouseEvent, url: string) {
 /** The picture's address is the author's choice: with click-to-load it stays text. */
 function CustomEmoji({ shortcode, url }: { shortcode: string; url: string }) {
   const text = `:${shortcode}:`;
-  if (!useAppSetting("autoLoadMedia")) return <>{text}</>;
+  const ours = builtinEmoji(shortcode, url);
+  // One from the app itself asks no server for anything.
+  if (!useAppSetting("autoLoadMedia") && !ours) return <>{text}</>;
   return (
-    <img src={url} alt={text} title={text} className="inline-block h-5 w-5 align-text-bottom object-contain" loading="lazy" />
+    <img src={ours?.src ?? url} alt={text} title={text} className="inline-block h-5 w-5 align-text-bottom object-contain" loading="lazy" />
   );
 }
 

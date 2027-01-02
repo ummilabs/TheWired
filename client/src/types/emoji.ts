@@ -4,6 +4,8 @@ export interface CustomEmoji {
   url: string;
   /** Optional emoji set address: "30030:pubkey:d-tag" */
   setAddress?: string;
+  /** What it shows, in words (the built-in pack). */
+  label?: string;
 }
 
 /** NIP-30 kind:30030 emoji set */

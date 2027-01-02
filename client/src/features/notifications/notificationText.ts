@@ -1,3 +1,4 @@
+import { builtinEmoji, shortcodeOf } from "@/features/emoji/customEmoji";
 import { npubEncode } from "nostr-tools/nip19";
 import type { InAppNotification } from "@/store/slices/notificationSlice";
 
@@ -29,7 +30,9 @@ function andOthers(name: string, count: number): string {
 
 function reactionWord(detail: string | undefined): string {
   if (!detail || detail === "+") return "liked your note";
-  return `reacted ${detail}`;
+  // A notification has no pictures: one of the built-in emoji is put in words.
+  const label = builtinEmoji(shortcodeOf(detail) ?? "")?.label;
+  return label ? `reacted “${label}”` : `reacted ${detail}`;
 }
 
 /** `name` is the newest actor's display name (see `nameOrKey`). */

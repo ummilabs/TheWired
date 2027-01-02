@@ -915,7 +915,7 @@ describe("indexEvent routing, kind by kind", () => {
     `);
   });
 
-  it("kinds 30030 / 10030 emoji: sets are stored (and tracked per space); the user list only when it is ours", async () => {
+  it("kinds 30030 / 10030 emoji: sets are stored, a space tag on one means nothing; the user list only when it is ours", async () => {
     expect(
       await route(
         ev(30030, { tags: [["d", "pack"], ["emoji", "wave", "https://e.test/w.png"]] }),
@@ -931,12 +931,12 @@ describe("indexEvent routing, kind by kind", () => {
         "dispatch relays/incrementCounts {"local":1}",
         "persist.putEvent("event:#2")",
         "dispatch emoji/addEmojiSet {"addressableId":"30030:#b0b:spacepack"}",
-        "dispatch emoji/setSpaceEmojiSets {"spaceId":"space1","setIds":["30030:#b0b:spacepack"]}",
         "dispatch events/addEvents ["event:#2"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/addEvents ["event:#3"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch emoji/setUserEmojis [{"shortcode":"mine","url":"https://e.test/m.png"}]",
+        "dispatch emoji/setEmojiSetRefs []",
         "dispatch events/addEvents ["event:#4"]",
         "dispatch relays/incrementCounts {"local":1}",
       ]

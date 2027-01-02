@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { X, Settings, Hash, Shield, Users, Gavel, Bell, Rss, UserPlus, Server } from "lucide-react";
+import { X, Settings, Hash, Shield, Users, Gavel, Bell, Rss, UserPlus, Server, SmilePlus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Modal, ModalTitle } from "../../../components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
@@ -10,11 +10,13 @@ import { MembersTab } from "./MembersTab";
 import { NotificationsTab } from "./NotificationsTab";
 import { OnboardingTab } from "./OnboardingTab";
 import { RelaysTab } from "./RelaysTab";
+import { EmojiTab } from "./EmojiTab";
 import { ModerationTab } from "../moderation/ModerationTab";
 import { usePermissions } from "../usePermissions";
+import { isBackendBacked } from "../spaceType";
 import { useAppSelector } from "../../../store/hooks";
 
-type TabId = "general" | "channels" | "roles" | "members" | "notifications" | "moderation" | "onboarding" | "relays";
+type TabId = "general" | "channels" | "roles" | "members" | "notifications" | "moderation" | "onboarding" | "emoji" | "relays";
 
 interface Tab {
   id: TabId;
@@ -30,6 +32,7 @@ const COMMUNITY_TABS: Tab[] = [
   { id: "members", label: "Members", icon: Users },
   { id: "notifications", label: "Notifications", icon: Bell },
   { id: "onboarding", label: "Onboarding", icon: UserPlus, permission: "MANAGE_SPACE" },
+  { id: "emoji", label: "Emoji", icon: SmilePlus, permission: "MANAGE_SPACE" },
   { id: "moderation", label: "Moderation", icon: Gavel, permission: "BAN_MEMBERS" },
 ];
 
@@ -61,7 +64,7 @@ function SpaceSettingsModalInner({ open, onClose, spaceId }: SpaceSettingsModalP
     ...(isDecentralized
       ? [{ id: "relays" as TabId, label: "Relays", icon: Server, permission: "MANAGE_SPACE" }]
       : []),
-  ].filter((tab) => !tab.permission || can(tab.permission));
+  ].filter((tab) => (!tab.permission || can(tab.permission)) && (tab.id !== "emoji" || (!!space && isBackendBacked(space))));
 
   return (
     <Modal open={open} onClose={onClose}>
@@ -104,6 +107,7 @@ function SpaceSettingsModalInner({ open, onClose, spaceId }: SpaceSettingsModalP
           {activeTab === "members" && <MembersTab spaceId={spaceId} />}
           {activeTab === "notifications" && <NotificationsTab spaceId={spaceId} />}
           {activeTab === "onboarding" && <OnboardingTab spaceId={spaceId} />}
+          {activeTab === "emoji" && <EmojiTab spaceId={spaceId} />}
           {activeTab === "relays" && <RelaysTab spaceId={spaceId} />}
           {activeTab === "moderation" && <ModerationTab spaceId={spaceId} />}
         </div>

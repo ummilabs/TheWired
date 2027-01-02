@@ -2,6 +2,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { buildRootNote, contentWarningTags, type AttachmentMeta } from "./eventBuilder";
 import { APP_RELAY } from "./constants";
 import { buildMusicPostContent, musicQuoteTags } from "@/lib/content/musicPost";
+import { emojiTag } from "@/features/emoji/customEmoji";
 import type { UnsignedEvent } from "@/types/nostr";
 
 export interface NotePostInput {
@@ -52,7 +53,7 @@ export function buildNotePost(pubkey: string, input: NotePostInput): UnsignedEve
       const url = input.customEmoji.get(m[1]);
       if (url && !seen.has(m[1])) {
         seen.add(m[1]);
-        emojiTags.push(["emoji", m[1], url]);
+        emojiTags.push(emojiTag({ shortcode: m[1], url }));
       }
     }
   }

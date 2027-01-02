@@ -24,6 +24,7 @@ import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { registerGifShare } from "@/lib/api/gif";
 import type { UploadedAttachment } from "@/hooks/useFileUpload";
 import type { GifItem } from "@/types/emoji";
+import { emojiTag } from "../emoji/customEmoji";
 import { useComposer, type MessageDraft } from "./messageDrafts";
 
 /** What space chat and DMs pass on as they get it. */
@@ -187,7 +188,7 @@ export function MessageComposer({
     const emojiTags: string[][] = [];
     for (const [, shortcode] of text.matchAll(/:([a-zA-Z0-9_]+):/g)) {
       const url = draft.emojis.get(shortcode);
-      if (url) emojiTags.push(["emoji", shortcode, url]);
+      if (url) emojiTags.push(emojiTag({ shortcode, url }));
     }
 
     handOver(
