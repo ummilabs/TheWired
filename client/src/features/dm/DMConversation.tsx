@@ -29,6 +29,7 @@ import { markConversationRead, clearDMUnreadDivider, roomTitle } from "@/store/s
 import type { DMMessage as DMMessageType } from "@/store/slices/dmSlice";
 import { markDMNotificationsRead } from "@/store/slices/notificationSlice";
 import { getDisplayName } from "./dmUtils";
+import { takeJump, useRequestedJump } from "./messageJump";
 import { AlertCircle, ArrowLeft, ChevronDown, Phone, Video, X, Pencil, ArrowDown, Reply, Search, Zap } from "lucide-react";
 import { useCall } from "@/features/calling/useCall";
 import { useZap } from "@/features/wallet/WalletProvider";
@@ -259,6 +260,20 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
     setJumpBackWrapId(null);
   }, [jumpBackWrapId, highlight]);
 
+  // A hit of the sidebar's search. A list that opens with it starts there
+  // (`initialRow`); one that is open already goes there.
+  const jump = useRequestedJump(partnerPubkey);
+  const listedConversation = useRef<string | null>(null);
+  const [openedAtHit, setOpenedAtHit] = useState<string | null>(null);
+  useEffect(() => {
+    const wasOpen = listedConversation.current === partnerPubkey;
+    listedConversation.current = messages.length > 0 ? partnerPubkey : null;
+    if (!jump || !takeJump(jump)) return;
+    if (!wasOpen) setOpenedAtHit(jump.wrapId);
+    else if (!listRef.current?.scrollToKey(jump.wrapId)) return;
+    highlight(jump.wrapId);
+  }, [jump, partnerPubkey, messages, highlight]);
+
   // Compute divider position: insert before the first unread message
   const dividerIndex = unreadCount && unreadCount > 0 && messages.length > 0
     ? Math.max(0, messages.length - unreadCount)
@@ -283,6 +298,18 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   useEffect(() => {
     setShowScrollButton(false);
   }, [partnerPubkey]);
+
+  // A list that opens up in history never leaves its end, so it does not say
+  // that it is away from it. Look once the jump has landed.
+  useEffect(() => {
+    if (!openedAtHit) return;
+    const landed = setTimeout(() => {
+      setOpenedAtHit(null);
+      const scroller = listRef.current?.scroller();
+      if (scroller) setShowScrollButton(!isNearBottom(scroller, SCROLL_BOTTOM_THRESHOLD));
+    }, 250);
+    return () => clearTimeout(landed);
+  }, [openedAtHit]);
 
   // Clear notification bell on mount and partner change
   useEffect(() => {
@@ -613,10 +640,12 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
           testId="dm-message-list"
           atBottomThreshold={SCROLL_BOTTOM_THRESHOLD}
           initialRow={
-            // Divider near the top, nudged down so it isn't flush with the edge.
-            dividerWrapId !== null && dividerIndex > 0
-              ? { key: dividerWrapId, align: "start", offset: -40 }
-              : null
+            jump
+              ? { key: jump.wrapId, align: "center" }
+              : // Divider near the top, nudged down so it isn't flush with the edge.
+                dividerWrapId !== null && dividerIndex > 0
+                ? { key: dividerWrapId, align: "start", offset: -40 }
+                : null
           }
           onAtBottomChange={handleAtBottomChange}
           heightScope="dm"
