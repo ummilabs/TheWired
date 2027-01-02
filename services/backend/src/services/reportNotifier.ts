@@ -5,6 +5,7 @@ import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { enqueueNotification } from "./notificationEnqueue.js";
 import { isSpaceReport } from "./reportPlace.js";
+import { reportIsAbout } from "../lib/reports/reportAbout.js";
 
 /**
  * Operator notification for every new report — the terms promise a look
@@ -60,11 +61,18 @@ export function reportDeepLink(id: string): string {
   return `soot://admin/reports/${id}`;
 }
 
+/** The account a report is about: the post's author where this server has it
+ *  on record, else the one the reporter named. */
+function accountOf(row: ReportRow): string | null {
+  return row.authorPubkey ?? row.targetPubkey;
+}
+
 async function openCount(row: ReportRow): Promise<number> {
-  if (!row.targetPubkey) return 1;
+  const account = accountOf(row);
+  if (!account) return 1;
   try {
     const [r] = (await db.execute(
-      sql`SELECT COUNT(*)::int AS n FROM app.reports WHERE target_pubkey = ${row.targetPubkey} AND status = 'open'`,
+      sql`SELECT COUNT(*)::int AS n FROM app.reports WHERE ${reportIsAbout(account)} AND status = 'open'`,
     )) as unknown as Array<{ n: number }>;
     return r?.n ?? 1;
   } catch {
@@ -80,9 +88,8 @@ export async function webhookMessage(row: ReportRow): Promise<string> {
   // The coordinate's `d` part is the reporter's text: no backticks or line
   // breaks, so it stays inside its code span.
   if (row.targetCoordinate) lines.push(`coordinate: \`${row.targetCoordinate.replace(/[`\r\n]/g, "?")}\``);
-  if (row.targetPubkey) {
-    lines.push(`account: \`${row.targetPubkey}\` · open reports on it: ${await openCount(row)}`);
-  }
+  const account = accountOf(row);
+  if (account) lines.push(`account: \`${account}\` · open reports on it: ${await openCount(row)}`);
   lines.push(`review: \`pnpm reports:show ${row.id}\``);
   return lines.join("\n");
 }

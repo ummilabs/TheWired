@@ -13,6 +13,7 @@ import { onboardingService } from "../services/onboardingService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { moderationService } from "../services/moderationService.js";
 import { addMember, refreshMemberCount } from "../services/membershipService.js";
+import { activeBanOf, notBanned } from "../services/spaceStanding.js";
 import { config } from "../config.js";
 import { getActorRank, canManageRole } from "../lib/authz.js";
 
@@ -67,17 +68,34 @@ async function readableInvites(spaceId: string, pubkey: string, rows: InviteRow[
 }
 
 /**
- * Why an invite can't be redeemed right now, or null if it can. With
+ * Condition on `app.invites`: whoever made it isn't banned from its space. A
+ * ban takes the person out, and their invite would let them straight back in
+ * as a second account. So while the ban stands the invite is revoked in all
+ * but name: it admits nobody, shows no preview (here and on the share page,
+ * services/share/model.ts) and is on nobody's list.
+ */
+const makerNotBanned = notBanned(invites.spaceId, invites.createdBy);
+
+/** The answer for an invite that isn't there, whatever the reason: a code that
+ *  was never given out, one that was revoked, one whose maker is banned. */
+const NOT_FOUND = { status: 404, body: { error: "Invite not found", code: "NOT_FOUND" } } as const;
+
+const makerBanned = async (invite: InviteRow) => (await activeBanOf(invite.spaceId, invite.createdBy)) !== null;
+
+type Refusal = { status: number; body: { error: string; code: string } };
+
+/**
+ * Why an invite can't be used right now, or null if it can. A banned maker
+ * counts where a revocation does, before the expiry and the uses, so that the
+ * two get the same answer whatever else is true of the invite. With
  * `exhaustedIfAvailable`, a row that looks available still reports
  * INVITE_EXHAUSTED: the atomic claim lost a race for its last use.
  */
 function inviteUnavailable(
   invite: InviteRow | undefined,
-  opts: { exhaustedIfAvailable?: boolean } = {},
-): { status: number; body: { error: string; code: string } } | null {
-  if (!invite || invite.revoked) {
-    return { status: 404, body: { error: "Invite not found", code: "NOT_FOUND" } };
-  }
+  opts: { makerBanned?: boolean; exhaustedIfAvailable?: boolean } = {},
+): Refusal | null {
+  if (!invite || invite.revoked || opts.makerBanned) return NOT_FOUND;
   if (invite.expiresAt && invite.expiresAt < Date.now()) {
     return { status: 410, body: { error: "Invite has expired", code: "INVITE_EXPIRED" } };
   }
@@ -85,6 +103,17 @@ function inviteUnavailable(
     return { status: 410, body: { error: "Invite has been fully used", code: "INVITE_EXHAUSTED" } };
   }
   return null;
+}
+
+/** `inviteUnavailable`, with the standing of whoever made the invite looked up.
+ *  Both the preview and the redeem ask this, so they refuse alike. The ban is
+ *  looked up for a revoked invite too: the two cost the same to answer. */
+async function unavailableNow(
+  invite: InviteRow | undefined,
+  opts: { exhaustedIfAvailable?: boolean } = {},
+): Promise<Refusal | null> {
+  const banned = !!invite && (await makerBanned(invite));
+  return inviteUnavailable(invite, { ...opts, makerBanned: banned });
 }
 
 export const invitesRoutes: FastifyPluginAsync = async (server) => {
@@ -151,21 +180,10 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
       .limit(1);
 
     const row = rows[0];
-    if (!row || row.invite.revoked) {
-      return reply.status(404).send({ error: "Invite not found", code: "NOT_FOUND" });
-    }
+    const unavailable = await unavailableNow(row?.invite);
+    if (unavailable) return reply.status(unavailable.status).send(unavailable.body);
 
     const inv = row.invite;
-
-    // Check expiry
-    if (inv.expiresAt && inv.expiresAt < Date.now()) {
-      return reply.status(410).send({ error: "Invite has expired", code: "INVITE_EXPIRED" });
-    }
-
-    // Check max uses
-    if (inv.maxUses && inv.useCount >= inv.maxUses) {
-      return reply.status(410).send({ error: "Invite has been fully used", code: "INVITE_EXHAUSTED" });
-    }
 
     // Enforce mode hides who minted the invite and what it grants; clients
     // need only the code, the space and whether it still works.
@@ -200,7 +218,7 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
 
     // Fast refusals that burn nothing. The claim below re-checks the same
     // conditions atomically, so these only save a transaction.
-    const unavailable = inviteUnavailable(invite);
+    const unavailable = await unavailableNow(invite);
     if (unavailable) return reply.status(unavailable.status).send(unavailable.body);
 
     // Bans hold across every join path.
@@ -257,6 +275,7 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
             and(
               eq(invites.code, code),
               eq(invites.revoked, false),
+              makerNotBanned,
               or(isNull(invites.expiresAt), gt(invites.expiresAt, now)),
               or(isNull(invites.maxUses), eq(invites.maxUses, 0), lt(invites.useCount, invites.maxUses)),
             ),
@@ -283,8 +302,10 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
       if (err.reason === "banned") {
         return reply.status(403).send({ error: "You are banned from this space", code: "BANNED" });
       }
+      // The claim found nothing: revoked, used up, or its maker banned, since
+      // the look above.
       const [latest] = await db.select().from(invites).where(eq(invites.code, code)).limit(1);
-      const refusal = inviteUnavailable(latest, { exhaustedIfAvailable: true })!;
+      const refusal = (await unavailableNow(latest, { exhaustedIfAvailable: true }))!;
       return reply.status(refusal.status).send(refusal.body);
     }
 
@@ -316,7 +337,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
   });
 
   // List a space's active invites: whoever may create them sees their own,
-  // MANAGE_INVITES shows everyone's.
+  // MANAGE_INVITES shows everyone's. Not the ones a banned person made, which
+  // admit nobody while the ban stands.
   server.get<{ Params: { spaceId: string } }>("/space/:spaceId", async (request, reply) => {
     const pubkey = (request as any).pubkey;
     if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
@@ -337,6 +359,7 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
       .where(and(
         eq(invites.spaceId, spaceId),
         eq(invites.revoked, false),
+        makerNotBanned,
         manage.allowed ? undefined : eq(invites.createdBy, pubkey),
       ));
 
@@ -352,11 +375,9 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     const pubkey = (request as any).pubkey as string | undefined;
     if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
 
-    // Unknown or already-revoked code → 404 (no longer a silent success).
+    // Unknown code → 404 (no longer a silent success).
     const [invite] = await db.select().from(invites).where(eq(invites.code, id)).limit(1);
-    if (!invite || invite.revoked) {
-      return reply.status(404).send({ error: "Invite not found", code: "NOT_FOUND" });
-    }
+    if (!invite) return reply.status(NOT_FOUND.status).send(NOT_FOUND.body);
 
     // Authorize: the creator of the space, the invite's own creator, or a member
     // holding MANAGE_INVITES on that space.
@@ -367,6 +388,11 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     if (!authorized) {
       authorized = (await permissionService.check(invite.spaceId, pubkey, "MANAGE_INVITES")).allowed;
     }
+    // One that was revoked isn't there. Nor, to someone who may not revoke it,
+    // is the invite of a banned person, as in the preview: "not allowed" would
+    // say that it exists. Both are answered after the same lookups.
+    const banned = await makerBanned(invite);
+    if (invite.revoked || (!authorized && banned)) return reply.status(NOT_FOUND.status).send(NOT_FOUND.body);
     if (!authorized) {
       return reply.status(403).send({ error: "Not allowed to revoke this invite", code: "FORBIDDEN" });
     }

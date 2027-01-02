@@ -1,19 +1,22 @@
 import { createHmac } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { reports, type ReportRow, type ReportStatus } from "../db/schema/reports.js";
 import { cachedProfiles } from "../db/schema/profiles.js";
 import { config } from "../config.js";
 import { nanoid } from "../lib/id.js";
-import type { ReportInput } from "../lib/reports/reportInput.js";
+import { parseCoordinate, type ReportInput } from "../lib/reports/reportInput.js";
+import { reportIsAbout, reportIsAboutAddress, reportIsAboutNobody } from "../lib/reports/reportAbout.js";
 import {
+  addressOf,
   getEventByCoordinate,
   getRelayEvent,
-  getTombstone,
+  isThePost,
   logPlatformAudit,
   removeEvent,
   removeMusic,
   suspendPubkey,
+  takenDown,
   type ActionContext,
   type RelayEventRow,
 } from "./platformModeration.js";
@@ -73,7 +76,12 @@ export interface ReportDTO {
   targetType: ReportRow["targetType"];
   targetEventId?: string;
   targetCoordinate?: string;
+  /** The account the report is about: the author of the reported post where
+   *  this server has one on record (`decide`), else the account the reporter
+   *  named. */
   targetPubkey?: string;
+  /** The account the reporter named, when the post is somebody else's. */
+  namedPubkey?: string;
   targetKind?: number;
   targetContext?: Record<string, string>;
   /** The space `targetContext` names, when this server holds it. */
@@ -129,8 +137,8 @@ export interface TargetAccountDTO {
 }
 
 /** Did its author, or a moderator of its space, delete this event? An id
- *  counts only together with the author the report names: anyone can ask to
- *  delete one that was never theirs. */
+ *  counts only together with its author (the one on record, else the one the
+ *  report names): anyone can ask to delete one that was never theirs. */
 async function wasDeleted(eventId: string, author: string | null): Promise<boolean> {
   if (!author) return false;
   const rows = (await db.execute(
@@ -138,6 +146,164 @@ async function wasDeleted(eventId: string, author: string | null): Promise<boole
   )) as unknown as unknown[];
   return rows.length > 0;
 }
+
+const values = (list: readonly string[]) => sql.join(list.map((v) => sql`${v}`), sql`, `);
+
+/** A gift wrap. It is signed by a throwaway key, so its "author" is nobody. */
+const KIND_GIFT_WRAP = 1059;
+
+/** What a report is about, by this server's own record. */
+interface ReportedPost {
+  /** Whose post it is. Null when this server had no such post. */
+  author: string | null;
+  /** The post's own address, when it has one. */
+  coordinate: string | null;
+}
+
+const NO_POST: ReportedPost = { author: null, coordinate: null };
+
+type NamedPost = Pick<ReportRow, "targetType" | "targetEventId" | "targetCoordinate">;
+
+/**
+ * Ask this server's record what each report is about. The account, the event
+ * id and the address in a report are its reporter's word: anyone can report a
+ * spammer's post and name a rival as its author, or name one person's event
+ * and another's address. The record, strongest first:
+ *  1. the stored event with the reported id;
+ *  2. the copy that was kept when that event was taken down;
+ *  3. an event stored at the reported address.
+ * The post found that way is the whole answer: its author, and its own
+ * address. An address the report gives beside an event that was found by its
+ * id is not looked at.
+ *
+ * Nothing for a post this server does not have, and nothing for a message: a
+ * gift wrap is signed by a throwaway key, whatever the report calls it.
+ *
+ * Call it through `decide`, which asks once for each report and keeps the
+ * answer.
+ */
+async function lookUpPosts<T extends NamedPost>(named: readonly T[]): Promise<Map<T, ReportedPost>> {
+  const out = new Map<T, ReportedPost>();
+  const posts = named.filter((r) => r.targetType !== "dm" && (r.targetEventId || r.targetCoordinate));
+  if (posts.length === 0) return out;
+
+  const ids = [...new Set(posts.map((r) => r.targetEventId).filter((id): id is string => !!id))];
+  type Stored = Array<{ id: string; pubkey: string; kind: number; d_tag: string | null }>;
+  type Kept = Array<{ id: string; pubkey: string; kind: number; tags: string[][] | null }>;
+  const [stored, kept] = ids.length
+    ? ((await Promise.all([
+        db.execute(
+          sql`SELECT id, pubkey, kind, d_tag FROM relay.events WHERE id IN (${values(ids)}) AND kind <> ${KIND_GIFT_WRAP}`,
+        ),
+        db.execute(
+          sql`SELECT event_id AS id, pubkey, kind, event -> 'tags' AS tags FROM relay.tombstones
+              WHERE event_id IN (${values(ids)}) AND kind <> ${KIND_GIFT_WRAP}`,
+        ),
+      ])) as unknown as [Stored, Kept])
+    : [[], []];
+  const byId = new Map<string, ReportedPost>();
+  // A copy kept without its tags can't say where it sat: it has no address then.
+  for (const e of kept) {
+    byId.set(e.id, { author: e.pubkey, coordinate: e.tags ? addressOf({ kind: e.kind, pubkey: e.pubkey, tags: e.tags }) : null });
+  }
+  for (const e of stored) {
+    byId.set(e.id, { author: e.pubkey, coordinate: addressOf({ kind: e.kind, pubkey: e.pubkey, tags: [["d", e.d_tag ?? ""]] }) });
+  }
+
+  // An address names its author, but only an event stored there makes it this
+  // server's record and not the reporter's.
+  const addressed = posts
+    .filter((r) => !(r.targetEventId && byId.has(r.targetEventId)))
+    .map((r) => ({ r, at: r.targetCoordinate ? parseCoordinate(r.targetCoordinate) : null }));
+  const asked = addressed.flatMap((p) => (p.at ? [p.at] : []));
+  const held = asked.length
+    ? ((await db.execute(
+        sql`SELECT DISTINCT kind, pubkey, d_tag FROM relay.events
+            WHERE (pubkey, kind, d_tag) IN (${sql.join(
+              asked.map((a) => sql`(${a.pubkey}, ${a.kind}::int, ${a.d})`),
+              sql`, `,
+            )})`,
+      )) as unknown as Array<{ kind: number; pubkey: string; d_tag: string }>)
+    : [];
+  const heldAt = new Set(held.map((e) => `${e.kind}:${e.pubkey}:${e.d_tag}`));
+
+  for (const r of posts) {
+    const found = r.targetEventId ? byId.get(r.targetEventId) : undefined;
+    if (found) out.set(r, found);
+  }
+  for (const { r, at } of addressed) {
+    const address = at ? `${at.kind}:${at.pubkey}:${at.d}` : null;
+    if (at && address && heldAt.has(address)) out.set(r, { author: at.pubkey, coordinate: address });
+  }
+  return out;
+}
+
+/**
+ * What each report is about, asked once and kept with the report
+ * (`author_pubkey`, `post_coordinate`, `post_checked_at`). Everything that
+ * shows a report or acts on one reads this and nothing else: the account
+ * (`author`, else the one the reporter named), which events may be shown as
+ * the reported post (`isThePost`), and what a removal may touch.
+ *
+ * Kept because the relay's contents change under a report. Between a
+ * reviewer's look and their action the author can delete the post, and anyone
+ * can publish somebody's event that has the reported id. Were the record asked
+ * again each time, either would move a suspension or a removal to an account
+ * or a post the reviewer never saw. A new report is decided as it comes in; one
+ * from before the columns existed, the first time it is listed, opened or acted
+ * on.
+ */
+async function decide(rows: readonly ReportRow[]): Promise<Map<string, ReportedPost>> {
+  const out = new Map<string, ReportedPost>();
+  const open = rows.filter((r) => !r.postCheckedAt);
+  for (const r of rows) if (r.postCheckedAt) out.set(r.id, { author: r.authorPubkey, coordinate: r.postCoordinate });
+  if (open.length === 0) return out;
+
+  const found = await lookUpPosts(open);
+  for (const r of open) {
+    const post = found.get(r) ?? NO_POST;
+    const kept = await db
+      .update(reports)
+      .set({ authorPubkey: post.author, postCoordinate: post.coordinate, postCheckedAt: new Date() })
+      .where(and(eq(reports.id, r.id), isNull(reports.postCheckedAt)))
+      .returning({ id: reports.id });
+    if (kept.length > 0) {
+      out.set(r.id, post);
+      continue;
+    }
+    // Decided by somebody else meanwhile: theirs stands.
+    const [theirs] = await db
+      .select({ author: reports.authorPubkey, coordinate: reports.postCoordinate })
+      .from(reports)
+      .where(eq(reports.id, r.id))
+      .limit(1);
+    out.set(r.id, theirs ?? post);
+  }
+  return out;
+}
+
+/** How many reports from before `decide` kept its answer are asked in one go. */
+const BACKLOG_BATCH = 500;
+
+/**
+ * Ask for every open report that has not been asked about yet. What is matched
+ * across reports (the queue for one account, the count of earlier reports, a
+ * dismissal of all, what a suspension or a removal answers) reads the kept
+ * answer of each row, and for a row without one that would be its reporter's
+ * word. Nothing to do once the reports from before are through: a new one is
+ * decided as it comes in.
+ */
+async function decideBacklog(): Promise<void> {
+  const waiting = await db
+    .select()
+    .from(reports)
+    .where(and(eq(reports.status, "open"), isNull(reports.postCheckedAt)))
+    .limit(BACKLOG_BATCH);
+  if (waiting.length > 0) await decide(waiting);
+}
+
+/** The account a report is about: the post's author, else the reporter's word. */
+const accountOf = (row: ReportRow, post: ReportedPost | undefined) => post?.author ?? row.targetPubkey;
 
 async function reporterContext(pubkey: string): Promise<ReporterDTO> {
   const [appUser, fp] = await Promise.all([isAppUser(pubkey), reporterFootprint(pubkey)]);
@@ -154,7 +320,11 @@ async function reporterContext(pubkey: string): Promise<ReporterDTO> {
   };
 }
 
-function serializeReport(r: ReportRow, spaces: ReadonlyMap<string, ReportSpaceDTO>): ReportDTO {
+function serializeReport(
+  r: ReportRow,
+  spaces: ReadonlyMap<string, ReportSpaceDTO>,
+  posts: ReadonlyMap<string, ReportedPost>,
+): ReportDTO {
   const out: ReportDTO = {
     id: r.id,
     source: r.source,
@@ -166,7 +336,9 @@ function serializeReport(r: ReportRow, spaces: ReadonlyMap<string, ReportSpaceDT
   if (r.reporterPubkey) out.reporterPubkey = r.reporterPubkey;
   if (r.targetEventId) out.targetEventId = r.targetEventId;
   if (r.targetCoordinate) out.targetCoordinate = r.targetCoordinate;
-  if (r.targetPubkey) out.targetPubkey = r.targetPubkey;
+  const about = accountOf(r, posts.get(r.id));
+  if (about) out.targetPubkey = about;
+  if (r.targetPubkey && r.targetPubkey !== about) out.namedPubkey = r.targetPubkey;
   if (r.targetKind !== null && r.targetKind !== undefined) out.targetKind = r.targetKind;
   if (r.targetContext && Object.keys(r.targetContext).length > 0) {
     out.targetContext = r.targetContext as Record<string, string>;
@@ -182,10 +354,11 @@ function serializeReport(r: ReportRow, spaces: ReadonlyMap<string, ReportSpaceDT
   return out;
 }
 
-/** The wire shape with the spaces they name looked up (one query a page). */
+/** The wire shape, with the spaces they name looked up, and what each is about
+ *  (`decide`: read from the row, except for a report from before that was kept). */
 export async function serializeReports(rows: readonly ReportRow[]): Promise<ReportDTO[]> {
-  const spaces = await reportSpaces(rows);
-  return rows.map((row) => serializeReport(row, spaces));
+  const [spaces, posts] = await Promise.all([reportSpaces(rows), decide(rows)]);
+  return rows.map((row) => serializeReport(row, spaces, posts));
 }
 
 /** Keyed hash of a guest reporter's IP — stable for flood detection, never reversible. */
@@ -311,9 +484,12 @@ export const reportService = {
       if (existing) return repeated(existing, input);
       if (input.source === "http") return { limited: true, report: null, created: false, notified: NOT_NOTIFIED };
     }
+    // What it is about, asked now and kept (`decide` says why).
+    const post = (await lookUpPosts([input])).get(input) ?? NO_POST;
     // An account that is already suspended keeps being reported from other
     // relays. With nothing of the report's left here, it is answered already.
-    const answered = !foreign && !limited && (await alreadyAnswered(input));
+    const about = { ...input, targetPubkey: post.author ?? input.targetPubkey };
+    const answered = !foreign && !limited && (await alreadyAnswered(about));
     const bySystem = { resolvedBy: SYSTEM_ACTOR, resolvedAt: new Date() };
     const closed = foreign
       ? { status: "dismissed" as const, resolution: FOREIGN_RESOLUTION, ...bySystem }
@@ -333,6 +509,9 @@ export const reportService = {
         targetEventId: input.targetEventId,
         targetCoordinate: input.targetCoordinate,
         targetPubkey: input.targetPubkey,
+        authorPubkey: post.author,
+        postCoordinate: post.coordinate,
+        postCheckedAt: new Date(),
         targetKind: input.targetKind,
         targetContext: input.targetContext,
         category: input.category,
@@ -382,11 +561,14 @@ export const reportService = {
     const foreign: string[] = [];
     const answered: string[] = [];
     let closed = 0;
+    await decideBacklog();
+    const posts = await decide(open);
     for (const row of open) {
       const input = rowToInput(row);
       const verdict = await classify(input);
       const isForeign = verdict.origin === "foreign";
-      if (!isForeign && !(await alreadyAnswered(input))) continue;
+      const account = accountOf(row, posts.get(row.id));
+      if (!isForeign && !(await alreadyAnswered({ ...input, targetPubkey: account }))) continue;
       (isForeign ? foreign : answered).push(row.id);
       if (!opts.apply) continue;
       const updated = await db
@@ -403,7 +585,7 @@ export const reportService = {
         .returning({ id: reports.id });
       if (updated.length === 0) continue;
       closed += 1;
-      await logPlatformAudit(opts.actor, isForeign ? "report_foreign" : "report_already_suspended", row.targetPubkey, {
+      await logPlatformAudit(opts.actor, isForeign ? "report_foreign" : "report_already_suspended", account, {
         reportId: row.id,
         category: row.category,
         targetType: row.targetType,
@@ -421,8 +603,9 @@ export const reportService = {
   /** Newest first, keyset-paginated. */
   async list(opts: { status: ReportStatus; target?: string; cursor?: string; limit?: number }) {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
+    await decideBacklog();
     const conditions = [eq(reports.status, opts.status)];
-    if (opts.target) conditions.push(eq(reports.targetPubkey, opts.target));
+    if (opts.target) conditions.push(reportIsAbout(opts.target));
     const after = opts.cursor ? decodeCursor(opts.cursor) : null;
     if (opts.cursor && !after) return null;
     if (after) {
@@ -451,22 +634,27 @@ export const reportService = {
   async detail(row: ReportRow): Promise<{ report: ReportDTO; target: Record<string, unknown>; reporter?: ReporterDTO }> {
     let event: RelayEventRow | null = null;
     let presence: PostPresence | undefined;
+    // What it is about, by this server's record and as it was kept (decide).
+    // An event that is not that post is not shown as it, whatever its id.
+    await decideBacklog();
+    const post = (await decide([row])).get(row.id) ?? NO_POST;
     if (row.targetType !== "dm" && (row.targetEventId || row.targetCoordinate)) {
-      if (row.targetEventId) event = await getRelayEvent(row.targetEventId);
-      if (!event && row.targetCoordinate) event = await getEventByCoordinate(row.targetCoordinate);
+      const byId = row.targetEventId ? await getRelayEvent(row.targetEventId) : null;
+      if (byId && isThePost(byId, post)) event = byId;
+      if (!event && post.coordinate) event = await getEventByCoordinate(post.coordinate);
       presence = event ? "here" : "absent";
       if (!event && row.targetEventId) {
-        const tomb = await getTombstone(row.targetEventId);
-        if (tomb && !tomb.restored) {
+        const kept = await takenDown(row.targetEventId, post);
+        if (kept) {
           presence = "removed";
-          event = tomb.event;
-        } else if (await wasDeleted(row.targetEventId, row.targetPubkey)) {
+          event = kept.event;
+        } else if (await wasDeleted(row.targetEventId, accountOf(row, post))) {
           presence = "deleted";
         }
       }
     }
 
-    const pubkey = row.targetPubkey ?? event?.pubkey ?? null;
+    const pubkey = accountOf(row, post) ?? null;
     let profile: Record<string, string> | undefined;
     if (pubkey) {
       const [p] = await db.select().from(cachedProfiles).where(eq(cachedProfiles.pubkey, pubkey)).limit(1);
@@ -488,7 +676,7 @@ export const reportService = {
     // same event / coordinate) in the window.
     const since = sql`NOW() - make_interval(days => ${PRIOR_WINDOW_DAYS})`;
     const sameTarget = pubkey
-      ? sql`target_pubkey = ${pubkey}`
+      ? reportIsAbout(pubkey)
       : row.targetEventId
         ? sql`target_event_id = ${row.targetEventId}`
         : row.targetCoordinate
@@ -524,7 +712,7 @@ export const reportService = {
     }
     const place = await reportPlace(row, event);
     if (place) target.space = place;
-    const [report] = await serializeReports([row]);
+    const report = serializeReport(row, await reportSpaces([row]), new Map([[row.id, post]]));
     const out: { report: ReportDTO; target: Record<string, unknown>; reporter?: ReporterDTO } = { report, target };
     if (row.reporterPubkey) out.reporter = await reporterContext(row.reporterPubkey);
     return out;
@@ -538,8 +726,10 @@ export const reportService = {
    *  - `resolution` echoes the last action string.
    * remove_* / suspend_pubkey / shadow_pubkey also close the other open reports
    * they answer, with the same resolution. `opts.all` does the same for a
-   * dismissal: every open report about that account (or that post, when the
-   * report names no account).
+   * dismissal: every open report about that account, or, when the report is
+   * about no account, the others about none that name the same thing. "That
+   * account" and "that post" are what `decide` kept, the same as `detail`
+   * shows.
    */
   async resolve(
     id: string,
@@ -551,6 +741,7 @@ export const reportService = {
     | { ok: true; report: ReportRow; siblings: number; detail?: Record<string, unknown> }
     | { ok: false; status: number; code: string; error: string }
   > {
+    await decideBacklog();
     const row = await this.get(id);
     if (!row) return { ok: false, status: 404, code: "NOT_FOUND", error: "Report not found" };
     if (row.status === "dismissed") {
@@ -561,6 +752,12 @@ export const reportService = {
     }
 
     const ctx: ActionContext = { actor, reportId: row.id, note: note ?? null };
+    // What this is about: the post's author by this server's record, the
+    // reporter's word only for a post that was never here. It is the answer
+    // that was kept (decide), the one `detail` and the queue show, so an action
+    // lands on what the reviewer was shown whatever the relay holds by now.
+    const post = (await decide([row])).get(row.id) ?? NO_POST;
+    const account = accountOf(row, post);
     const detail: Record<string, unknown> = {};
     let siblingScope: ReturnType<typeof sql> | null = null;
     let siblings = 0;
@@ -569,13 +766,14 @@ export const reportService = {
       case "dismiss":
       case "escalate":
         if (opts.all && action === "dismiss") {
-          siblingScope = row.targetPubkey
-            ? sql`target_pubkey = ${row.targetPubkey}`
-            : row.targetEventId
-              ? sql`target_event_id = ${row.targetEventId}`
-              : row.targetCoordinate
-                ? sql`target_coordinate = ${row.targetCoordinate}`
-                : null;
+          // About no account: the others that are about none either and name
+          // the same thing. One that is about a post found here is somebody's.
+          const sameThing = row.targetEventId
+            ? sql`target_event_id = ${row.targetEventId}`
+            : row.targetCoordinate
+              ? sql`target_coordinate = ${row.targetCoordinate}`
+              : null;
+          siblingScope = account ? reportIsAbout(account) : sameThing && sql`(${reportIsAboutNobody} AND ${sameThing})`;
         }
         break;
       case "remove_event":
@@ -583,7 +781,9 @@ export const reportService = {
         if (!["event", "track", "album"].includes(row.targetType) || (!row.targetEventId && !row.targetCoordinate)) {
           return { ok: false, status: 400, code: "TARGET_NOT_REMOVABLE", error: "This report does not name a removable event" };
         }
-        const target = { eventId: row.targetEventId, coordinate: row.targetCoordinate };
+        // Only the post it is about. Not what else the report's id or address
+        // may lead to by now: no reviewer was shown that.
+        const target = { eventId: row.targetEventId, coordinate: post.coordinate, author: post.author };
         const result = action === "remove_music" ? await removeMusic(target, ctx) : await removeEvent(target, ctx);
         if (!result.ok) {
           return result.code === "NOT_MUSIC"
@@ -591,29 +791,29 @@ export const reportService = {
             : { ok: false, status: 404, code: "EVENT_NOT_FOUND", error: "The reported event is not on this relay" };
         }
         detail.removed = result.removed;
-        const ids = [row.targetEventId, ...result.removed].filter((v): v is string => !!v);
+        // The other reports this answers: of the events that were removed, and
+        // of the address that was. Not of the id this report names, unless it
+        // was that event: the id is the reporter's word, and the post may have
+        // been found by its address. When nothing was removed now, the post was
+        // taken down before, as the event with that id (`takenDown`).
+        const ids = result.removed.length > 0 ? result.removed : [row.targetEventId].filter((v): v is string => !!v);
         const byId = ids.length
           ? sql`target_event_id IN (${sql.join(ids.map((v) => sql`${v}`), sql`, `)})`
           : sql`FALSE`;
-        siblingScope = row.targetCoordinate
-          ? sql`(${byId} OR target_coordinate = ${row.targetCoordinate})`
-          : byId;
+        const address = result.coordinate === undefined ? target.coordinate : result.coordinate;
+        siblingScope = address ? sql`(${byId} OR ${reportIsAboutAddress(address)})` : byId;
         break;
       }
       case "suspend_pubkey":
       case "shadow_pubkey": {
-        let pubkey = row.targetPubkey;
-        if (!pubkey && row.targetEventId && row.targetType !== "dm") {
-          pubkey = (await getRelayEvent(row.targetEventId))?.pubkey ?? null;
-        }
-        if (!pubkey) {
+        if (!account) {
           return { ok: false, status: 400, code: "NO_TARGET_ACCOUNT", error: "This report does not name an account" };
         }
-        const result = await suspendPubkey(pubkey, ctx, action === "shadow_pubkey" ? "shadowed" : "suspended");
+        const result = await suspendPubkey(account, ctx, action === "shadow_pubkey" ? "shadowed" : "suspended");
         if (!result.ok) {
           return { ok: false, status: 409, code: result.code, error: "An admin account can't be suspended" };
         }
-        detail[action === "shadow_pubkey" ? "shadowed" : "suspended"] = pubkey;
+        detail[action === "shadow_pubkey" ? "shadowed" : "suspended"] = account;
         siblings = result.closedReports;
         break;
       }
@@ -638,7 +838,7 @@ export const reportService = {
     }
     // The actions that change something write their own entry where they do it.
     if (action === "dismiss" || action === "escalate") {
-      await logPlatformAudit(actor, `report_${action}`, row.targetPubkey, {
+      await logPlatformAudit(actor, `report_${action}`, account, {
         reportId: row.id,
         category: row.category,
         targetType: row.targetType,

@@ -6,6 +6,7 @@ import { config } from "../config.js";
 import { nanoid } from "../lib/id.js";
 import { dropEventDoc } from "./eventSearchIndex.js";
 import { parseCoordinate } from "../lib/reports/reportInput.js";
+import { reportIsAbout, reportIsAboutNobody } from "../lib/reports/reportAbout.js";
 import { musicService } from "./musicService.js";
 import { suspensionService, type SuspensionMode } from "./suspensionService.js";
 import { voiceModeration } from "./voiceModeration.js";
@@ -96,15 +97,15 @@ export async function getEventByCoordinate(coordinate: string): Promise<RelayEve
   return rows[0] ? { ...rows[0], created_at: Number(rows[0].created_at) } : null;
 }
 
-/** A removed event's tombstone (with its kept copy), active or restored. */
+/** A removed event's tombstone (with its kept copy and whose it was), active or restored. */
 export async function getTombstone(
   eventId: string,
-): Promise<{ event: RelayEventRow | null; restored: boolean } | null> {
+): Promise<{ event: RelayEventRow | null; restored: boolean; pubkey: string } | null> {
   const rows = (await db.execute(
-    sql`SELECT event, restored_at FROM relay.tombstones WHERE event_id = ${eventId} LIMIT 1`,
-  )) as unknown as Array<{ event: RelayEventRow | null; restored_at: Date | null }>;
+    sql`SELECT event, restored_at, pubkey FROM relay.tombstones WHERE event_id = ${eventId} LIMIT 1`,
+  )) as unknown as Array<{ event: RelayEventRow | null; restored_at: Date | null; pubkey: string }>;
   if (!rows[0]) return null;
-  return { event: rows[0].event, restored: rows[0].restored_at !== null };
+  return { event: rows[0].event, restored: rows[0].restored_at !== null, pubkey: rows[0].pubkey };
 }
 
 /**
@@ -180,27 +181,100 @@ async function purgeEventBlobs(row: RelayEventRow, ctx: ActionContext): Promise<
 }
 
 export type RemoveResult =
-  | { ok: true; removed: string[]; pubkey: string; music: boolean }
+  | {
+      ok: true;
+      removed: string[];
+      pubkey: string;
+      music: boolean;
+      /** The address of what was removed, null when it has none. Left out when
+       *  nothing was removed now (it was taken down before). */
+      coordinate?: string | null;
+    }
   | { ok: false; code: "EVENT_NOT_FOUND" | "NOT_MUSIC" };
+
+/** `kind:pubkey:d` of an addressable event, null for any other. */
+export function addressOf(row: Pick<RelayEventRow, "kind" | "pubkey" | "tags">): string | null {
+  if (row.kind < 30000 || row.kind >= 40000) return null;
+  return `${row.kind}:${row.pubkey}:${row.tags.find((t) => t[0] === "d")?.[1] ?? ""}`;
+}
+
+/**
+ * The one post a removal is meant for. A removal starts from a report, and a
+ * report's id and address are its reporter's word: it can name one person's
+ * event and another's address, and an event with the reported id can be
+ * published after somebody looked at the report. So the caller says whose post
+ * it is and where it sits, as this server's own record had it (`decide` in
+ * reportService.ts), and nothing else is touched.
+ */
+export interface RemoveTarget {
+  eventId?: string | null;
+  /** The post's own address, when it has one. */
+  coordinate?: string | null;
+  /** Whose post it is. Null: this server never had the post, so there is
+   *  nothing to remove. Left out only by a caller that names the event itself
+   *  and not through a report: the id and the address are then taken as given. */
+  author?: string | null;
+}
+
+/** May this removal touch that event? */
+const meant = (row: RelayEventRow, target: RemoveTarget) =>
+  target.author === undefined || isThePost(row, { author: target.author, coordinate: target.coordinate });
+
+/** Is this event the post that is meant, or another version of it? */
+export function isThePost(
+  row: Pick<RelayEventRow, "kind" | "pubkey" | "tags">,
+  post: { author: string | null; coordinate?: string | null },
+): boolean {
+  return post.author !== null && row.pubkey === post.author && addressOf(row) === (post.coordinate ?? null);
+}
+
+const NOT_FOUND = { ok: false, code: "EVENT_NOT_FOUND" } as const;
+
+/**
+ * The takedown of this post, when the event with that id was taken down, is
+ * still down, and is the post that is meant: not another post of the same
+ * author that happens to carry the id a report named. A copy that was kept
+ * without its event can't say where it sat, so it counts only for a post that
+ * has no address.
+ */
+export async function takenDown(
+  eventId: string | null | undefined,
+  post: { author: string | null; coordinate?: string | null },
+): Promise<{ event: RelayEventRow | null } | null> {
+  const tomb = eventId ? await getTombstone(eventId) : null;
+  if (!tomb || tomb.restored || !post.author || tomb.pubkey !== post.author) return null;
+  const same = tomb.event ? isThePost(tomb.event, post) : (post.coordinate ?? null) === null;
+  return same ? { event: tomb.event } : null;
+}
+
+/** Taken down before, and still down: asking again removes nothing and is no
+ *  error. Answers whose post it was, null when it wasn't taken down. */
+async function removedBefore(target: RemoveTarget): Promise<string | null> {
+  if (target.author === undefined) {
+    const tomb = target.eventId ? await getTombstone(target.eventId) : null;
+    return tomb && !tomb.restored ? tomb.pubkey : null;
+  }
+  const { author, coordinate } = target;
+  return author && (await takenDown(target.eventId, { author, coordinate })) ? author : null;
+}
 
 /**
  * Remove one event. A track / album is routed to `removeMusic` so its blobs go
  * too. Idempotent: an event already tombstoned reports ok with nothing removed.
  */
-export async function removeEvent(target: { eventId?: string | null; coordinate?: string | null }, ctx: ActionContext): Promise<RemoveResult> {
-  let row = target.eventId ? await getRelayEvent(target.eventId) : null;
-  if (!row && target.coordinate) row = await getEventByCoordinate(target.coordinate);
+export async function removeEvent(target: RemoveTarget, ctx: ActionContext): Promise<RemoveResult> {
+  const { author } = target;
+  if (author === null) return NOT_FOUND;
+  const byId = target.eventId ? await getRelayEvent(target.eventId) : null;
+  let row = byId && meant(byId, target) ? byId : null;
+  if (!row && target.coordinate && (author === undefined || parseCoordinate(target.coordinate)?.pubkey === author)) {
+    row = await getEventByCoordinate(target.coordinate);
+  }
   if (!row) {
-    const tomb = target.eventId ? await getTombstone(target.eventId) : null;
-    if (tomb && !tomb.restored) {
-      return { ok: true, removed: [], pubkey: tomb.event?.pubkey ?? "", music: false };
-    }
-    return { ok: false, code: "EVENT_NOT_FOUND" };
+    const whose = await removedBefore(target);
+    return whose === null ? NOT_FOUND : { ok: true, removed: [], pubkey: whose, music: false };
   }
-  if (MUSIC_KINDS.has(row.kind)) {
-    const d = row.tags.find((t) => t[0] === "d")?.[1] ?? "";
-    return removeMusic({ coordinate: `${row.kind}:${row.pubkey}:${d}` }, ctx);
-  }
+  if (MUSIC_KINDS.has(row.kind)) return removeMusic({ coordinate: addressOf(row), author: row.pubkey }, ctx);
 
   // Tombstone first, so the relay refuses a re-publish during the delete.
   await tombstone(row, ctx);
@@ -218,51 +292,52 @@ export async function removeEvent(target: { eventId?: string | null; coordinate?
     blobs: blobsPurged.length > 0 ? blobsPurged : undefined,
     note: ctx.note ?? undefined,
   });
-  return { ok: true, removed: [row.id], pubkey: row.pubkey, music: false };
+  return { ok: true, removed: [row.id], pubkey: row.pubkey, music: false, coordinate: addressOf(row) };
 }
 
-/** Remove a track / album (every stored version at the coordinate). */
-export async function removeMusic(
-  target: { eventId?: string | null; coordinate?: string | null },
-  ctx: ActionContext,
-): Promise<RemoveResult> {
-  let coordinate = target.coordinate ?? null;
-  if (!coordinate && target.eventId) {
+/**
+ * Remove a track / album (every stored version at the coordinate). Like
+ * `removeEvent`, the stored event with the given id decides what that is, when
+ * it is the post that is meant, and the coordinate only when no such event is
+ * here.
+ */
+export async function removeMusic(target: RemoveTarget, ctx: ActionContext): Promise<RemoveResult> {
+  const { author } = target;
+  if (author === null) return NOT_FOUND;
+  let coordinate: string | null = null;
+  if (target.eventId) {
     const row = await getRelayEvent(target.eventId);
-    if (row && MUSIC_KINDS.has(row.kind)) {
-      const d = row.tags.find((t) => t[0] === "d")?.[1] ?? "";
-      coordinate = `${row.kind}:${row.pubkey}:${d}`;
-    } else if (row) {
-      return { ok: false, code: "NOT_MUSIC" };
+    if (row && meant(row, target)) {
+      if (!MUSIC_KINDS.has(row.kind)) return { ok: false, code: "NOT_MUSIC" };
+      coordinate = addressOf(row);
     }
   }
+  coordinate ??= target.coordinate ?? null;
   const c = coordinate ? parseCoordinate(coordinate) : null;
-  if (!c) {
-    const tomb = target.eventId ? await getTombstone(target.eventId) : null;
-    if (tomb && !tomb.restored) return { ok: true, removed: [], pubkey: tomb.event?.pubkey ?? "", music: true };
-    return { ok: false, code: "EVENT_NOT_FOUND" };
-  }
+  const goneAlready = async (): Promise<RemoveResult> => {
+    const whose = await removedBefore(target);
+    return whose === null ? NOT_FOUND : { ok: true, removed: [], pubkey: whose, music: true };
+  };
+  if (!c || (author !== undefined && c.pubkey !== author)) return goneAlready();
   if (!MUSIC_KINDS.has(c.kind)) return { ok: false, code: "NOT_MUSIC" };
 
   const rows = (await db.execute(
+    // By the column, as everything else finds a release. `tags @> [["d", x]]`
+    // compares each tag as a set, so a release named "d" matched them all.
     sql`SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events
-        WHERE kind = ${c.kind} AND pubkey = ${c.pubkey}
-          AND tags @> ${JSON.stringify([["d", c.d]])}::jsonb`,
+        WHERE kind = ${c.kind} AND pubkey = ${c.pubkey} AND d_tag = ${c.d}`,
   )) as unknown as RelayEventRow[];
-  if (rows.length === 0) {
-    const tomb = target.eventId ? await getTombstone(target.eventId) : null;
-    if (tomb && !tomb.restored) return { ok: true, removed: [], pubkey: c.pubkey, music: true };
-    return { ok: false, code: "EVENT_NOT_FOUND" };
-  }
+  if (rows.length === 0) return goneAlready();
   for (const row of rows) await tombstone({ ...row, created_at: Number(row.created_at) }, ctx);
   await musicService.deleteMusic(c.kind, c.pubkey, c.d);
+  const removed = `${c.kind}:${c.pubkey}:${c.d}`;
   await logPlatformAudit(ctx.actor, "report_remove_music", c.pubkey, {
     reportId: ctx.reportId,
-    coordinate: `${c.kind}:${c.pubkey}:${c.d}`,
+    coordinate: removed,
     eventIds: rows.map((r) => r.id),
     note: ctx.note ?? undefined,
   });
-  return { ok: true, removed: rows.map((r) => r.id), pubkey: c.pubkey, music: true };
+  return { ok: true, removed: rows.map((r) => r.id), pubkey: c.pubkey, music: true, coordinate: removed };
 }
 
 export type SuspendResult = { ok: true; closedReports: number } | { ok: false; code: "TARGET_IS_ADMIN" };
@@ -313,8 +388,8 @@ async function closeOpenReportsAbout(pubkey: string, mode: SuspensionMode, ctx: 
             resolved_by = ${ctx.actor}, resolved_at = NOW(),
             resolution_note = ${ctx.reportId ? `via report ${ctx.reportId}` : "the account was actioned"}
         WHERE status = 'open' AND id <> ${ctx.reportId ?? ""}
-          AND (target_pubkey = ${pubkey}
-               OR (target_pubkey IS NULL
+          AND (${reportIsAbout(pubkey)}
+               OR (${reportIsAboutNobody}
                    AND (split_part(COALESCE(target_coordinate, ''), ':', 2) = ${pubkey}
                         OR target_event_id IN (SELECT id FROM relay.events WHERE pubkey = ${pubkey}))))
         RETURNING id`,

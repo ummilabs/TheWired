@@ -10,7 +10,7 @@ import { memberRoles } from "../../src/db/schema/members.js";
 import { spaceRoles } from "../../src/db/schema/permissions.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { permissionService } from "../../src/services/permissionService.js";
-import { outranks } from "../../src/services/spaceRank.js";
+import { outranks, outranksHeld, rankHeld } from "../../src/services/spaceRank.js";
 
 const SPACE = "rank-space";
 const OTHER = "rank-other";
@@ -80,3 +80,46 @@ describe("outranks", () => {
     expect(new Set(rows.map((r) => r.actor))).toEqual(new Set([pubkey("creator")]));
   });
 });
+
+describe("outranksHeld", () => {
+  const results: Array<[string, string, boolean]> = [];
+  const overHeld = async (actor: string, rank: unknown) =>
+    ((await db.execute(sql`SELECT ${outranksHeld(SPACE, actor, sql`${JSON.stringify(rank)}::jsonb`)} AS yes`)) as unknown as Array<{
+      yes: boolean;
+    }>)[0].yes;
+
+  it("answers for a rank that was kept as outranks does for whoever holds it", async () => {
+    await seed();
+    let allowed = 0;
+    for (const target of names.filter((n) => n !== "creator")) {
+      const kept = await rankHeld(db, SPACE, pubkey(target));
+      // Kept, their roles gone: as after a ban.
+      await db.execute(sql`DELETE FROM app.member_roles WHERE space_id = ${SPACE} AND pubkey = ${pubkey(target)}`);
+      for (const actor of names.filter((n) => n !== target)) {
+        const then = await overHeld(pubkey(actor), kept);
+        results.push([actor, target, then]);
+        if (then) allowed++;
+      }
+      const back = PEOPLE[target].map((roleId) => ({ spaceId: SPACE, pubkey: pubkey(target), roleId }));
+      if (back.length > 0) await db.insert(memberRoles).values(back);
+    }
+    for (const [actor, target, then] of results) {
+      expect(then, `${actor} over ${target}`).toBe(await bySql(SPACE, pubkey(actor), pubkey(target)));
+    }
+    expect(allowed).toBeGreaterThan(20);
+  });
+
+  it("says no, except to the creator, where nothing was kept or the role is gone", async () => {
+    await seed();
+    for (const rank of [null, "mod", {}, { role: "no-such-role", admin: false }, { role: "foreign", admin: false }, { role: "member" }]) {
+      expect(await overHeld(pubkey("headAdmin"), rank), JSON.stringify(rank)).toBe(false);
+      expect(await overHeld(pubkey("creator"), rank), JSON.stringify(rank)).toBe(true);
+    }
+    const none = ((await db.execute(sql`SELECT ${outranksHeld(SPACE, pubkey("headAdmin"), sql`NULL::jsonb`)} AS yes`)) as unknown as Array<{ yes: boolean }>)[0];
+    expect(none.yes).toBe(false);
+    // An admin's rank is above everyone who isn't one, wherever their own role stands.
+    expect(await overHeld(pubkey("topMod"), { role: "low-admin", admin: true })).toBe(false);
+    expect(await overHeld(pubkey("admin"), { role: "low-admin", admin: true })).toBe(true);
+  });
+});
+

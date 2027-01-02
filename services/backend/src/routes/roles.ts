@@ -2,7 +2,6 @@ import { z } from "zod";
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { roleService } from "../services/roleService.js";
 import { permissionService } from "../services/permissionService.js";
-import { isMember } from "../services/membershipService.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { profileCacheService, toMemberProfile, PROFILE_JOIN_CAP } from "../services/profileCacheService.js";
 import { memberPage } from "../services/memberPages.js";
@@ -603,19 +602,24 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
         return reply.status(403).send({ error: "Cannot assign a role equal to or above your own", code: "FORBIDDEN" });
       }
       // Given to someone who was kicked or banned, it would wait for them: they
-      // would be back in it the moment they came back.
-      if (!(await isMember(params.spaceId, params.pubkey))) {
+      // would be back in it the moment they came back. So it is asked and
+      // written in their turn, and the log gets its line with the role or not
+      // at all.
+      const given = await roleService.giveRoles(params.spaceId, params.pubkey, [body.roleId], async (tx, added) => {
+        if (added.length === 0) return;
+        await logSpaceAudit(
+          {
+            spaceId: params.spaceId,
+            actor: authPubkey,
+            action: "role_assign",
+            target: params.pubkey,
+            details: { roleId: assignedRole.id, role: assignedRole.name },
+          },
+          tx,
+        );
+      });
+      if (given === null) {
         return reply.status(404).send({ error: "Not a member of this space", code: "NOT_A_MEMBER" });
-      }
-
-      if (await roleService.assignRole(params.spaceId, params.pubkey, body.roleId)) {
-        await logSpaceAudit({
-          spaceId: params.spaceId,
-          actor: authPubkey,
-          action: "role_assign",
-          target: params.pubkey,
-          details: { roleId: assignedRole.id, role: assignedRole.name },
-        });
       }
       notifySpaceChanged(params.spaceId, "members");
       return { data: { success: true } };

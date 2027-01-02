@@ -5,7 +5,7 @@ import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaces } from "../db/schema/spaces.js";
 import { eq, and, asc, gte, inArray, sql } from "drizzle-orm";
 import { loadOneSpaceAccess, resolvedChannelLists } from "./channelAccess.js";
-import type { Executor } from "./membershipService.js";
+import { isMember, takeTurn, type Executor } from "./membershipService.js";
 import { notBanned } from "./spaceStanding.js";
 import { MAX_ORDERED_ITEMS } from "../lib/validation.js";
 
@@ -224,14 +224,42 @@ export const roleService = {
     });
   },
 
-  /** Assign a role to a member; false when they already held it. */
-  async assignRole(spaceId: string, pubkey: string, roleId: string): Promise<boolean> {
-    const added = await db
+  /** Write a role onto someone; false when they already held it. Whether they
+   *  are in the space is not asked here: {@link giveRoles} does. */
+  async assignRole(spaceId: string, pubkey: string, roleId: string, exec: Executor = db): Promise<boolean> {
+    const added = await exec
       .insert(memberRoles)
       .values({ spaceId, pubkey, roleId })
       .onConflictDoNothing()
       .returning({ roleId: memberRoles.roleId });
     return added.length > 0;
+  },
+
+  /**
+   * Give roles to someone who is in the space. Answers with the ones that were
+   * new to them, or null when they aren't in it and nothing was given.
+   *
+   * Asked and written in their turn. A role that was given a moment after a
+   * kick or a ban would otherwise wait for them, and they would be back in it
+   * the moment they came back. `also` runs in the same transaction, for what
+   * has to be on record together with the roles.
+   */
+  async giveRoles(
+    spaceId: string,
+    pubkey: string,
+    roleIds: readonly string[],
+    also?: (tx: Executor, given: string[]) => Promise<void>,
+  ): Promise<string[] | null> {
+    return db.transaction(async (tx) => {
+      await takeTurn(tx, spaceId, pubkey);
+      if (!(await isMember(spaceId, pubkey, tx))) return null;
+      const given: string[] = [];
+      for (const roleId of roleIds) {
+        if (await this.assignRole(spaceId, pubkey, roleId, tx)) given.push(roleId);
+      }
+      await also?.(tx, given);
+      return given;
+    });
   },
 
   /** Remove a role from a member; false when they didn't hold it. */

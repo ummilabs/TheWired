@@ -23,6 +23,7 @@ import { logSpaceAudit } from "./auditLog.js";
 import { permissionService } from "./permissionService.js";
 import { activeBan, activeBanOf, activeMutesOf, nowSeconds, type BanRow, type MuteRow } from "./spaceStanding.js";
 import { spaceReportService } from "./spaceReportService.js";
+import { rankHeld } from "./spaceRank.js";
 import { voiceModeration } from "./voiceModeration.js";
 
 export interface BanParams {
@@ -123,6 +124,8 @@ export const moderationService = {
         .values({ id: nanoid(12), spaceId, pubkey: params.pubkey, ...values })
         .onConflictDoUpdate({ target: [bans.spaceId, bans.pubkey], set: { ...values, createdAt: sql`now()` } })
         .returning();
+      // Before the roles go: who may read of the reports this settles goes by it.
+      const rank = await rankHeld(tx, spaceId, params.pubkey);
       await removeMembership(tx, spaceId, params.pubkey);
       const rolesRemoved = await stripRoles(tx, spaceId, params.pubkey);
       await logSpaceAudit(
@@ -140,7 +143,7 @@ export const moderationService = {
         },
         tx,
       );
-      await spaceReportService.settleAbout(tx, spaceId, params.pubkey, "banned", params.bannedBy);
+      await spaceReportService.settleAbout(tx, spaceId, params.pubkey, "banned", params.bannedBy, rank);
       return row;
     });
     voiceModeration.removeFromSpace(spaceId, params.pubkey);
@@ -268,14 +271,18 @@ export const moderationService = {
    */
   async kickMember(spaceId: string, pubkey: string, actorPubkey: string, reason?: string): Promise<boolean> {
     const removed = await db.transaction(async (tx) => {
-      // In a ban's order (membership, then roles): the other way round, a ban
-      // and a kick of one person at the same moment would wait for each other.
+      // In a ban's order: their turn, the membership, then the roles. The turn
+      // keeps a role that is being given, and their own leaving, from crossing
+      // this. The other way round, a ban and a kick of one person at the same
+      // moment would wait for each other.
+      await takeTurn(tx, spaceId, pubkey);
+      const rank = await rankHeld(tx, spaceId, pubkey);
       const wasIn = await removeMembership(tx, spaceId, pubkey);
       const rolesRemoved = await stripRoles(tx, spaceId, pubkey);
       if (!wasIn) return false;
       const details = { reason, rolesRemoved: rolesRemoved.length > 0 ? rolesRemoved : undefined };
       await logSpaceAudit({ spaceId, actor: actorPubkey, action: "kick", target: pubkey, details }, tx);
-      await spaceReportService.settleAbout(tx, spaceId, pubkey, "kicked", actorPubkey);
+      await spaceReportService.settleAbout(tx, spaceId, pubkey, "kicked", actorPubkey, rank);
       return true;
     });
     voiceModeration.removeFromSpace(spaceId, pubkey);
