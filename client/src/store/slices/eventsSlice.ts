@@ -5,6 +5,7 @@ import {
   type PayloadAction,
 } from "@reduxjs/toolkit";
 import type { NostrEvent } from "../../types/nostr";
+import { isLaterEdit } from "../../features/chat/edits";
 import { addressOf } from "../../features/music/sharedKey/members";
 import { isNewerEvent, isReplaceable } from "../../lib/nostr/replaceable";
 import { recordOf } from "../recordOf";
@@ -414,12 +415,17 @@ export const eventsSlice = createSlice({
         state.notesByAuthor[pubkey] = list.filter((id) => id !== eventId);
       }
     },
-    /** Map an original event to its edit replacement */
+    /** Map an original event to its edit replacement. The newest edit stays,
+     *  whichever arrives last: relays hand out history newest first. */
     indexEditedMessage(
       state,
       action: PayloadAction<{ originalId: string; editEventId: string }>,
     ) {
-      state.editedMessages[action.payload.originalId] = action.payload.editEventId;
+      const { originalId, editEventId } = action.payload;
+      const now = state.entities[state.editedMessages[originalId]];
+      const next = state.entities[editEventId];
+      if (now && next && isLaterEdit(now, next)) return;
+      state.editedMessages[originalId] = editEventId;
     },
     /** Take back an edit that was refused: the message reads as it did before,
      *  by its previous edit or as it was written. */

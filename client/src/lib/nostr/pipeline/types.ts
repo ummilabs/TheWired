@@ -37,4 +37,7 @@ export interface PipelineContext {
   dedup: EventDeduplicator;
   /** Space-author Set cache (O(1) author lookups); cleared with the other caches. */
   authorSetCache: Map<string, { set: Set<string>; fingerprint: string }>;
+  /** Chat edits that came before their message, by its id; cleared with the
+   *  other caches. */
+  earlyEdits: Map<string, NostrEvent[]>;
 }

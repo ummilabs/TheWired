@@ -437,6 +437,12 @@ describe("buildChatEditEvent", () => {
     const ev = buildChatEditEvent(PK, "group1", "orig-evt", "edit", "ch-1");
     expect(ev.tags).toContainEqual(["channel", "ch-1"]);
   });
+
+  it("is dated after the edit before it, also within the same second", () => {
+    const first = buildChatEditEvent(PK, "group1", "orig-evt", "one");
+    const second = buildChatEditEvent(PK, "group1", "orig-evt", "two", undefined, first.created_at);
+    expect(second.created_at).toBe(first.created_at + 1);
+  });
 });
 
 // ─── buildPollEvent ──────────────────────────────────────

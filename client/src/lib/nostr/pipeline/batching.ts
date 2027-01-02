@@ -20,7 +20,7 @@ export type Batching = ReturnType<typeof createBatching>;
  * The body is the code as it stood inside `createEventPipeline`.
  */
 export function createBatching(ctx: PipelineContext) {
-  const { deps, dispatch, getState, dedup, authorSetCache } = ctx;
+  const { deps, dispatch, getState, dedup, authorSetCache, earlyEdits } = ctx;
 
   // ── Burst-path dispatch batching ──────────────────────────────────────
   // At ~600 events/sec, dispatching addEvent + index actions individually pegs
@@ -221,6 +221,7 @@ export function createBatching(ctx: PipelineContext) {
     deps.decryptQueue.clear(); // drop queued wraps for the previous account
     resetPlacement();
     authorSetCache.clear();
+    earlyEdits.clear();
   }
 
   return {

@@ -26,7 +26,7 @@ export function createEventPipeline(deps: EventPipelineDeps) {
   // Cached Set for space author lookups (O(1) instead of O(n) per check)
   const authorSetCache = new Map<string, { set: Set<string>; fingerprint: string }>();
 
-  const ctx: PipelineContext = { deps, dispatch, getState, dedup, authorSetCache };
+  const ctx: PipelineContext = { deps, dispatch, getState, dedup, authorSetCache, earlyEdits: new Map() };
 
   // Stages, each closing over the same context. Order matters only in that a
   // stage is built before the stages that call it.

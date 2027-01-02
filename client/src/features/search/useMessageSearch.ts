@@ -260,8 +260,11 @@ function searchSpaceMessages(
     if (filters.channel && channel.id !== filters.channel) continue;
 
     for (const eventId of channelEventIds[i] ?? []) {
-      const event = events.get(eventId);
-      if (!event) continue;
+      const original = events.get(eventId);
+      if (!original) continue;
+      // Found by what it says now, not by the words its author took back.
+      const edit = events.get(editedMessages[original.id]);
+      const event = edit ? { ...original, content: edit.content } : original;
 
       if (textLower && !event.content.toLowerCase().includes(textLower))
         continue;
@@ -277,7 +280,7 @@ function searchSpaceMessages(
       if (filters.before && event.created_at >= filters.before) continue;
       if (filters.after && event.created_at <= filters.after) continue;
 
-      const flagged = withEditTags(event, events.get(editedMessages[event.id])?.tags);
+      const flagged = withEditTags(event, edit?.tags);
       if (mutedBy(flagged, rules)) continue;
 
       results.push({

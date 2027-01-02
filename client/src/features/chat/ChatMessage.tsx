@@ -242,7 +242,8 @@ function MessageRow({
 /** Compact inline preview of the message being replied to */
 function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (eventId: string) => void }) {
   const replyEvent = useAppSelector((s) => eventsSelectors.selectById(s.events, eventId));
-  const editTags = useAppSelector((s) => s.events.entities[s.events.editedMessages[eventId]]?.tags);
+  // What it says now, not what it said when it was answered.
+  const edit = useAppSelector((s) => s.events.entities[s.events.editedMessages[eventId]]);
   const { profile } = useProfile(replyEvent?.pubkey);
   const mutedBy = useMutedBy(replyEvent);
   const alwaysShow = useAppSetting("alwaysShowSensitive");
@@ -267,8 +268,8 @@ function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (ev
 
   const name = profile?.display_name || profile?.name || replyEvent.pubkey.slice(0, 8) + "...";
   // Strip nostr: references (npub, nevent, naddr, note) from the preview text
-  const cleanContent = replyEvent.content.replace(/nostr:(npub|nevent|naddr|note)1[a-z0-9]+/g, "").replace(/\s{2,}/g, " ").trim();
-  const covered = coveredText(withEditTags(replyEvent, editTags), alwaysShow);
+  const cleanContent = (edit?.content ?? replyEvent.content).replace(/nostr:(npub|nevent|naddr|note)1[a-z0-9]+/g, "").replace(/\s{2,}/g, " ").trim();
+  const covered = coveredText(withEditTags(replyEvent, edit?.tags), alwaysShow);
   const preview = covered ?? (cleanContent.length > 80
     ? cleanContent.slice(0, 80) + "..."
     : cleanContent);

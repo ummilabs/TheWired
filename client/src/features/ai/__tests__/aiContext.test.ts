@@ -14,6 +14,8 @@ import {
   buildNoteContext,
   buildThreadContext,
   buildSelectionContext,
+  buildSpaceContext,
+  buildChannelContext,
   buildDMConversationContext,
   buildDMMessageContext,
 } from "../context/aiContext";
@@ -118,6 +120,24 @@ describe("buildSelectionContext", () => {
 
   it("refuses a message of an encrypted space", () => {
     expect(buildSelectionContext(message("e2e1-" + "0123456789abcdef".repeat(2)), "a secret")).toBeNull();
+  });
+});
+
+describe("edited messages of a space", () => {
+  it.each([
+    ["space", () => buildSpaceContext("s1")],
+    ["channel", () => buildChannelContext("s1", "c1")],
+  ])("the %s context has the words as they read now, once", (_what, build) => {
+    const tags = [["h", "s1"], ["channel", "c1"]];
+    const original = { ...ev("m1", "alice", "doors at nine"), kind: 9, tags };
+    const edit = { ...ev("m2", "alice", "doors at ten", 2), kind: 9, tags: [...tags, ["e", "m1", "", "edit"]] };
+    h.state = baseState({
+      events: { entities: { m1: original, m2: edit }, replies: {}, notesByAuthor: {}, chatMessages: { s1: ["m1"] }, spaceFeeds: {}, editedMessages: { m1: "m2" } },
+      spaces: { list: [{ id: "s1", name: "basement", memberPubkeys: [] }], channels: { s1: [{ id: "c1", type: "chat", label: "chat" }] } },
+    });
+    const { text } = build()!;
+    expect(text.match(/doors at ten/g)).toHaveLength(1);
+    expect(text).not.toContain("doors at nine");
   });
 });
 

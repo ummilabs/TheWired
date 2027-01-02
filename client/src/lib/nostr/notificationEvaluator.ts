@@ -1,3 +1,4 @@
+import { editedBy } from "@/features/chat/edits";
 import type { NostrEvent } from "../../types/nostr";
 import { EVENT_KINDS } from "../../types/nostr";
 import { decode } from "nostr-tools/nip19";
@@ -267,6 +268,8 @@ function evaluateChatMessage(
 ): void {
   const hTag = event.tags.find((t) => t[0] === "h")?.[1];
   if (!hTag) return;
+  // A changed message is no new one (the push server holds to the same).
+  if (editedBy(event)) return;
 
   const state = store.getState();
   const activeChannelId = state.spaces.activeChannelId;

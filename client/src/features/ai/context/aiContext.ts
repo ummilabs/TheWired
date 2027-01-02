@@ -8,6 +8,7 @@
  */
 import { store } from "@/store";
 import { loadSettings } from "@/features/settings/appSettingsStore";
+import { asItReads } from "@/features/chat/edits";
 import { asWritten } from "@/features/dm/dmUtils";
 import { coveredText } from "@/lib/content/contentWarning";
 import { mutedBy, selectMuteRules, type Written } from "@/lib/content/muted";
@@ -220,7 +221,9 @@ export function buildSpaceContext(spaceId: string): AIContext | null {
   const ids = (state.events.chatMessages[spaceId] ?? []).slice(-MAX_EVENTS);
   const events = ids
     .map((id) => state.events.entities[id])
-    .filter((e): e is NostrEvent => !!e && notMuted(e))
+    .filter((e): e is NostrEvent => !!e)
+    .map((e) => asItReads(e, state.events))
+    .filter(notMuted)
     .sort((a, b) => a.created_at - b.created_at);
   return makeContext({
     kind: "space",
@@ -256,7 +259,8 @@ export function buildChannelContext(
       if (!e) return false;
       const ch = e.tags.find((t) => t[0] === "channel")?.[1];
       return ch === channelId || (channel.type === "chat" && ch === undefined);
-    });
+    })
+    .map((e) => asItReads(e, state.events));
   const feedIds = (state.events.spaceFeeds[`${spaceId}:${channel.type}`] ?? [])
     .map((id) => state.events.entities[id])
     .filter((e): e is NostrEvent => !!e);

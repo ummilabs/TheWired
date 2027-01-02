@@ -12,6 +12,7 @@
  */
 import { LRUCache } from "lru-cache";
 import { store } from "@/store";
+import { editedBy, editsOf, isLaterEdit } from "@/features/chat/edits";
 import { removeChatMessage, removeEvent, unindexEditedMessage } from "@/store/slices/eventsSlice";
 import { removeReactionByEventId } from "@/store/slices/reactionsSlice";
 import { removePoll, removeVoteByEventId } from "@/store/slices/pollsSlice";
@@ -30,12 +31,6 @@ import { unpublishedId } from "./publishRefusals";
  *  before the send is finished here. */
 const settled = new LRUCache<string, HostVerdict>({ max: 200 });
 const waiting = new Map<string, Set<(verdict: HostVerdict) => void>>();
-
-/** The message an edit replaces. */
-const editedBy = (event: NostrEvent): string | undefined =>
-  event.kind === EVENT_KINDS.CHAT_MESSAGE
-    ? event.tags.find((t) => t[0] === "e" && t[3] === "edit")?.[1]
-    : undefined;
 
 /** The channel a message or poll was put in: the one it names, else the
  *  space's default chat channel. */
@@ -64,9 +59,8 @@ const isOwn = (event: NostrEvent) => store.getState().identity.pubkey === event.
 /** The author's latest other edit of a message, if this one wasn't the first. */
 function editBefore(edit: NostrEvent, originalId: string): string | undefined {
   let latest: NostrEvent | undefined;
-  for (const e of Object.values(store.getState().events.entities)) {
-    if (!e || e.id === edit.id || e.pubkey !== edit.pubkey || editedBy(e) !== originalId) continue;
-    if (!latest || e.created_at > latest.created_at) latest = e;
+  for (const e of editsOf(Object.values(store.getState().events.entities), { id: originalId, pubkey: edit.pubkey })) {
+    if (e.id !== edit.id && (!latest || isLaterEdit(e, latest))) latest = e;
   }
   return latest?.id;
 }
