@@ -399,6 +399,18 @@ describe("the print of a NIP-05 address stays out of the startup bundle", () => 
     expect(dynamicOffenders(isView, (rel) => rel === "features/profile/Nip05Handle.tsx")).toEqual([]);
   });
 
+  it("translation starts with its line, not with the app", () => {
+    const reached = startupFiles();
+    // Every post's text goes through this one.
+    expect(reached.has("features/translate/PostText.tsx")).toBe(true);
+    const others = FILES.map((f) => f.rel).filter((rel) => /^features\/translate\/(?!PostText)/.test(rel));
+    expect(others.length).toBeGreaterThan(8);
+    expect(others.filter((rel) => reached.has(rel))).toEqual([]);
+    // A megabyte of letter counts: loaded once there is a post to look at.
+    expect(offenders((s) => /(^|\/)eldDetector$/.test(s), () => false)).toEqual([]);
+    expect(offenders((s) => s.startsWith("eld"), (rel) => rel.endsWith("eldDetector.ts"))).toEqual([]);
+  });
+
   it("what is known about addresses is not reached from the entry", () => {
     const reached = startupFiles();
     // The profile card and what "Ask AI" collects are startup code. The part

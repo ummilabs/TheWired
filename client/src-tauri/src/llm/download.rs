@@ -288,7 +288,7 @@ pub fn remove_all(dest: &Path) {
     let _ = std::fs::remove_file(fingerprint_path(dest));
 }
 
-fn cancelled() -> LlmError {
+pub fn cancelled() -> LlmError {
     LlmError::new(ErrorCode::Cancelled, "Download cancelled.")
 }
 
@@ -492,7 +492,7 @@ async fn write_body(
 }
 
 /// Resolves once the cancel flag is `true` (or its sender is gone).
-async fn wait_cancelled(cancel: &mut watch::Receiver<bool>) {
+pub async fn wait_cancelled(cancel: &mut watch::Receiver<bool>) {
     loop {
         if *cancel.borrow() {
             return;

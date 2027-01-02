@@ -67,4 +67,9 @@ pub const APP_COMMANDS: &[&str] = &[
     "app_build_target",
     "dropped_file_read",
     "link_take",
+    "translate_status",
+    "translate_download",
+    "translate_download_cancel",
+    "translate_file",
+    "translate_delete",
 ];

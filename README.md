@@ -20,7 +20,7 @@ Auto-updating Tauri desktop app with macOS, Windows, and Linux builds: see [Rele
 | LiveKit | - | 7880 | WebRTC SFU for voice/video channels |
 | Embedded Relay | Rust (in-client) | 7787 | Optional self-hosted NIP-29 relay running in-process (SQLite), exposed via Cloudflare tunnel |
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design document. Feature deep-dives: [docs/AI_ENGINE.md](./docs/AI_ENGINE.md), [docs/DECENTRALIZED_SPACES.md](./docs/DECENTRALIZED_SPACES.md), [docs/NIP17_GROUP_ROOMS.md](./docs/NIP17_GROUP_ROOMS.md), [docs/DM_WIRE_CONTRACT.md](./docs/DM_WIRE_CONTRACT.md), [docs/VOICE_CONTRACT.md](./docs/VOICE_CONTRACT.md), [docs/E2EE_CALLS.md](./docs/E2EE_CALLS.md), [docs/MEDIA_STORAGE.md](./docs/MEDIA_STORAGE.md), [docs/MUSIC_VISIBILITY.md](./docs/MUSIC_VISIBILITY.md), [docs/MUSIC_LIBRARY_SYNC.md](./docs/MUSIC_LIBRARY_SYNC.md).
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design document. Feature deep-dives: [docs/AI_ENGINE.md](./docs/AI_ENGINE.md), [docs/DECENTRALIZED_SPACES.md](./docs/DECENTRALIZED_SPACES.md), [docs/NIP17_GROUP_ROOMS.md](./docs/NIP17_GROUP_ROOMS.md), [docs/DM_WIRE_CONTRACT.md](./docs/DM_WIRE_CONTRACT.md), [docs/VOICE_CONTRACT.md](./docs/VOICE_CONTRACT.md), [docs/E2EE_CALLS.md](./docs/E2EE_CALLS.md), [docs/MEDIA_STORAGE.md](./docs/MEDIA_STORAGE.md), [docs/MUSIC_VISIBILITY.md](./docs/MUSIC_VISIBILITY.md), [docs/MUSIC_LIBRARY_SYNC.md](./docs/MUSIC_LIBRARY_SYNC.md), [docs/TRANSLATION.md](./docs/TRANSLATION.md).
 
 ## Requirements
 

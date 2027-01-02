@@ -18,6 +18,8 @@ export interface AppSettings {
   alwaysShowSensitive: boolean;
   /** Off: pictures, videos and embeds in posts wait for a click. */
   autoLoadMedia: boolean;
+  /** Desktop: a line under posts in another language that translates them. */
+  offerTranslation: boolean;
 }
 
 const defaults: AppSettings = {
@@ -30,6 +32,7 @@ const defaults: AppSettings = {
   keepRunningInBackground: isTauri && (isMacOS || isWindows),
   alwaysShowSensitive: false,
   autoLoadMedia: true,
+  offerTranslation: true,
 };
 
 let parsed: { raw: string; settings: AppSettings } | null = null;

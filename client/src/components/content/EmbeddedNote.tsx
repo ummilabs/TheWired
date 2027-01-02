@@ -8,7 +8,7 @@ import { NoteShareMenu } from "../sharing/NoteShareMenu";
 import { MusicEmbedCard } from "./MusicEmbedCard";
 import { MusicPostMedia } from "./MusicPostMedia";
 import { PollCard } from "../../features/polls/PollCard";
-import { RichContent } from "./RichContent";
+import { PostText } from "@/features/translate/PostText";
 import { EmbedDepthContext, MAX_EMBED_DEPTH } from "./embedDepth";
 import { EmbedSurfaceContext } from "./embedSurface";
 import { useEmbeddedEvent, type EventRef } from "./useEmbeddedEvent";
@@ -185,9 +185,16 @@ function NoteEmbed({ event, depth }: { event: NostrEvent; depth: number }) {
       <EmbedAuthor profile={profile} name={name} pubkey={event.pubkey} createdAt={event.created_at} />
       <ContentWarning event={event}>
         {text && (
-          <div className={`mt-1 text-sm leading-relaxed text-body ${compact ? "line-clamp-3" : ""}`}>
+          <div className={`mt-1 ${compact ? "line-clamp-3" : ""}`}>
             <EmbedDepthContext.Provider value={depth + 1}>
-              <RichContent content={text} emojiTags={event.tags.filter((t) => t[0] === "emoji")} event={event} />
+              <PostText
+                className="text-sm leading-relaxed text-body"
+                content={text}
+                emojiTags={event.tags.filter((t) => t[0] === "emoji")}
+                event={event}
+                // A cut-off text in a small card: it can be translated where it is whole.
+                translatable={!compact}
+              />
             </EmbedDepthContext.Provider>
           </div>
         )}

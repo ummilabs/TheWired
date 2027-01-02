@@ -9,6 +9,7 @@ import { useProfile } from "../profile/useProfile";
 import { AddAccountModal } from "../identity/AddAccountModal";
 import { useLogoutPrompt } from "../identity/useLogoutPrompt";
 import { Avatar } from "../../components/ui/Avatar";
+import { TranslationSection } from "../translate/TranslationSection";
 import { DiagnosticsSection } from "./DiagnosticsSection";
 import { useAppUpdater } from "../../hooks/useAppUpdater";
 import { RefreshCw, Download, RotateCcw, Check, AlertCircle, Map, Plus, Trash2, Users, Minus, Plus as PlusIcon, ZoomIn } from "lucide-react";
@@ -140,6 +141,14 @@ export function AppSettingsTab() {
           />
           {isTauri && (
             <Toggle
+              label="Offer to translate posts"
+              description="Show a line under public posts in a language that is not one of your system languages. They are translated on this computer."
+              checked={settings.offerTranslation}
+              onChange={(v) => update("offerTranslation", v)}
+            />
+          )}
+          {isTauri && (
+            <Toggle
               label="Automatic updates"
               description="Download and install updates automatically on startup"
               checked={settings.autoUpdates}
@@ -166,6 +175,8 @@ export function AppSettingsTab() {
           />
         </div>
       </div>
+
+      {isTauri && <TranslationSection />}
 
       {/* Display / accessibility */}
       <ZoomSection />

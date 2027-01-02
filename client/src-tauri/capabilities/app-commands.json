@@ -58,6 +58,11 @@
     "allow-app-update-install",
     "allow-app-build-target",
     "allow-dropped-file-read",
-    "allow-link-take"
+    "allow-link-take",
+    "allow-translate-status",
+    "allow-translate-download",
+    "allow-translate-download-cancel",
+    "allow-translate-file",
+    "allow-translate-delete"
   ]
 }

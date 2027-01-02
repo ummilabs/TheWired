@@ -1,7 +1,7 @@
 import { memo, useRef } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Avatar } from "../../../components/ui/Avatar";
-import { RichContent } from "../../../components/content/RichContent";
+import { PostText } from "@/features/translate/PostText";
 import { Muted } from "../../../components/content/Muted";
 import { useReplyFold } from "../../../components/content/ReplyFold";
 import { useProfile } from "../../profile/useProfile";
@@ -58,9 +58,12 @@ const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrE
       </div>
       <ContentWarning event={event}>
         {text && (
-          <div className="text-sm leading-relaxed text-body">
-            <RichContent content={text} event={event} onMentionClick={openUserPopover} />
-          </div>
+          <PostText
+            className="text-sm leading-relaxed text-body"
+            content={text}
+            event={event}
+            onMentionClick={openUserPopover}
+          />
         )}
         {(media.length > 0 || musicRefs.length > 0) && (
           <MusicPostMedia media={media} refs={musicRefs} density="compact" heroHeight="h-[16rem]" />

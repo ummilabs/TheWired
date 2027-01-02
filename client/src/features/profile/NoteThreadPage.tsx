@@ -5,7 +5,7 @@ import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { Avatar } from "../../components/ui/Avatar";
 import { TimeAgo } from "../../components/ui/TimeAgo";
 import { Spinner } from "../../components/ui/Spinner";
-import { RichContent } from "../../components/content/RichContent";
+import { PostText } from "@/features/translate/PostText";
 import { NoteActionBar } from "../spaces/notes/NoteActionBar";
 import { useZap } from "../wallet/WalletProvider";
 import { QuotedNote } from "../spaces/notes/QuotedNote";
@@ -218,8 +218,9 @@ function RootNoteExpanded({ event }: { event: NostrEvent }) {
         {title && <h3 className="mb-2 break-words text-lg font-semibold text-heading">{title}</h3>}
         {/* Content — larger text for expanded view */}
         {cleanedContent && (
-          <div className="text-[15px] leading-relaxed text-body mb-3">
-            <RichContent
+          <div className="mb-3">
+            <PostText
+              className="text-[15px] leading-relaxed text-body"
               content={cleanedContent}
               event={event}
               suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
@@ -321,8 +322,8 @@ function ReplyCard({ event, index, animationDelay }: { event: NostrEvent; index:
 
       <ContentWarning event={event}>
         {cleanedContent && (
-          <div className="text-sm leading-relaxed text-body mb-2">
-            <RichContent content={cleanedContent} event={event} />
+          <div className="mb-2">
+            <PostText className="text-sm leading-relaxed text-body" content={cleanedContent} event={event} />
           </div>
         )}
 

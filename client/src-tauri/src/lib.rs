@@ -15,6 +15,7 @@ mod os_auth;
 mod os_notifications;
 mod relaunch;
 mod relay;
+mod translate;
 mod tunnel;
 #[cfg(test)]
 mod version_parity_tests;
@@ -214,6 +215,7 @@ pub fn run() {
         .manage(dropped_files::DroppedFiles::default())
         .manage(window_state::WindowState::default())
         .manage(links::WaitingLink::default())
+        .manage(translate::TranslateState::default())
         .on_window_event(window_state::on_window_event)
         .on_window_event(background::on_window_event)
         .on_window_event(dropped_files::on_window_event)
@@ -352,6 +354,11 @@ pub fn run() {
             build_target::app_build_target,
             dropped_files::dropped_file_read,
             links::link_take,
+            translate::translate_status,
+            translate::translate_download,
+            translate::translate_download_cancel,
+            translate::translate_file,
+            translate::translate_delete,
         ])
         .build(context)
         .expect("error while running tauri application");
