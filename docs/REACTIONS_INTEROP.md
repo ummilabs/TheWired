@@ -52,10 +52,13 @@ rumors dropped), so either client can ship ahead of the other.
 
 Chat reactions reach the push planner (`services/backend/src/lib/notifications/planNotifications.ts`)
 because they carry `["p", author]`. An h-tagged kind 7 is worded and deep-linked
-as a space message ("<name> reacted 🔥 to your message in <space>",
-`soot://space/<id>`, empty body since space messages are non-public), collapsed
-per space, and gated by the recipient's "reactions" preference. Un-tagged
-reactions keep the note wording. `ingestHandlers` also bumps
+as a space message ("<name> reacted 🔥 to your message in <space>", empty body
+since space messages are non-public), collapsed per space, and gated by the
+recipient's "reactions" preference. The link is the message's channel at the
+message (`soot://space/<id>/channel/<channel>?m=<message id>`) when the backend
+holds the message and it is the recipient's own; otherwise the space
+(`soot://space/<id>`). A reaction to a note posted into a space says "your note"
+and links the note. Un-tagged reactions keep the note wording. `ingestHandlers` also bumps
 `member_engagement` counters for h-tagged kind 7s.
 
 DM reactions travel as gift wraps, so the backend only ever sees a content-free

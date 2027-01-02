@@ -22,9 +22,21 @@
  * Every event here reached our own relay (the emitter gates on isOwnRelay);
  * anything published only elsewhere never pushes — best-effort by design.
  *
+ * Where a tap lands — this is also the one place push links are written.
+ * A link opens the thing the push is about, never something next to it:
+ *  - a reply opens the reply (its thread shows the note it answers above
+ *    it), not the recipient's own note;
+ *  - a reaction to a chat message opens the channel at that message, when
+ *    we hold the message and it is the recipient's; a chat mention opens
+ *    the channel at the mentioning message (`?m=<id>`, which a client that
+ *    does not know it ignores);
+ *  - a like, a repost or a zap of the recipient's own track, project or
+ *    article opens that page and is worded by what it is.
+ *
  * Voice: lowercase, deadpan, no exclamation points (soot brief §03).
  */
 
+import { nip19 } from "nostr-tools";
 import type { IngestContext, NostrEvent } from "../../workers/ingestHandlers.js";
 import { parseZapSats } from "../nostr/zapAmount.js";
 import { verifyEvent } from "../nostr/eventVerifier.js";
@@ -72,6 +84,13 @@ export interface PlanDeps {
   notePreviewOf(eventId: string): string | undefined;
   /** That note's tags (`imeta` says what a URL without an extension is). */
   noteTagsOf?(eventId: string): string[][] | undefined;
+  /** The kind of an event we have (undefined = unknown). */
+  kindOf?(eventId: string): number | undefined;
+  /** The chat channel a space message we have is in: its `channel` tag, or
+   *  the space's default chat channel for an untagged one. Undefined when we
+   *  do not have the message, it is not a chat message of `spaceId`, or the
+   *  channel cannot be told. */
+  chatChannelOf?(eventId: string, spaceId: string): string | undefined;
   /** Display name; `UNKNOWN_NAME` ("someone") when the profile cache has
    *  none — never a hex or npub stub. Asked for the author, a zapper, and
    *  everyone a previewed note mentions. */
@@ -191,6 +210,59 @@ function releaseAddress(event: NostrEvent): string | undefined {
   return d ? `${event.kind}:${event.pubkey}:${d}` : undefined;
 }
 
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/**
+ * What a push about space chat opens: the space, one of its channels, or a
+ * channel at one message (`?m=`, the form a shared message link uses; a
+ * client that does not know it opens the channel). A channel's id is typed
+ * by whoever sent the message, so it is written the way a link needs it.
+ */
+export function chatUrl(spaceId: string, channel?: string, messageId?: string): string {
+  if (!channel) return `soot://space/${spaceId}`;
+  const name = Buffer.from(channel, "utf8").toString("utf8");
+  const at = messageId && HEX64.test(messageId) ? `?m=${messageId}` : "";
+  return `soot://space/${spaceId}/channel/${encodeURIComponent(name)}${at}`;
+}
+
+/** The kinds with a page of their own, by what a push calls them. */
+const ADDRESSED_NOUNS: Record<string, "track" | "project" | "article"> = {
+  "31683": "track",
+  "33123": "project",
+  "30023": "article",
+};
+
+/**
+ * The recipient's own track, project or article that a like, a repost or a
+ * zap is about: the event's `a` tag (`kind:pubkey:d`), when the address is
+ * the recipient's. The address is typed by the event's author, so it is only
+ * ever used to pick one of the recipient's own pages; a `k` tag that names
+ * another kind means the event is about something else.
+ */
+export function ownAddressed(
+  event: NostrEvent,
+  recipient: string,
+): { noun: "track" | "project" | "article"; url: string } | undefined {
+  const k = tagValue(event, "k");
+  for (const tag of event.tags) {
+    if (tag[0] !== "a" || !tag[1]) continue;
+    const [kind, pubkey, ...rest] = tag[1].split(":");
+    const d = rest.join(":");
+    const noun = ADDRESSED_NOUNS[kind];
+    if (!noun || pubkey !== recipient || !HEX64.test(pubkey) || !d) continue;
+    if (k && k !== kind) continue;
+    if (noun !== "article") return { noun, url: releaseUrl(noun, tag[1]) };
+    try {
+      // An article opens by its naddr: the one form every version of the
+      // app's article link reads.
+      return { noun, url: `soot://article/${nip19.naddrEncode({ kind: 30023, pubkey, identifier: d })}` };
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
 /**
  * What a push about a release opens. The last part of an address is free text
  * (its `d` tag), so it is written the way a link needs it: a "/", "?" or "#"
@@ -247,7 +319,10 @@ export function planNotifications(
               ? `${name()} quoted your note`
               : `${name()} mentioned you`,
           body: inSpace ? (isReply ? "replied to you" : isQuote ? "quoted your note" : "mentioned you") : text,
-          url: `soot://note/${isReply ? parentId : event.id}`,
+          // The reply itself, for a reply too: its thread draws the note
+          // it answers above it. (It used to open the recipient's own note,
+          // with the reply somewhere under it.)
+          url: `soot://note/${event.id}`,
           collapseKey: `activity:${recipient}`,
           data: { eventId: event.id, actor: event.pubkey },
         });
@@ -289,29 +364,47 @@ export function planNotifications(
       // non-public space message, so the body stays empty.
       const spaceId = tagValue(event, "h");
       const spaceName = spaceId ? deps.spaceName(spaceId) ?? "a space" : undefined;
+      // A space holds notes too. What was reacted to: our own copy's kind
+      // when we have it, else what the reaction says (`k`), else a message.
+      const claimedKind = tagValue(event, "k") ?? "";
+      const targetKind = deps.kindOf?.(target) ?? (/^\d{1,6}$/.test(claimedKind) ? Number(claimedKind) : 9);
+      const spaceNote = targetKind === 1;
       for (const recipient of pushRecipients(event, targetAuthor)) {
         if (spaceId) {
+          // The channel, and the message in it, only for the message's own
+          // author: they wrote there. Anyone else gets the space.
+          const channel = !spaceNote && targetAuthor === recipient ? deps.chatChannelOf?.(target, spaceId) : undefined;
+          const thing = spaceNote ? "note" : "message";
           out.push({
             recipient,
             type: "reaction",
             title: emoji
-              ? `${name()} reacted ${emoji} to your message in ${spaceName}`
-              : `${name()} reacted to your message in ${spaceName}`,
+              ? `${name()} reacted ${emoji} to your ${thing} in ${spaceName}`
+              : `${name()} reacted to your ${thing} in ${spaceName}`,
             body: "",
-            url: `soot://space/${spaceId}`,
+            url: spaceNote ? `soot://note/${target}` : chatUrl(spaceId, channel, target),
             collapseKey: `space:${spaceId}:${recipient}`,
-            data: { eventId: event.id, actor: event.pubkey, targetEventId: target, spaceId },
+            data: {
+              eventId: event.id,
+              actor: event.pubkey,
+              targetEventId: target,
+              spaceId,
+              ...(channel ? { channelId: channel } : null),
+            },
           });
           continue;
         }
         // The target's preview is only for its author — a p-tag doesn't
         // entitle an arbitrary recipient to another note's content.
         const liked = targetAuthor === recipient ? targetSummary(target) : undefined;
+        // Their own track, project or article: named as that, and opened on
+        // its own page (a note thread has nothing to show for it).
+        const addressed = ownAddressed(event, recipient);
         // What was liked, by name: a note that is only a picture is "your
         // photo" (its preview used to be the picture's URL, shown as
         // "[link]"); one with words is "your note" and the words follow.
-        const noun = liked ? targetNoun(liked) : "note";
-        const words = liked?.words ? capLine(liked.text, 80) : "";
+        const noun = addressed?.noun ?? (liked ? targetNoun(liked) : "note");
+        const words = !addressed && liked?.words ? capLine(liked.text, 80) : "";
         out.push({
           recipient,
           type: "reaction",
@@ -320,8 +413,10 @@ export function planNotifications(
             : reaction.kind === "custom"
               ? `${name()} reacted to your ${noun}`
               : `${name()} liked your ${noun}`,
-          body: emoji ? words || (liked ? `to your ${noun}` : "") : words || (noun === "link" ? liked!.links[0] : ""),
-          url: `soot://note/${target}`,
+          body: emoji
+            ? words || (liked || addressed ? `to your ${noun}` : "")
+            : words || (noun === "link" ? liked!.links[0] : ""),
+          url: addressed?.url ?? `soot://note/${target}`,
           collapseKey: `activity:${recipient}`,
           data: { eventId: event.id, actor: event.pubkey, targetEventId: target },
         });
@@ -351,12 +446,14 @@ export function planNotifications(
         const isAuthor = targetAuthor ? targetAuthor === recipient : recipient === tagValue(event, "p");
         if (!isAuthor) continue;
         const reposted = targetAuthor === recipient ? targetSummary(target) : undefined;
+        // Their own track, project or article opens on its own page.
+        const addressed = ownAddressed(event, recipient);
         out.push({
           recipient,
           type: "reaction",
-          title: `${name()} reposted your ${music ?? (reposted ? targetNoun(reposted) : "note")}`,
-          body: reposted?.words ? capLine(reposted.text, 80) : "",
-          url: `soot://note/${target}`,
+          title: `${name()} reposted your ${addressed?.noun ?? music ?? (reposted ? targetNoun(reposted) : "note")}`,
+          body: !addressed && reposted?.words ? capLine(reposted.text, 80) : "",
+          url: addressed?.url ?? `soot://note/${target}`,
           collapseKey: `activity:${recipient}`,
           data: { eventId: event.id, actor: event.pubkey, targetEventId: target, repost: true },
         });
@@ -394,12 +491,15 @@ export function planNotifications(
       // The zapper's comment, else what was zapped — only for its author.
       const zapped = target && deps.parentAuthorOf(target) === recipient ? targetSummary(target) : undefined;
       const said = noteLine(summarizeNote(comment, { nameOf }), 80);
+      // A zap of their own track, project or article (the receipt copies the
+      // request's `a` tag) opens that page.
+      const addressed = ownAddressed(event, recipient);
       out.push({
         recipient,
         type: "zap",
         title: `${sats} sats from ${deps.displayName(zapper)}`,
-        body: said || (zapped ? `for your ${targetNoun(zapped)}` : ""),
-        url: target ? `soot://note/${target}` : `soot://profile/${zapper}`,
+        body: said || (addressed ? `for your ${addressed.noun}` : zapped ? `for your ${targetNoun(zapped)}` : ""),
+        url: addressed?.url ?? (target ? `soot://note/${target}` : `soot://profile/${zapper}`),
         collapseKey: `activity:${recipient}`,
         data: { eventId: event.id, actor: zapper, sats, targetEventId: target },
       });
@@ -421,7 +521,8 @@ export function planNotifications(
       const chatBody = (verb: string) => (knownSpace ? verb : "in a space");
       // Content-free, like DM pushes: space chat (private spaces included)
       // must not transit Expo/APNs/FCM. The app fetches the message on open.
-      const url = channel ? `soot://space/${spaceId}/channel/${channel}` : `soot://space/${spaceId}`;
+      // The channel, at this message.
+      const url = chatUrl(spaceId, channel, event.id);
       const tagged = pushRecipients(event);
       for (const recipient of tagged) {
         out.push({
