@@ -256,7 +256,7 @@ function CustomEmoji({ shortcode, url, big }: { shortcode: string; url: string; 
   const ours = builtinEmoji(shortcode, url);
   // One from the app itself asks no server for anything.
   if (!useAppSetting("autoLoadMedia") && !ours) return <>{text}</>;
-  return (
+  const image = (
     <img
       src={ours?.src ?? url}
       alt={text}
@@ -264,6 +264,14 @@ function CustomEmoji({ shortcode, url, big }: { shortcode: string; url: string; 
       className={`inline-block align-text-bottom object-contain ${big ? "h-11 w-11" : "h-5 w-5"}`}
       loading="lazy"
     />
+  );
+  if (!big || !ours?.motion) return image;
+  // Plays once and rests on the still drawing. Less motion asked for: the still.
+  return (
+    <picture>
+      <source srcSet={ours.motion} type="image/webp" media="(prefers-reduced-motion: no-preference)" />
+      {image}
+    </picture>
   );
 }
 

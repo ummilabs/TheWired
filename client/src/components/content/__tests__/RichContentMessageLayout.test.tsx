@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
+import { BUILTIN_EMOJI } from "@/features/emoji/customEmoji";
 import { RichContent } from "../RichContent";
 
 vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: null }) }));
@@ -47,6 +48,23 @@ describe("RichContent message layout", () => {
     expect(big(":cat: :nobody:")).toEqual([false]);
     expect(big(Array(7).fill(":cat:").join(" "))).not.toContain(true);
     expect(big(":cat:", "flow")).toEqual([false]);
+  });
+
+  it("a big built-in emoji moves once, for people who didn't ask for less motion", () => {
+    const { shortcode, url } = BUILTIN_EMOJI[0];
+    const motion = (content: string, tags: string[][]) => {
+      const { container, unmount } = renderWithProviders(<RichContent content={content} emojiTags={tags} layout="message" />);
+      const source = container.querySelector("source");
+      unmount();
+      return source && [source.srcset, source.media];
+    };
+    const ours = [["emoji", shortcode, url]];
+    expect(motion(`:${shortcode}:`, ours)).toEqual([
+      expect.stringMatching(/^\/emoji\/soot\/motion\/\w+\.webp$/),
+      "(prefers-reduced-motion: no-preference)",
+    ]);
+    expect(motion(`hi :${shortcode}:`, ours)).toBeNull();
+    expect(motion(`:${shortcode}:`, [["emoji", shortcode, B]])).toBeNull();
   });
 
   it("flow layout keeps media in place", () => {
