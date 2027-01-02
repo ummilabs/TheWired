@@ -37,7 +37,16 @@ export const reports = appSchema.table("reports", {
   targetType: text("target_type").$type<ReportTargetType>().notNull(),
   targetEventId: text("target_event_id"),
   targetCoordinate: text("target_coordinate"),
+  /** The account the reporter named: their word, not this server's. */
   targetPubkey: text("target_pubkey"),
+  /** What the report is about by this server's own record, asked once and kept
+   *  (migration 0071, `decide` in services/reportService.ts): whose post it
+   *  is, and the post's own address when it has one. `authorPubkey` null after
+   *  the check: this server had no such post. `postCheckedAt` null: not asked
+   *  yet (a report from before these columns). */
+  authorPubkey: text("author_pubkey"),
+  postCoordinate: text("post_coordinate"),
+  postCheckedAt: timestamp("post_checked_at", { withTimezone: true }),
   targetKind: integer("target_kind"),
   targetContext: jsonb("target_context").$type<ReportTargetContext>(),
   category: text("category").$type<ReportCategory>().notNull(),

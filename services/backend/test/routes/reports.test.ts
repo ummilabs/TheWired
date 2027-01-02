@@ -16,7 +16,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } 
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
-import { LUNA, MARCUS, DECKARD } from "../helpers/testUsers.js";
+import { LUNA, MARCUS, DECKARD, SAGE } from "../helpers/testUsers.js";
 import { givePhone } from "../helpers/pushTargets.js";
 import { db } from "../../src/db/connection.js";
 import { reports } from "../../src/db/schema/reports.js";
@@ -425,6 +425,7 @@ describe("operator notification", () => {
       targetEventId: "f".repeat(64),
       targetCoordinate: null,
       targetPubkey: null,
+      authorPubkey: null,
       targetKind: 1059,
       targetContext: null,
       category: "harassment",
@@ -454,6 +455,7 @@ describe("operator notification", () => {
       targetEventId: null,
       targetCoordinate: `31683:${LUNA.pubkey}:a\`b\r\n**bold** @everyone`,
       targetPubkey: null,
+      authorPubkey: null,
       targetKind: 31683,
       targetContext: null,
       category: "spam",
@@ -470,6 +472,34 @@ describe("operator notification", () => {
     const lines = text.split("\n");
     expect(lines).toHaveLength(3);
     expect(lines[1]).toBe(`coordinate: \`31683:${LUNA.pubkey}:a?b??**bold** @everyone\``);
+  });
+
+  it("webhook text names the author this server has on record, not the account the reporter named", async () => {
+    const text = await webhookMessage({
+      id: "abc123",
+      source: "http",
+      reporterPubkey: null,
+      reporterIpHash: null,
+      targetType: "event",
+      targetEventId: "e".repeat(64),
+      targetCoordinate: null,
+      targetPubkey: SAGE.pubkey,
+      authorPubkey: MARCUS.pubkey,
+      targetKind: 1,
+      targetContext: null,
+      category: "spam",
+      note: null,
+      reportEventId: null,
+      status: "open",
+      resolution: null,
+      resolutionNote: null,
+      resolvedBy: null,
+      createdAt: new Date(),
+      resolvedAt: null,
+      triage: null,
+    });
+    expect(text).toContain(`account: \`${MARCUS.pubkey}\``);
+    expect(text).not.toContain(SAGE.pubkey);
   });
 });
 

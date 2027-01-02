@@ -70,6 +70,16 @@ revokes their own; everyone's takes `MANAGE_INVITES`. Even then, the list leaves
 out an invite that gives a role the reader could not give, because whoever has
 the code has the role.
 
+A ban holds the invites the banned person made: one of them would let them
+straight back in as a second account. While the ban stands such an invite admits
+nobody, shows no preview (in the app or on the share page, `/invite/<code>`) and
+is on nobody's list. It answers as one that was revoked does (404 `NOT_FOUND`),
+whoever asks and whatever else is true of it: the ban is looked at where a
+revocation is, before the expiry and the uses. So a link doesn't tell anyone who
+is banned. Whoever may revoke it still can, by its code; to anyone else who
+tries, it isn't there. When the ban is over it works as before. A kick and
+leaving leave a person's invites as they are.
+
 ### Where it is enforced
 
 Membership has two sources (`app.space_members` and `relay.group_members`); a
@@ -77,9 +87,13 @@ member is anyone in either, **minus the active bans**. Every layer asks that sam
 question, so a ban holds even while a membership row is still there.
 
 What is decided about someone and their joining take turns, for each person in each
-space (`takeTurn` in `services/membershipService.ts`): bans, mutes, lifting a ban and
-every way to join. So a join that was under way when they were banned leaves nothing
-behind for when the ban is over.
+space (`takeTurn` in `services/membershipService.ts`): bans, mutes, kicks, lifting a
+ban, every way to join, leaving, and a role that is given (by a moderator, or for an
+answer in onboarding). So a join that was under way when they were banned leaves
+nothing behind for when the ban is over. A role is given in the same turn in which
+the person is found to be in the space: one that was on its way when they were
+kicked or banned goes with them, or is refused. And a kick never waits for the
+person's own leaving while that waits for the kick.
 
 | Path | Banned or kicked | Muted |
 |---|---|---|
@@ -236,6 +250,12 @@ never the text of a message.
   expect a `channelId` it can't resolve.
 - `report_settle` shows only to those who outrank the person it is about: nobody
   learns from the log that they, an equal or someone above them was reported.
+  The entry keeps the rank the person held when it was written
+  (`details.targetRank`: the id of their best role, and whether they held an admin
+  role), and a reader has to outrank that as well as what the person holds today.
+  A ban, a kick and leaving take every role away, so today's rank alone would
+  show the entry to their former equals. An entry without a kept rank, or one
+  whose role was deleted since, shows to the creator alone.
 
 ### Reports in a space
 
@@ -368,6 +388,49 @@ For whoever judges it, `GET /admin/reports/:id` adds what this server knows:
 
 A space is reported by its id, and the account such a report names is always the
 creator on record here, whoever the reporter's app named.
+
+**What a report is about.** The account, the event id and the address in a
+report are the reporter's word. Anyone can report somebody's spam and name a
+rival as its author, or name one person's event and another's address. So when a
+report comes in, this server's own record is asked what it is about, in this
+order: the stored event with the reported id; the copy that was kept when that
+event was taken down; an event stored at the reported address. The post found
+that way is the answer: its author (`app.reports.author_pubkey`) and its own
+address when it has one (`post_coordinate`). An address the report gives beside
+an event that was found by its id is not looked at.
+
+The answer is asked for once and kept (`post_checked_at`). What the relay holds
+changes under a report: between a reviewer's look and their action the author
+can delete the post, and anyone can publish somebody's event that has the
+reported id. Neither moves a report to another account or another post.
+
+Everything goes by what was kept:
+
+- The account the queue and `GET /admin/reports/:id` show (`targetPubkey`, and
+  with it the profile, the counts and whether it is suspended) is the post's
+  author. `namedPubkey` says whom the reporter named, when that is somebody else.
+- `suspend_pubkey`, `shadow_pubkey` and a dismissal with `all` act on that
+  account, and the report is filed under it: `target` in the queue, the counts of
+  earlier reports and what a suspension answers. A dismissal with `all` of a
+  report that is about no account closes the others that are about none and name
+  the same thing, never one that is about somebody's post.
+- Only that post is shown as the reported one: an event with the reported id that
+  is somebody else's, or that sits elsewhere, is not.
+- `remove_event` and `remove_music` take down that post and nothing else, not
+  another post of the same author either. When its author has deleted it they
+  answer 404 `EVENT_NOT_FOUND`; one that was taken down before is answered as
+  done. The other reports they answer are those of the events that were removed
+  and those about the same address, not every report that carries the id or the
+  address.
+
+The reporter's word decides only where this server had no such post when the
+report came in, and for a message: a wrap is signed by a key made for that one
+message, whatever the report calls it. Such a report stays about the account it
+names. A post that arrives later is not shown under it and cannot be removed
+through it; a new report of that post is about its author.
+
+Reports from before this was kept are asked, all that are open, the first time
+the queue is listed or any report is opened or acted on.
 
 `pnpm reports triage` lists the open reports today's rules would not keep;
 `--apply` closes them.

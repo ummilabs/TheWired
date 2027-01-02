@@ -37,6 +37,7 @@ import {
   type PublicProfile,
 } from "../publicEvents.js";
 import { isEncryptedSpaceId } from "../../lib/encryptedSpace.js";
+import { notBanned } from "../spaceStanding.js";
 import { verifyEvent } from "../../lib/nostr/eventVerifier.js";
 import { fetchPublicFromRelays } from "./relayFetch.js";
 import { naddrFor, neventFor, npubFor, type ShareRef } from "./entity.js";
@@ -817,7 +818,9 @@ async function invitePage(t: Extract<ShareTarget, { type: "invite" }>): Promise<
     .select({ invite: invites, name: spaces.name, about: spaces.about, picture: spaces.picture, memberCount: spaces.memberCount })
     .from(invites)
     .innerJoin(spaces, eq(invites.spaceId, spaces.id))
-    .where(eq(invites.code, t.code))
+    // The invite of someone who is banned from the space is no invite: the
+    // same as in routes/invites.ts, which is where it would be used.
+    .where(and(eq(invites.code, t.code), notBanned(invites.spaceId, invites.createdBy)))
     .limit(1);
   if (!row) return UNAVAILABLE;
   const inv = row.invite;
