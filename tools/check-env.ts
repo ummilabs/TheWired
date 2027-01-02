@@ -23,19 +23,30 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+const PRODUCTION = "docker-compose.prod.yml";
+
 const STACKS = [
   { template: ".env.example", composeFile: "docker-compose.yml" },
-  { template: ".env.production.example", composeFile: "docker-compose.prod.yml" },
+  { template: ".env.production.example", composeFile: PRODUCTION },
 ];
+
+/** Settings of the backend's second container, the worker of the nostr feed. */
+const FEED_WORKER = "workers/nostrFeed/settings.ts";
+
+const TS_READS = /process\.env(?:\.|\[")([A-Z][A-Z0-9_]*)/g;
 
 /** How each service's code names a variable it reads. */
 const SERVICES = {
-  backend: { dir: "services/backend/src", ext: ".ts", reads: /process\.env(?:\.|\[")([A-Z][A-Z0-9_]*)/g },
+  backend: { dir: "services/backend/src", ext: ".ts", reads: TS_READS },
+  "feed-worker": { dir: "services/backend/src", ext: FEED_WORKER, reads: TS_READS },
   gateway: { dir: "services/gateway", ext: ".go", reads: /"([A-Z][A-Z0-9_]*)"/g },
   relay: { dir: "services/relay/src", ext: ".rs", reads: /"([A-Z][A-Z0-9_]*)"/g },
 } as const;
 
 type Service = keyof typeof SERVICES;
+
+/** Not in the development stack. */
+const PRODUCTION_ONLY: Service[] = ["feed-worker"];
 
 /** Settings a service gets under another of the names it reads. */
 const PASSED_AS: Partial<Record<Service, Record<string, string>>> = {
@@ -71,7 +82,7 @@ const isTest = (path: string) => path.includes("__tests__") || /(?:_test\.go|\.t
 function keysReadBy(service: Service): Set<string> {
   const { dir, ext, reads } = SERVICES[service];
   const files = readdirSync(join(ROOT, dir), { recursive: true, encoding: "utf8" })
-    .filter((file) => file.endsWith(ext) && !isTest(file));
+    .filter((file) => file.endsWith(ext) && !isTest(file) && (service !== "backend" || file !== FEED_WORKER));
   return new Set(files.flatMap((file) => [...allMatches(read(join(dir, file)), reads)]));
 }
 
@@ -95,6 +106,7 @@ for (const { template, composeFile } of STACKS) {
     if (!documented.has(key)) problems.push(`${template}: ${key} is missing, ${composeFile} uses it`);
   }
   for (const { name, reads } of services) {
+    if (PRODUCTION_ONLY.includes(name) && composeFile !== PRODUCTION) continue;
     const passed = containerKeys(composeFile, compose, name);
     for (const key of reads) {
       if (!used.has(key) || passed.has(key) || passed.has(PASSED_AS[name]?.[key] ?? "")) continue;
@@ -106,9 +118,8 @@ for (const { template, composeFile } of STACKS) {
   }
 }
 
-const PRODUCTION = "docker-compose.prod.yml";
 for (const { name, reads } of services) {
-  const template = `services/${name}/.env.example`;
+  const template = `services/${name === "feed-worker" ? "backend" : name}/.env.example`;
   const passed = containerKeys(PRODUCTION, read(PRODUCTION), name);
   for (const key of documentedIn(read(template))) {
     if (!reads.has(key) || passed.has(key) || passed.has(PASSED_AS[name]?.[key] ?? "")) continue;

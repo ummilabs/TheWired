@@ -10,7 +10,7 @@ import { reportIsAbout, reportIsAboutAddress, reportIsAboutNobody } from "../lib
 import {
   addressOf,
   getEventByCoordinate,
-  getRelayEvent,
+  getShownEvent,
   isThePost,
   logPlatformAudit,
   removeEvent,
@@ -171,7 +171,8 @@ type NamedPost = Pick<ReportRow, "targetType" | "targetEventId" | "targetCoordin
  * and another's address. The record, strongest first:
  *  1. the stored event with the reported id;
  *  2. the copy that was kept when that event was taken down;
- *  3. an event stored at the reported address.
+ *  3. a note of another relay that the nostr feed shows;
+ *  4. an event stored at the reported address.
  * The post found that way is the whole answer: its author, and its own
  * address. An address the report gives beside an event that was found by its
  * id is not looked at.
@@ -190,7 +191,7 @@ async function lookUpPosts<T extends NamedPost>(named: readonly T[]): Promise<Ma
   const ids = [...new Set(posts.map((r) => r.targetEventId).filter((id): id is string => !!id))];
   type Stored = Array<{ id: string; pubkey: string; kind: number; d_tag: string | null }>;
   type Kept = Array<{ id: string; pubkey: string; kind: number; tags: string[][] | null }>;
-  const [stored, kept] = ids.length
+  const [stored, kept, borrowed] = ids.length
     ? ((await Promise.all([
         db.execute(
           sql`SELECT id, pubkey, kind, d_tag FROM relay.events WHERE id IN (${values(ids)}) AND kind <> ${KIND_GIFT_WRAP}`,
@@ -199,9 +200,11 @@ async function lookUpPosts<T extends NamedPost>(named: readonly T[]): Promise<Ma
           sql`SELECT event_id AS id, pubkey, kind, event -> 'tags' AS tags FROM relay.tombstones
               WHERE event_id IN (${values(ids)}) AND kind <> ${KIND_GIFT_WRAP}`,
         ),
-      ])) as unknown as [Stored, Kept])
-    : [[], []];
+        db.execute(sql`SELECT id, pubkey FROM app.nostr_feed_posts WHERE id IN (${values(ids)})`),
+      ])) as unknown as [Stored, Kept, Array<{ id: string; pubkey: string }>])
+    : [[], [], []];
   const byId = new Map<string, ReportedPost>();
+  for (const e of borrowed) byId.set(e.id, { author: e.pubkey, coordinate: null });
   // A copy kept without its tags can't say where it sat: it has no address then.
   for (const e of kept) {
     byId.set(e.id, { author: e.pubkey, coordinate: e.tags ? addressOf({ kind: e.kind, pubkey: e.pubkey, tags: e.tags }) : null });
@@ -639,7 +642,7 @@ export const reportService = {
     await decideBacklog();
     const post = (await decide([row])).get(row.id) ?? NO_POST;
     if (row.targetType !== "dm" && (row.targetEventId || row.targetCoordinate)) {
-      const byId = row.targetEventId ? await getRelayEvent(row.targetEventId) : null;
+      const byId = row.targetEventId ? await getShownEvent(row.targetEventId) : null;
       if (byId && isThePost(byId, post)) event = byId;
       if (!event && post.coordinate) event = await getEventByCoordinate(post.coordinate);
       presence = event ? "here" : "absent";

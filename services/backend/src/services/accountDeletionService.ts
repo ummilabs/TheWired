@@ -251,6 +251,14 @@ const STEPS: Array<[string, StepFn]> = [
       // A profile's `created_at` is the date of its event.
       n += await affected(sql`DELETE FROM app.cached_profiles WHERE pubkey = ${pk} AND COALESCE(created_at, 0) <= ${eventSec}`);
       n += await affected(sql`DELETE FROM app.account_clients WHERE pubkey = ${pk} AND ${before("last_seen")}`);
+      // The ranked nostr feed: copies from other relays. The row in `vanished`
+      // keeps them from being collected again.
+      await db.execute(sql`
+        INSERT INTO app.nostr_feed_vanished (pubkey, until) VALUES (${pk}, ${eventSec})
+        ON CONFLICT (pubkey) DO UPDATE SET until = GREATEST(app.nostr_feed_vanished.until, EXCLUDED.until)`);
+      n += await affected(sql`DELETE FROM app.nostr_feed_posts WHERE pubkey = ${pk} AND created_at <= ${eventSec}`);
+      n += await affected(sql`DELETE FROM app.nostr_feed_acts WHERE pubkey = ${pk} AND created_at <= ${eventSec}`);
+      n += await affected(sql`DELETE FROM app.nostr_feed_follows WHERE pubkey = ${pk} AND created_at <= ${eventSec}`);
       // Reports this person filed stay (moderation record), reporter removed.
       n += await affected(
         sql`UPDATE app.reports SET reporter_pubkey = NULL WHERE reporter_pubkey = ${pk} AND ${before("created_at")}`,

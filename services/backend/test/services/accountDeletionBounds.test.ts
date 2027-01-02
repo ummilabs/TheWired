@@ -339,6 +339,26 @@ describe("a purge that runs some time after the request", () => {
     expect(await getRedis().zrange(`listening_history:${pk}`, 0, -1)).toEqual(["after"]);
   });
 
+  it("takes the copies the ranked nostr feed has, and keeps the older ones from coming back", async () => {
+    const request = await pendingRequest();
+    for (const when of ["before", "after"] as const) {
+      await db.execute(sql`
+        INSERT INTO app.nostr_feed_posts (id, pubkey, created_at, content, tags, sig)
+        VALUES (${when}, ${pk}, ${sec(when)}, 'x', '[]', '')`);
+      await db.execute(sql`
+        INSERT INTO app.nostr_feed_acts (post_id, pubkey, act, event_id, created_at)
+        VALUES (${when}, ${pk}, 'reaction', ${when}, ${sec(when)})`);
+    }
+    await db.execute(sql`INSERT INTO app.nostr_feed_follows (pubkey, created_at, follows) VALUES (${pk}, ${sec("before")}, '')`);
+
+    await purge();
+
+    expect(await keys(sql`SELECT id FROM app.nostr_feed_posts`)).toEqual(["after"]);
+    expect(await keys(sql`SELECT post_id FROM app.nostr_feed_acts`)).toEqual(["after"]);
+    expect(await keys(sql`SELECT pubkey FROM app.nostr_feed_follows`)).toEqual([]);
+    expect(await keys(sql`SELECT until::text FROM app.nostr_feed_vanished WHERE pubkey = ${pk}`)).toEqual([String(request.created_at)]);
+  });
+
   it("takes a row that has no time", async () => {
     await pendingRequest();
     await db.execute(sql`INSERT INTO app.space_members (space_id, pubkey, joined_at) VALUES ('joined-before', ${pk}, NULL)`);

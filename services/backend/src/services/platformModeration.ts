@@ -14,6 +14,7 @@ import { isPlatformAdmin } from "../lib/authz.js";
 import { purgeAndDenylistBlobs } from "./blobStore.js";
 import { trimTrailing } from "../lib/trimTrailing.js";
 import { failureReason } from "../lib/failureReason.js";
+import { forgetNostrFeed, getNostrFeedPost } from "./nostrFeed/read.js";
 
 /**
  * Operator moderation actions (App Store 1.2), shared by the admin routes and
@@ -85,6 +86,17 @@ export async function getRelayEvent(eventId: string): Promise<RelayEventRow | nu
   return rows[0] ? { ...rows[0], created_at: Number(rows[0].created_at) } : null;
 }
 
+/**
+ * An event by id as a person can have seen it here: stored by our relay, or a
+ * note of another relay that is in the ranked nostr feed (`borrowed`).
+ */
+export async function getShownEvent(eventId: string): Promise<(RelayEventRow & { borrowed?: true }) | null> {
+  const own = await getRelayEvent(eventId);
+  if (own) return own;
+  const note = await getNostrFeedPost(eventId);
+  return note && { ...note, borrowed: true };
+}
+
 /** The current event at an addressable coordinate, if the relay holds one. */
 export async function getEventByCoordinate(coordinate: string): Promise<RelayEventRow | null> {
   const c = parseCoordinate(coordinate);
@@ -100,10 +112,10 @@ export async function getEventByCoordinate(coordinate: string): Promise<RelayEve
 /** A removed event's tombstone (with its kept copy and whose it was), active or restored. */
 export async function getTombstone(
   eventId: string,
-): Promise<{ event: RelayEventRow | null; restored: boolean; pubkey: string } | null> {
+): Promise<{ event: (RelayEventRow & { borrowed?: true }) | null; restored: boolean; pubkey: string } | null> {
   const rows = (await db.execute(
     sql`SELECT event, restored_at, pubkey FROM relay.tombstones WHERE event_id = ${eventId} LIMIT 1`,
-  )) as unknown as Array<{ event: RelayEventRow | null; restored_at: Date | null; pubkey: string }>;
+  )) as unknown as Array<{ event: (RelayEventRow & { borrowed?: true }) | null; restored_at: Date | null; pubkey: string }>;
   if (!rows[0]) return null;
   return { event: rows[0].event, restored: rows[0].restored_at !== null, pubkey: rows[0].pubkey };
 }
@@ -122,7 +134,13 @@ async function tombstone(row: RelayEventRow, ctx: ActionContext): Promise<void> 
         ON CONFLICT (event_id) DO UPDATE
           SET restored_at = NULL, restored_by = NULL, removed_at = NOW(),
               removed_by = EXCLUDED.removed_by, reason = EXCLUDED.reason,
-              report_id = EXCLUDED.report_id, event = COALESCE(EXCLUDED.event, relay.tombstones.event)`,
+              report_id = EXCLUDED.report_id,
+              -- A copy of our own relay's event is what a restore publishes. The
+              -- one from the nostr feed does not replace it while it is needed.
+              event = CASE
+                WHEN EXCLUDED.event ? 'borrowed' AND relay.tombstones.restored_at IS NULL
+                THEN COALESCE(relay.tombstones.event, EXCLUDED.event)
+                ELSE COALESCE(EXCLUDED.event, relay.tombstones.event) END`,
   );
 }
 
@@ -265,8 +283,8 @@ async function removedBefore(target: RemoveTarget): Promise<string | null> {
 export async function removeEvent(target: RemoveTarget, ctx: ActionContext): Promise<RemoveResult> {
   const { author } = target;
   if (author === null) return NOT_FOUND;
-  const byId = target.eventId ? await getRelayEvent(target.eventId) : null;
-  let row = byId && meant(byId, target) ? byId : null;
+  const byId = target.eventId ? await getShownEvent(target.eventId) : null;
+  let row: (RelayEventRow & { borrowed?: true }) | null = byId && meant(byId, target) ? byId : null;
   if (!row && target.coordinate && (author === undefined || parseCoordinate(target.coordinate)?.pubkey === author)) {
     row = await getEventByCoordinate(target.coordinate);
   }
@@ -279,6 +297,8 @@ export async function removeEvent(target: RemoveTarget, ctx: ActionContext): Pro
   // Tombstone first, so the relay refuses a re-publish during the delete.
   await tombstone(row, ctx);
   await db.execute(sql`DELETE FROM relay.events WHERE id = ${row.id}`);
+  // The tombstone is what keeps it out of the nostr feed's lists.
+  forgetNostrFeed();
   try {
     await dropEventDoc(row);
   } catch {
@@ -391,7 +411,8 @@ async function closeOpenReportsAbout(pubkey: string, mode: SuspensionMode, ctx: 
           AND (${reportIsAbout(pubkey)}
                OR (${reportIsAboutNobody}
                    AND (split_part(COALESCE(target_coordinate, ''), ':', 2) = ${pubkey}
-                        OR target_event_id IN (SELECT id FROM relay.events WHERE pubkey = ${pubkey}))))
+                        OR target_event_id IN (SELECT id FROM relay.events WHERE pubkey = ${pubkey}
+                                               UNION ALL SELECT id FROM app.nostr_feed_posts WHERE pubkey = ${pubkey}))))
         RETURNING id`,
   )) as unknown as unknown[];
   return closed.length;
@@ -470,7 +491,9 @@ export async function restoreEvent(eventId: string, actor: string, note?: string
   await db.execute(
     sql`UPDATE relay.tombstones SET restored_at = NOW(), restored_by = ${actor} WHERE event_id = ${eventId}`,
   );
-  const published = await publishToRelay(tomb.event);
+  forgetNostrFeed();
+  // A borrowed note is back where it was: it never was on our relay.
+  const published = tomb.event.borrowed ? { ok: true as const } : await publishToRelay(tomb.event);
   if (!published.ok) {
     await db.execute(
       sql`UPDATE relay.tombstones SET restored_at = NULL, restored_by = NULL WHERE event_id = ${eventId}`,

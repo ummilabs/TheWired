@@ -13,7 +13,7 @@
 import LegalLayout from "../layouts/LegalLayout.astro";
 import legal from "../data/legal.json";
 
-const UPDATED = "2026-12-24";
+const UPDATED = "2027-01-01";
 const operator = legal.operator.name;
 const contact = Object.fromEntries(legal.contacts.map((c) => [c.kind, c.address]));
 ---
@@ -55,6 +55,14 @@ const contact = Object.fromEntries(legal.contacts.map((c) => [c.kind, c.address]
       <li>
         <strong>What you publish to our relay</strong>: posts, replies, reactions, space chat, articles, music
         releases and playlists. Public posts are public. Posts in a space are served only to its members.
+      </li>
+      <li>
+        <strong>Public notes from other relays.</strong> To offer notes from the wider Nostr network in an order other
+        than newest first, our servers collect public notes, likes, reposts, replies, zaps and reports from public
+        relays, also by people who have no account with us, and read public follow lists to tell people from spam. Notes
+        and what people did with them are deleted after eight days. When an author deletes a note or asks relays to
+        erase the account, we remove our copy. The order is the same for everybody: we do not use who you are or what
+        you read for it.
       </li>
       <li>
         <strong>Direct messages, encrypted.</strong> Messages are end-to-end encrypted on your device before they are

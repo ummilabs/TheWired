@@ -5,6 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { LUNA } from "../helpers/testUsers.js";
@@ -13,6 +14,7 @@ import { getMeilisearchClient } from "../../src/lib/meilisearch.js";
 import { resetDependencyState } from "../../src/lib/dependencyHealth.js";
 import {
   resetSamplerState,
+  sampleNostrFeed,
   SAMPLE_TIMEOUT_MS,
   sampleNotificationQueue,
   sampleOnce,
@@ -22,6 +24,7 @@ import {
 import {
   dependencyCheckFailures,
   dependencyUp,
+  nostrFeedLastBuild,
   notificationQueueDepth,
   notificationQueueOldestAge,
   transcodeQueueJobs,
@@ -55,6 +58,33 @@ afterEach(() => {
   const health = getMeilisearchClient().health as ReturnType<typeof vi.fn>;
   health.mockReset();
   health.mockResolvedValue({ status: "available" });
+});
+
+describe("nostr feed gauge", () => {
+  const settings = config as { nostrFeed: string };
+  afterEach(() => {
+    settings.nostrFeed = "off";
+    nostrFeedLastBuild.reset();
+  });
+  const list = (secondsAgo: number) => db.execute(sql`
+    INSERT INTO app.nostr_feed_lists (id, name, built_at, post_ids)
+    VALUES (${`l${secondsAgo}`}, 'algorithm', NOW() - ${secondsAgo} * INTERVAL '1 second', '{}')`);
+
+  it("tells when the newest list was finished, and 0 before the first", async () => {
+    settings.nostrFeed = "collect";
+    await sampleNostrFeed();
+    expect(nostrFeedLastBuild.get()).toBe(0);
+    await list(4000);
+    await list(900);
+    await sampleNostrFeed();
+    expect(Math.abs(Date.now() / 1000 - 900 - nostrFeedLastBuild.get()!)).toBeLessThan(30);
+  });
+
+  it("asks nothing while the feed is off", async () => {
+    const execute = vi.spyOn(db, "execute");
+    await sampleNostrFeed();
+    expect(execute).not.toHaveBeenCalled();
+  });
 });
 
 describe("notification queue gauges", () => {

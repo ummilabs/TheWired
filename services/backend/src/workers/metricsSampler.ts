@@ -5,6 +5,7 @@ import { recordDependencyHealth } from "../lib/dependencyHealth.js";
 import { createSingleFlight } from "../lib/singleFlight.js";
 import { getTranscodeQueue } from "../lib/queue.js";
 import {
+  nostrFeedLastBuild,
   notificationQueueDepth,
   notificationQueueOldestAge,
   TRANSCODE_QUEUE_STATES,
@@ -21,7 +22,7 @@ export const SAMPLE_TIMEOUT_MS = 5000;
  * the pool. A database that has stopped answering holds one sampler query,
  * not one more every interval.
  */
-const queries = createSingleFlight<"notificationQueue" | "transcodeQueue">();
+const queries = createSingleFlight<"notificationQueue" | "transcodeQueue" | "nostrFeed">();
 
 function withTimeout<T>(work: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -66,6 +67,18 @@ export async function sampleTranscodeQueue(): Promise<void> {
   for (const state of TRANSCODE_QUEUE_STATES) transcodeQueueJobs.set({ state }, counts[state] ?? 0);
 }
 
+/** When the lists of the ranked nostr feed were last finished. Read from the
+ *  table: the worker that makes them is another process, and may be gone. */
+export async function sampleNostrFeed(): Promise<void> {
+  if (config.nostrFeed === "off") return;
+  const rows = (await withTimeout(
+    queries.run("nostrFeed", () =>
+      db.execute(sql`SELECT COALESCE(EXTRACT(EPOCH FROM MAX(built_at)), 0)::float8 AS at FROM app.nostr_feed_lists`),
+    ),
+  )) as unknown as Array<{ at: number }>;
+  nostrFeedLastBuild.set(Number(rows[0]?.at ?? 0));
+}
+
 /** One sampling pass. Each part fails on its own: a dead database must not
  *  stop the dependency gauges from saying so. */
 export async function sampleOnce(): Promise<void> {
@@ -73,6 +86,7 @@ export async function sampleOnce(): Promise<void> {
     recordDependencyHealth().catch(() => {}),
     sampleNotificationQueue().catch(() => {}),
     sampleTranscodeQueue().catch(() => {}),
+    sampleNostrFeed().catch(() => {}),
   ]);
 }
 
