@@ -221,6 +221,11 @@ export const notificationQueueOldestAge = registry.gauge({
   help: "Age of the oldest unsent row in the push queue (0 when the queue is empty).",
 });
 
+export const nostrFeedLastBuild = registry.gauge({
+  name: "backend_nostr_feed_last_build_timestamp_seconds",
+  help: "Unix time the newest ranked nostr list was finished (0 = none yet). Only sampled while NOSTR_FEED is on.",
+});
+
 export const notificationPushesSent = registry.counter({
   name: "backend_notification_pushes_sent_total",
   help: "Pushes a push service accepted, by channel (webpush, expo).",

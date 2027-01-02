@@ -54,6 +54,11 @@ function trustProxy(): boolean | string[] {
     .filter(Boolean);
 }
 
+function nostrFeedMode(): "off" | "collect" | "serve" {
+  const mode = (process.env.NOSTR_FEED ?? "").trim().toLowerCase();
+  return mode === "collect" || mode === "serve" ? mode : "off";
+}
+
 export const config = {
   nodeEnv,
   isProduction: nodeEnv === "production",
@@ -229,6 +234,9 @@ export const config = {
   transcodeWorker: process.env.TRANSCODE_WORKER === "true",
   /** Max concurrent ffmpeg jobs per worker process. Default 1 keeps a vCPU free for API serving. */
   transcodeConcurrency: parseInt(process.env.TRANSCODE_CONCURRENCY ?? "1", 10),
+  /** The ranked feed of notes from public relays (docs/NOSTR_FEED.md): `off`,
+   *  `collect` (the worker runs, GET /feeds/nostr answers 503) or `serve`. */
+  nostrFeed: nostrFeedMode(),
   /** Where the internal Prometheus listener binds (`host:port`, `:port` or a
    *  port; no host = loopback). Empty = no listener. It is a separate socket
    *  from the API on purpose — see metricsServer.ts and docs/METRICS.md. */

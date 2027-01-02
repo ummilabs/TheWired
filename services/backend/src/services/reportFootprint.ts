@@ -11,7 +11,7 @@ import {
   type ReportFootprint,
 } from "../lib/reports/foreignReport.js";
 import type { ReportInput } from "../lib/reports/reportInput.js";
-import { getEventByCoordinate, getRelayEvent, getTombstone } from "./platformModeration.js";
+import { getEventByCoordinate, getShownEvent, getTombstone } from "./platformModeration.js";
 import { suspensionService } from "./suspensionService.js";
 
 /**
@@ -82,10 +82,10 @@ async function ownListNamesRelay(pubkey: string): Promise<boolean> {
   return rows.some((r) => Array.isArray(r.tags) && listNamesRelay(r.tags as string[][], own));
 }
 
-/** The reported event (by id or coordinate) is stored here, or was removed here. */
+/** The reported event (by id or coordinate) is shown here, or was removed here. */
 export async function targetEventHere(input: Pick<ReportInput, "targetEventId" | "targetCoordinate">): Promise<boolean> {
   if (input.targetEventId && HEX64.test(input.targetEventId)) {
-    if (await getRelayEvent(input.targetEventId)) return true;
+    if (await getShownEvent(input.targetEventId)) return true;
     if (await getTombstone(input.targetEventId)) return true;
   }
   if (input.targetCoordinate && (await getEventByCoordinate(input.targetCoordinate))) return true;
@@ -114,7 +114,7 @@ export async function alreadyAnswered(input: ReportInput): Promise<boolean> {
   if (!input.targetPubkey || input.targetType === "dm" || input.targetType === "voice") return false;
   const mode = await suspensionService.modeOf(input.targetPubkey);
   if (mode === null || (mode === "shadowed" && input.source === "http")) return false;
-  if (input.targetEventId && (await getRelayEvent(input.targetEventId))) return false;
+  if (input.targetEventId && (await getShownEvent(input.targetEventId))) return false;
   if (input.targetCoordinate && (await getEventByCoordinate(input.targetCoordinate))) return false;
   return true;
 }

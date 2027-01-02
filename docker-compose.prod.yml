@@ -280,6 +280,9 @@ services:
       GATEWAY_AUTH_MODE: ${GATEWAY_AUTH_MODE:-off}
       # Hops that may set X-Forwarded-For. Empty = loopback and private ranges.
       TRUST_PROXY: ${TRUST_PROXY:-}
+      # The ranked nostr feed (docs/NOSTR_FEED.md): off | collect | serve. Only
+      # with serve does GET /feeds/nostr answer.
+      NOSTR_FEED: ${NOSTR_FEED:-off}
     volumes:
       - blobdata:/app/services/backend/blobs
     depends_on:
@@ -303,6 +306,48 @@ services:
       resources:
         limits:
           memory: 1536m
+
+  # Reads public relays and makes the ranked nostr feed (docs/NOSTR_FEED.md).
+  # The backend's image, apart from the API: what strangers' relays send must
+  # not be able to slow it. Idle while NOSTR_FEED is off.
+  feed-worker:
+    image: ghcr.io/ummilabs/thewired-backend:${BACKEND_IMAGE_TAG:-latest}
+    logging: *logging
+    # Below the container's limit, so that Node clears up before it is killed.
+    command: ["node", "--max-old-space-size=384", "dist/feedWorker.js"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-thewired}:${POSTGRES_PASSWORD:?err}@postgres:5432/${POSTGRES_DB:-thewired}
+      # It uses little of the database, and leaves the rest to the backend.
+      DB_POOL_MAX: 4
+      RELAY_URL: ws://relay:7777
+      NOSTR_FEED: ${NOSTR_FEED:-off}
+      # Empty = the built-in choices (services/backend/src/config.ts).
+      NOSTR_FEED_NOTE_RELAYS: ${NOSTR_FEED_NOTE_RELAYS:-}
+      NOSTR_FEED_ACT_RELAYS: ${NOSTR_FEED_ACT_RELAYS:-}
+      NOSTR_FEED_GRAPH_RELAYS: ${NOSTR_FEED_GRAPH_RELAYS:-}
+      NOSTR_FEED_SEEDS: ${NOSTR_FEED_SEEDS:-}
+      # Optional: a small model that labels spam and the like. Empty = none.
+      NOSTR_FEED_MODEL_KEY: ${NOSTR_FEED_MODEL_KEY:-}
+      NOSTR_FEED_MODEL_DAILY_USD: ${NOSTR_FEED_MODEL_DAILY_USD:-0.25}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # Touched twice a minute while it works.
+      test: ["CMD-SHELL", "find /tmp/nostr-feed-alive -mmin -3 | grep -q ."]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - backend
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "0.75"
 
   gateway:
     image: ghcr.io/ummilabs/thewired-gateway:${GATEWAY_IMAGE_TAG:-latest}

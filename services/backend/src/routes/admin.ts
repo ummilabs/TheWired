@@ -9,6 +9,8 @@ import {
   serializeReports,
 } from "../services/reportService.js";
 import { liftSuspension, restoreEvent } from "../services/platformModeration.js";
+import { config } from "../config.js";
+import { nostrFeedStatus } from "../services/nostrFeed/read.js";
 import { LEDGER_PAGE_MAX, listPlatformAudit, listRemovals, listSuspensions } from "../services/platformLedger.js";
 
 /**
@@ -27,6 +29,7 @@ import { LEDGER_PAGE_MAX, listPlatformAudit, listRemovals, listSuspensions } fro
  *   GET  /admin/removals                              (posts taken down now)
  *   POST /admin/tombstones/:eventId/restore { note? } (reverses remove_event / remove_music)
  *   GET  /admin/audit-log?action=a,b&target=&actor=   (every platform action on record)
+ *   GET  /admin/nostr-feed                            (how the ranked nostr feed is doing)
  *
  * The three lists take `limit` and `cursor` and answer `nextCursor`.
  */
@@ -124,6 +127,11 @@ export const adminRoutes: FastifyPluginAsync = async (server) => {
       actor: q.actor,
     });
     return { data: { entries, nextCursor: nextBefore } };
+  });
+
+  server.get("/nostr-feed", async (request, reply) => {
+    if (!requireAdmin(request, reply)) return;
+    return { data: await nostrFeedStatus(config.nostrFeed) };
   });
 
   server.post("/suspensions/:pubkey/lift", async (request, reply) => {

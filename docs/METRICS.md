@@ -161,6 +161,12 @@ one more every interval. The queue samples below work the same way.
 | `backend_notification_send_failures_total` | counter | `channel`, `reason` | Pushes refused or failed. `reason` is `subscription_gone`, `send_error`, `device_not_registered`, `ticket_error`, `request_failed`, `receipt_error` or `receipts_request_failed`. |
 | `backend_notification_rows_total` | counter | `outcome` | Queue rows a dispatcher pass settled: `sent`, `expired`, `deferred`, `retried`. |
 
+### Ranked nostr feed
+
+| Metric | Type | Labels | Meaning |
+|--------|------|--------|---------|
+| `backend_nostr_feed_last_build_timestamp_seconds` | gauge | | Unix time the newest list was finished, 0 before the first. Read from the table, because another process makes the lists. Missing while `NOSTR_FEED` is off. |
+
 ### Transcoding
 
 | Metric | Type | Labels | Meaning |
@@ -393,6 +399,16 @@ groups:
           severity: warn
         annotations:
           summary: "{{ $labels.job }} has not completed successfully for 90 minutes."
+
+      # Lists are made every 15 minutes; after six hours without a new one the
+      # ranked feed goes away (docs/NOSTR_FEED.md).
+      - alert: NostrFeedStale
+        expr: time() - max(backend_nostr_feed_last_build_timestamp_seconds) > 3600
+        for: 30m
+        labels:
+          severity: warn
+        annotations:
+          summary: The ranked nostr feed has had no new list for over an hour.
 
       - alert: TranscodeBacklog
         expr: max(backend_transcode_queue_jobs{state="waiting"}) > 20
