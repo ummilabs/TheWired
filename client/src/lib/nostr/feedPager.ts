@@ -1,10 +1,11 @@
 import { LRUCache } from "lru-cache";
 import { store } from "../../store";
-import { clearFeedMeta, setLoaded, setLoadingMore, setLoadMoreError, setRefreshing } from "../../store/slices/feedSlice";
+import { indexSpaceFeeds } from "../../store/slices/eventsSlice";
+import { clearFeedMeta, setLoaded, setLoadingMore, setLoadMoreError, setRefreshing, setWaiting } from "../../store/slices/feedSlice";
 import { FRIENDS_FEED_ID } from "../../features/friends/friendsFeedConstants";
 import type { NostrEvent, NostrFilter } from "../../types/nostr";
-import { indexFeedAnswer, processIncomingEvent } from "./eventPipeline";
-import { afterLive, afterPage, afterTop, pageOf, timesOf, type Position } from "./feedPosition";
+import { currentCopies, indexFeedAnswer, processIncomingEvent } from "./eventPipeline";
+import { afterLive, afterPage, afterTop, matches, pageOf, timesOf, type Position } from "./feedPosition";
 import { INDEXER_URL_SET, relayManager } from "./relayManager";
 import { normalizeRelayUrl } from "./relayUrl";
 import { subscriptionManager } from "./subscriptionManager";
@@ -46,6 +47,28 @@ interface Feed {
   asking: Map<string, Promise<boolean>>;
   /** Somebody clicked "Load more" when the list ended at `start`. */
   waiting?: { start: number; done: () => void };
+  /** See FeedOptions. */
+  takes?: (post: NostrEvent) => boolean;
+  /** With `takes`: the list is being put together, and no post has to wait. */
+  filling: boolean;
+  /** Posts that came in live and were not looked at yet, by relay. */
+  arrived: Map<string, NostrEvent[]>;
+}
+
+export interface FeedOptions {
+  /**
+   * For a feed without a list of authors: which posts belong in it. The pipeline
+   * files posts by author, and here nothing but the answer itself says that a
+   * post belongs. So what a relay sends for this feed, and only that, is filed
+   * in it. A post from elsewhere is not: it may be on none of these relays.
+   *
+   * Anybody can post in it at any time. What is newer than the list waits until
+   * the reader asks for it, or the list would move under their eyes. That goes
+   * for somebody who comes back to it, too.
+   */
+  takes?: (post: NostrEvent) => boolean;
+  /** The reader asks for what is new: nothing has to wait. */
+  refresh?: boolean;
 }
 
 /** One filter, and how far each relay has answered it: none before it has. */
@@ -82,6 +105,8 @@ const RECONNECT_GRACE_MS = 4_000;
 const CATCH_UP_SIZE = 200;
 /** Requests one relay gets in a row to come down to the end of the list. */
 const MAX_REQUESTS = 5;
+/** How long posts that come in live are collected before they are looked at. */
+const ARRIVALS_MS = 500;
 /** Feeds whose positions are remembered: mostly profiles that were visited. */
 const MAX_FEEDS = 200;
 
@@ -156,7 +181,8 @@ async function take(feed: Feed, url: string, asked: Asked[], events: NostrEvent[
   const genuine = await Promise.all(events.map((e) => processIncomingEvent(e, url).catch(() => undefined)));
   if (!isOpen(feed)) return false;
   const posts = events.filter((_, i) => genuine[i]);
-  indexFeedAnswer(posts, feed.key.startsWith(FRIENDS_FEED_ID));
+  indexFeedAnswer(posts, !feed.takes && feed.key.startsWith(FRIENDS_FEED_ID));
+  if (feed.takes) sortIn(feed, belonging(feed, posts));
 
   // A post we have is dated by our copy: only that one was checked.
   const { entities } = store.getState().events;
@@ -182,7 +208,75 @@ async function take(feed: Feed, url: string, asked: Asked[], events: NostrEvent[
   });
   if (tellsNothing) return false;
   settle(feed);
+  // So much was posted since that the list ends above what was in it.
+  if (feed.takes && feed.end > newestIn(feed)) file(feed, waitingIn(feed));
   return true;
+}
+
+/** Those among `posts` that belong in a feed without a list of authors. */
+function belonging(feed: Feed, posts: NostrEvent[]): string[] {
+  const filters = feed.questions.flatMap((q) => q.slots.map((s) => s.filter));
+  return currentCopies(posts)
+    .filter((e) => filters.some((f) => matches(f, e)) && feed.takes!(e))
+    .map((e) => e.id);
+}
+
+const waitingIn = (feed: Feed) => store.getState().feed.meta[feed.key]?.waiting ?? [];
+
+/** Put posts in the list of a feed without a list of authors. */
+function file(feed: Feed, ids: string[]): void {
+  if (ids.length === 0) return;
+  store.dispatch(indexSpaceFeeds(ids.map((eventId) => ({ contextId: feed.key, eventId }))));
+  const waiting = waitingIn(feed);
+  const left = waiting.filter((id) => !ids.includes(id));
+  if (left.length < waiting.length) store.dispatch(setWaiting({ contextId: feed.key, ids: left }));
+}
+
+/** When the newest post of the list was made. 0: it is empty. */
+function newestIn(feed: Feed): number {
+  const { entities, spaceFeeds } = store.getState().events;
+  return (spaceFeeds[feed.key] ?? []).reduce((newest, id) => Math.max(newest, entities[id]?.created_at ?? 0), 0);
+}
+
+/** Posts of an answer: what is newer than the list waits, unless the list is
+ *  only being put together. */
+function sortIn(feed: Feed, ids: string[]): void {
+  const newest = feed.filling ? 0 : newestIn(feed);
+  if (!newest) return file(feed, ids);
+  const { entities } = store.getState().events;
+  const isNew = (id: string) => entities[id].created_at > newest;
+  file(feed, ids.filter((id) => !isNew(id)));
+  hold(feed, ids.filter(isNew));
+}
+
+/** Let posts wait that are not in the list. The person's own show at once, and
+ *  so does any in an empty list. */
+function hold(feed: Feed, ids: string[]): void {
+  const { events, identity } = store.getState();
+  const listed = events.spaceFeeds[feed.key] ?? [];
+  const waiting = waitingIn(feed);
+  const known = new Set([...listed, ...waiting]);
+  const fresh = ids.filter((id) => !known.has(id));
+  const wait = listed.length === 0 ? [] : fresh.filter((id) => events.entities[id].pubkey !== identity.pubkey);
+  if (wait.length > 0) store.dispatch(setWaiting({ contextId: feed.key, ids: [...waiting, ...wait] }));
+  file(feed, fresh.filter((id) => !wait.includes(id)));
+}
+
+/** Look at what came in live. */
+async function takeArrivals(feed: Feed): Promise<void> {
+  const arrived = [...feed.arrived].flatMap(([url, events]) => events.map((event) => ({ url, event })));
+  feed.arrived.clear();
+  const genuine = await Promise.all(arrived.map(({ url, event }) => processIncomingEvent(event, url).catch(() => undefined)));
+  if (!isOpen(feed)) return;
+  const ids = belonging(feed, arrived.filter((_, i) => genuine[i]).map((a) => a.event));
+  // Two relays may have sent the same.
+  hold(feed, [...new Set(ids)]);
+}
+
+/** The reader wants to see what came in since. */
+export function showWaiting(key: string): void {
+  const feed = feeds.get(key);
+  if (feed) file(feed, waitingIn(feed));
 }
 
 /** Send one REQ to one relay. False if it did not answer. */
@@ -251,7 +345,7 @@ async function request(feed: Feed, url: string): Promise<boolean> {
  * ids. They bring the newest posts, now and after every reconnect, and what is
  * published from then on. Opening it again is a refresh.
  */
-export function openFeed(key: string, asked: FeedQuestion[]): string[] {
+export function openFeed(key: string, asked: FeedQuestion[], { takes, refresh }: FeedOptions = {}): string[] {
   const questions = asked.map(({ filters, relayUrls }): Feed["questions"][number] => ({
     slots: filters.map((filter) => ({ filter, positions: new Map(), unsure: new Set() })),
     relayUrls: relayUrls?.map((url) => normalizeRelayUrl(url) ?? url).filter((url) => !INDEXER_URL_SET.has(url)),
@@ -263,10 +357,13 @@ export function openFeed(key: string, asked: FeedQuestion[]): string[] {
     feed = was;
     feed.questions.forEach((q, i) => { q.relayUrls = questions[i].relayUrls; });
   } else {
-    feed = { key, questions, end: was?.end ?? 0, openUntil: was?.openUntil ?? 0, asking: new Map() };
+    feed = { key, questions, end: was?.end ?? 0, openUntil: was?.openUntil ?? 0, asking: new Map(), filling: false, arrived: new Map() };
     feeds.set(key, feed);
     store.dispatch(setLoadingMore({ contextId: key, value: false }));
   }
+  feed.takes = takes;
+  if (refresh) showWaiting(key);
+  feed.filling = refresh || newestIn(feed) === 0;
   store.dispatch(setRefreshing({ contextId: key, value: true }));
   settle(feed);
 
@@ -292,6 +389,10 @@ export function openFeed(key: string, asked: FeedQuestion[]): string[] {
         if (opening > 0) landing.push(landed);
       },
       onLive: (url, event) => {
+        if (feed.takes) {
+          if (feed.arrived.size === 0) setTimeout(() => void takeArrivals(feed), ARRIVALS_MS);
+          feed.arrived.set(url, [...(feed.arrived.get(url) ?? []), event]);
+        }
         // Not before the answer is in: that one still has to come down to the
         // newest post from before, and this is none.
         void taken.get(url)?.then(() => {
@@ -303,7 +404,14 @@ export function openFeed(key: string, asked: FeedQuestion[]): string[] {
       },
       onEOSE: () => {
         if (--opening > 0) return;
-        void Promise.all(landing).then(() => store.dispatch(setRefreshing({ contextId: key, value: false })));
+        void Promise.all(landing).then(() => {
+          store.dispatch(setRefreshing({ contextId: key, value: false }));
+          feed.filling = false;
+          // Not one relay has answered: that the list is empty says nothing.
+          if (isOpen(feed) && feed.questions.every((q) => q.slots.every((s) => s.positions.size === 0 && s.unsure.size === 0))) {
+            store.dispatch(setLoadMoreError({ contextId: key, value: noAnswer(feed.questions.flatMap(relaysOf)) }));
+          }
+        });
       },
     });
   });

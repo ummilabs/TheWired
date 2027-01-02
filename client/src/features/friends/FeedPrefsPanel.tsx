@@ -111,13 +111,13 @@ export function FeedPrefsPanel({ channelType }: { channelType: string }) {
       <div className="max-h-96 overflow-y-auto pb-3">
         <Toggle
           label="Show replies"
-          description="Include replies from people you follow"
+          description="Include replies, not only new notes"
           checked={showReplies}
           onChange={handleRepliesChange}
         />
         <Toggle
           label="Show reposts"
-          description="Include notes reposted by people you follow"
+          description="Include notes that somebody reposted"
           checked={showReposts}
           onChange={handleRepostsChange}
         />

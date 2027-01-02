@@ -19,6 +19,11 @@ import { useEngagementRange } from "../profile/engagementCollector";
 import { parseQuoteRef } from "./noteParser";
 import { useMutedBy } from "../../hooks/useMutedBy";
 import { FRIENDS_FEED_ID } from "../friends/friendsFeedConstants";
+import { FeedPlaceholder } from "../friends/FeedPlaceholder";
+import { FeedOrderPicker } from "../friends/FeedOrderPicker";
+import { FeedSourcePicker } from "../friends/FeedSourcePicker";
+import { RankedListNotice } from "../friends/RankedListNotice";
+import { NewPostsButton } from "../friends/NewPostsButton";
 import { QuotedNote } from "./notes/QuotedNote";
 import { NoteFooter } from "./notes/NoteFooter";
 import type { NostrEvent } from "../../types/nostr";
@@ -215,7 +220,10 @@ export function NotesFeed() {
   const noteIds = useAppSelector(
     isFriendsFeed ? selectFriendsFeedNoteIds : selectSpaceRootNoteIds,
   );
-  const { meta, refresh, loadMore } = useFeedPagination("notes");
+  const { key: feedKey, meta, refresh, loadMore } = useFeedPagination("notes");
+  // Each source and order of the Feed is a list of its own, with its own place.
+  // A new list in the place of an old one starts at its top.
+  const listId = !isFriendsFeed ? activeChannelId : meta.list ? `${feedKey}#${meta.list.no}` : feedKey;
   const { scrollPaddingClass } = usePlaybackBarSpacing();
 
   // A space's feed has no content of its own: it shows the public notes of its
@@ -245,9 +253,9 @@ export function NotesFeed() {
   // (not a pixel offset): cards outside the window are not measured, so pixel
   // positions mean nothing until the list has rendered there.
   const { containerRef } = useAnchoredScrollRestore({
-    key: activeChannelId,
-    read: () => readFeedScroll(activeChannelId),
-    write: (pos) => writeFeedScroll(activeChannelId, pos),
+    key: listId,
+    read: () => readFeedScroll(listId),
+    write: (pos) => writeFeedScroll(listId, pos),
     cardAttr: "data-feed-anchor",
     scrollToAnchor: (id, offset) => feedRef.current?.scrollToKey(id, offset) ?? false,
   });
@@ -258,7 +266,7 @@ export function NotesFeed() {
     },
     [containerRef],
   );
-  const savedPosition = readFeedScroll(activeChannelId);
+  const savedPosition = readFeedScroll(listId);
 
   // For Friends Feed and read-only spaces, replies/reactions live on repliers' own relays,
   // not a single host relay — use all read relays (undefined).
@@ -274,7 +282,7 @@ export function NotesFeed() {
 
   // Engagement follows the rendered range: each note is fetched once, the
   // first time it comes into the window, however far down the feed it is.
-  const reportVisible = useEngagementRange(engagementRelays, activeChannelId ?? "");
+  const reportVisible = useEngagementRange(engagementRelays, listId ?? "");
   const noteIdsRef = useRef(noteIds);
   noteIdsRef.current = noteIds;
   const handleRange = useCallback(
@@ -325,7 +333,16 @@ export function NotesFeed() {
         isRefreshing={meta.isRefreshing}
         onRefresh={refresh}
         rightSlot={isFriendsFeed ? <FeedPrefsButton channelType="notes" /> : undefined}
-      />
+      >
+        {isFriendsFeed && (
+          <>
+            <FeedSourcePicker />
+            <FeedOrderPicker />
+          </>
+        )}
+      </FeedToolbar>
+      {isFriendsFeed && <RankedListNotice list={meta.list} />}
+      {isFriendsFeed && <NewPostsButton channelType="notes" feedKey={feedKey} scroller={scrollEl} />}
       <div ref={attachScroller} className={`flex-1 overflow-y-auto p-5 ${scrollPaddingClass}`}>
         {/* One composer for the Feed and for spaces, so a draft survives
             moving between them: it is the same public note either way. */}
@@ -344,7 +361,9 @@ export function NotesFeed() {
           />
         )}
         {notes.length === 0 ? (
-          postsShowHere ? (
+          isFriendsFeed ? (
+            <FeedPlaceholder channelType="notes" meta={meta} onRefresh={refresh} onLoadMore={loadMore} />
+          ) : postsShowHere ? (
             <div className="flex flex-col items-center gap-3 py-16 text-center">
               <div>
                 <p className="text-sm font-medium text-heading">No posts here yet</p>
@@ -362,11 +381,9 @@ export function NotesFeed() {
           ) : (
             <div className="flex h-full flex-col items-center justify-center">
               <p className="text-sm text-muted">
-                {isFriendsFeed
-                  ? "No notes yet from people you follow"
-                  : sourced
-                    ? "No notes yet -- add feed sources to see content here"
-                    : "No notes yet from space members"}
+                {sourced
+                  ? "No notes yet -- add feed sources to see content here"
+                  : "No notes yet from space members"}
               </p>
               {loadMoreWhenEmpty}
             </div>
@@ -379,7 +396,7 @@ export function NotesFeed() {
               itemKey={noteKey}
               renderItem={renderNote}
               scrollParent={scrollEl}
-              listKey={activeChannelId ?? "notes"}
+              listKey={listId ?? "notes"}
               heightScope="notes"
               estimatedItemHeight={NOTE_HEIGHT_ESTIMATE}
               gap={NOTE_GAP}

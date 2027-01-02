@@ -5,7 +5,7 @@ import { buildChannelFilter, authorRequests, buildSpaceFeedFilter, splitChatFilt
 import { getChannelRoute } from "./channelRoutes";
 import { getSpaceChannelRoute } from "../../features/spaces/spaceChannelRoutes";
 import { EVENT_KINDS } from "../../types/nostr";
-import type { NostrFilter } from "../../types/nostr";
+import type { NostrEvent, NostrFilter } from "../../types/nostr";
 import type { Space, SpaceChannelRoute } from "../../types/space";
 import { isNip29Native } from "../../features/spaces/spaceType";
 import { seedNativeSpaceConfig, onNativeAdminsChanged, setNativeLayoutLoaded } from "../../features/spaces/nip29SpaceSync";
@@ -244,6 +244,7 @@ export function stopAllBgChatSubs(): void {
   spaceLayoutSubs.clear();
   clientSpaceMetaSubs.clear();
   forgetFeeds();
+  forgetRankedFeeds();
 }
 
 // On reconnect, RelayConnection.resubscribe() re-sends the bg sub's original
@@ -560,7 +561,12 @@ export function leaveAnySpace(spaceId: string): void {
 
 // ── Friends Feed ─────────────────────────────────────────────────
 
-import { FRIENDS_FEED_ID, getFriendsFeedKinds } from "../../features/friends/friendsFeedConstants";
+import { FRIENDS_FEED_ID, friendsFeedKey, getFriendsFeedKinds } from "../../features/friends/friendsFeedConstants";
+import { feedSource } from "../../features/friends/feedSources";
+import { feedOrder, shownFeedOrder } from "../../features/friends/feedOrders";
+import { checkRankedFeeds, forgetRankedFeeds, openRankedFeed, stopRankedFeed } from "../../features/friends/rankedFeed";
+import { APP_RELAY } from "./constants";
+import { hasEmbedUrls, hasMediaUrls } from "../media/mediaUrlParser";
 
 /** Limits apply per filter: a follow list this long gets a page per chunk. */
 const FEED_AUTHORS_PER_FILTER = 500;
@@ -571,41 +577,79 @@ function friendsFeedAuthors(followList: string[], me: string | null): string[] {
   return [me, ...followList];
 }
 
+/** Most notes are replies, which the Feed leaves out by default. Asked by author
+ *  they are few; of everybody's posts they are most of a page. */
+const OPEN_NOTES_PAGE_SIZE = 60;
+
+/** Which posts belong in a Feed channel that takes them from anyone. What was
+ *  posted for a space stays in that space. */
+function belongsInOpenFeed(channelType: string): (post: NostrEvent) => boolean {
+  return (post) =>
+    !post.tags.some((t) => t[0] === "h") &&
+    (channelType !== "media" ||
+      post.kind !== EVENT_KINDS.SHORT_TEXT ||
+      hasMediaUrls(post.content, post) ||
+      hasEmbedUrls(post.content));
+}
+
 /**
- * Enter the Friends Feed virtual space: subscribe to notes from the
- * user's follow list on their read relays. Entering it again is a refresh.
+ * Enter the Feed: subscribe to the posts of the source the person chose
+ * (feedSources.ts). Whatever the Feed had open is closed first, another source
+ * too. What is new since the last time waits in a feed that takes posts from
+ * anyone, unless the person asks for a `refresh`.
+ *
+ * In an order that the server makes, no relay is asked. Whether it has any is
+ * found out on the way (features/friends/rankedFeed.ts), and the Feed is opened
+ * again if that changes what it shows.
  */
-export function enterFriendsFeed(channelType: string): void {
-  const state = store.getState();
-  const followList = state.identity.followList;
-  if (followList.length === 0) return;
+export function enterFriendsFeed(channelType: string, opts: { refresh?: boolean } = {}): void {
+  openFriendsFeed(channelType, { ...opts, check: true });
+}
 
-  const channelId = `${FRIENDS_FEED_ID}:${channelType}`;
+function openFriendsFeed(channelType: string, { refresh, check }: { refresh?: boolean; check: boolean }): void {
+  closeSpaceChannelSubs(FRIENDS_FEED_ID + ":");
+  stopRankedFeed();
 
-  // Close any existing Friends Feed subscription
-  closeSpaceChannelSubs(channelId);
-
+  const { identity, feedPrefs } = store.getState();
   const route = getSpaceChannelRoute(channelType);
   if (!route) return;
-  const kinds = getFriendsFeedKinds(channelType, state.feedPrefs.showReposts) ?? route.kinds;
 
+  // The server has just answered, so it is not asked again.
+  const reopen = () => openFriendsFeed(channelType, { check: false });
+  const { id: order, query } = feedOrder(shownFeedOrder(store.getState(), channelType));
+  if (query) {
+    void openRankedFeed(friendsFeedKey(channelType, feedPrefs.source, order), { id: order, query }, !!refresh, reopen);
+    return;
+  }
+  if (check && channelType === "notes" && feedPrefs.source === "everything") void checkRankedFeeds(reopen);
+
+  const kinds = getFriendsFeedKinds(channelType, feedPrefs.showReposts) ?? route.kinds;
+  const source = feedSource(feedPrefs.source);
+  const key = friendsFeedKey(channelType, source.id);
+  // Without relay URLs: all of the person's read relays.
+  const relayUrls = source.relays === "app" ? [APP_RELAY] : undefined;
+
+  if (source.authors === "anyone") {
+    const pageSize = channelType === "notes" ? OPEN_NOTES_PAGE_SIZE : route.pageSize;
+    const { authors: _anyone, ...filter } = feedFilter(channelType, [], kinds, pageSize);
+    trackChannelSubs(key, openFeed(key, [{ filters: [filter], relayUrls }], { takes: belongsInOpenFeed(channelType), refresh }));
+    return;
+  }
+
+  if (identity.followList.length === 0) return;
   // Chunked into ≤500-author filters so large follow lists aren't truncated
-  const authors = friendsFeedAuthors(followList, state.identity.pubkey);
+  const authors = friendsFeedAuthors(identity.followList, identity.pubkey);
   const requests = authorRequests(feedFilter(channelType, authors, kinds, route.pageSize), FEED_AUTHORS_PER_FILTER);
-
-  // No relay URLs: all read relays (follow list authors publish to their own relays)
-  trackChannelSubs(channelId, openFeed(channelId, requests.map((filters) => ({ filters }))));
+  trackChannelSubs(key, openFeed(key, requests.map((filters) => ({ filters, relayUrls }))));
 }
 
 /** Switch channel within the Friends Feed */
 export function switchFriendsFeedChannel(channelType: string): void {
-  // Close the previous Friends Feed channel sub(s) (#38 twin) before enterFriendsFeed
-  // opens the new one. Reads from Redux, not the caller-mutated activeChannelId.
-  closeSpaceChannelSubs(FRIENDS_FEED_ID + ":");
   enterFriendsFeed(channelType);
 }
 
 /** Leave the Friends Feed: close all subscriptions */
 export function leaveFriendsFeed(): void {
   closeSpaceChannelSubs(FRIENDS_FEED_ID + ":");
+  stopRankedFeed();
 }

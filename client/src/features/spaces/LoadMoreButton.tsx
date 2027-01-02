@@ -12,6 +12,7 @@ interface LoadMoreButtonProps {
 const ERROR_TEXT: Record<LoadMoreError, string> = {
   unreachable: "Couldn't reach a relay to load more.",
   timeout: "The relays took too long to answer.",
+  server: "Couldn't reach the server to load more.",
 };
 
 const BUTTON_CLASS =

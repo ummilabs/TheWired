@@ -56,7 +56,7 @@ function makeState({
       longform: {},
     },
     identity: { muteList },
-    feedPrefs: { showReplies, showReposts, hiddenPubkeys },
+    feedPrefs: { source: "following", showReplies, showReposts, hiddenPubkeys },
     feed: { meta: {} },
   } as unknown as RootState;
 }

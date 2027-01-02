@@ -1,5 +1,6 @@
 import { useEffect, type MouseEvent, type ReactNode } from "react";
 import { EyeOff } from "lucide-react";
+import { useAppSelector } from "@/store/hooks";
 import { useAppSetting } from "@/features/settings/useAppSetting";
 import { useRetainedState } from "@/hooks/useRetainedState";
 import { contentWarningOf, warningLabel } from "@/lib/content/contentWarning";
@@ -18,16 +19,17 @@ interface ContentWarningProps {
 }
 
 /**
- * Covers an event tagged with a content warning (NIP-36) until the reader
- * reveals it. Everything that shows the event's text or media goes inside:
- * while covered the children are not mounted, so nothing in them is fetched,
- * decoded or played. Work a parent does on the event's media (a preload)
+ * Covers an event tagged with a content warning (NIP-36), or found to need one
+ * by the server (feedSlice), until the reader reveals it. Everything that shows
+ * the event's text or media goes inside: while covered the children are not
+ * mounted, so nothing in them is fetched, decoded or played. Work a parent does on the event's media (a preload)
  * belongs inside too.
  *
  * The choice is kept while the row is scrolled out of a virtual list.
  */
 export function ContentWarning({ event, shape = "line", whileCovered, children }: ContentWarningProps) {
-  const reason = contentWarningOf(event);
+  const found = useAppSelector((s) => !!s.feed.sensitive[event.id]);
+  const reason = contentWarningOf(event) ?? (found ? "" : null);
   if (reason === null) return <>{children}</>;
   return (
     <Cover id={event.id} reason={reason} shape={shape} whileCovered={whileCovered}>

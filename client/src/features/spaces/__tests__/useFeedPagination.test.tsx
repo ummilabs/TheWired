@@ -55,6 +55,6 @@ describe("a feed that nothing has opened yet", () => {
     notesPanel();
     vi.mocked(enterFriendsFeed).mockClear();
     act(() => { store.dispatch(setFollowList({ follows: ["pk"], createdAt: 1 })); });
-    expect(vi.mocked(enterFriendsFeed).mock.calls).toEqual([["notes"]]);
+    expect(vi.mocked(enterFriendsFeed).mock.calls).toEqual([["notes", { refresh: true }]]);
   });
 });
