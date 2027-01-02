@@ -7,7 +7,7 @@
 use sqlx::PgPool;
 use std::collections::HashSet;
 
-use crate::nostr::moderation_gate::KIND_MOD_DELETE;
+use crate::nostr::moderation_gate::{KEPT_WHILE_SUSPENDED, KIND_MOD_DELETE, MOD_ACTIONS};
 
 /// What the operator has said about an event / its author.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -17,7 +17,8 @@ pub struct ModerationState {
     /// The operator is putting this removed event back right now: the backend
     /// clears the tombstone and publishes the kept copy at once.
     pub put_back: bool,
-    /// The author is suspended: writes refused (except kinds 5 / 62).
+    /// The author is suspended: writes refused (except kinds 5 / 62), and what
+    /// it posted before is served only to itself.
     pub suspended: bool,
     /// The author is shadowed: writes accepted and stored, served only to
     /// the author (migration 008).
@@ -69,15 +70,18 @@ pub async fn shadowed_pubkeys(pool: &PgPool) -> anyhow::Result<HashSet<String>> 
     Ok(rows.into_iter().map(|(pk,)| pk).collect())
 }
 
-/// SQL predicate (no binds) that hides shadowed authors' rows from every
-/// reader but the author (`moderation_gate::hidden_by_shadow` in SQL).
-/// `pk_expr` is the SQL expression for the reader's pubkey, or None for an
-/// anonymous connection. Shared by the stored-query path and NIP-50 search so
-/// the two cannot drift.
-pub fn pg_not_shadowed_predicate(pk_expr: Option<&str>) -> String {
+/// SQL predicate (no binds) that hides the rows of shadowed and suspended
+/// authors from every reader but the author (`moderation_gate::hidden_by_shadow`
+/// and `hidden_by_suspension` in SQL). `pk_expr` is the SQL expression for the
+/// reader's pubkey, or None for an anonymous connection. Shared by the
+/// stored-query path and NIP-50 search so the two cannot drift.
+pub fn pg_not_hidden_predicate(pk_expr: Option<&str>) -> String {
     let own = pk_expr.map(|pk| format!("pubkey = {pk} OR ")).unwrap_or_default();
+    let kept = KEPT_WHILE_SUSPENDED.map(|k| k.to_string()).join(", ");
+    let (first, last) = (MOD_ACTIONS.start(), MOD_ACTIONS.end());
     format!(
         "({own}kind = {KIND_MOD_DELETE} OR NOT EXISTS (SELECT 1 FROM relay.suspended_pubkeys s \
-         WHERE s.pubkey = relay.events.pubkey AND s.lifted_at IS NULL AND s.mode = 'shadowed'))"
+         WHERE s.pubkey = relay.events.pubkey AND s.lifted_at IS NULL AND (s.mode = 'shadowed' \
+         OR (relay.events.kind NOT IN ({kept}) AND relay.events.kind NOT BETWEEN {first} AND {last}))))"
     )
 }

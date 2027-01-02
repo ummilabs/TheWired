@@ -302,6 +302,55 @@ async fn a_tombstoned_event_is_never_stored_again_until_restored() {
     assert_eq!(publish(&state, &tx, &mut conn, &note).await[2], true);
 }
 
+/// What a suspended account posted before is served to nobody else, by query,
+/// by id, by search or as a count, and is back for everyone once the
+/// suspension is lifted. What others need from it stays readable.
+#[tokio::test]
+async fn a_suspension_hides_what_the_account_posted_before() {
+    let pool = match setup_test_pool().await { Ok(p) => p, Err(e) => { eprintln!("skip: {e}"); return; } };
+    let (state, tx) = make_app_state_with(pool.clone(), |_| {});
+    let (mallory, carol) = (TestIdentity::from_seed(31), TestIdentity::from_seed(32));
+    let mut as_mallory = Conn::new(Some(&mallory.pubkey));
+
+    let note = sign_event(&mallory, 1, vec![], "narwhal parade", now() - 50);
+    let profile = sign_event(&mallory, 0, vec![], r#"{"name":"mallory"}"#, now() - 50);
+    let gone = sign_event(&mallory, 1, vec![], "typo", now() - 60);
+    let deletion = sign_event(&mallory, 5, vec![vec!["e".into(), gone.id.clone()]], "", now() - 40);
+    let mailbox = sign_event(&mallory, 10050, vec![vec!["relay".into(), "wss://example.com".into()]], "", now() - 50);
+    for ev in [&note, &profile, &gone, &deletion, &mailbox] {
+        assert_eq!(publish(&state, &tx, &mut as_mallory, ev).await[2], true);
+    }
+    let everything = format!(r#"["REQ","q",{{"authors":["{}"]}}]"#, mallory.pubkey);
+    let by_id = format!(r#"["REQ","q",{{"ids":["{}"]}}]"#, note.id);
+    let search = r#"["REQ","q",{"kinds":[1],"search":"narwhal"}]"#.to_string();
+    let sorted = |mut ids: Vec<String>| { ids.sort(); ids };
+    let all = sorted(vec![note.id.clone(), profile.id.clone(), deletion.id.clone(), mailbox.id.clone()]);
+
+    let mut anon = Conn::new(None);
+    let mut as_carol = Conn::new(Some(&carol.pubkey));
+    assert_eq!(sorted(event_ids(&anon.send(&state, &tx, &everything).await)), all);
+
+    suspend(&pool, &mallory.pubkey).await;
+    for who in [&mut anon, &mut as_carol] {
+        assert_eq!(
+            sorted(event_ids(&who.send(&state, &tx, &everything).await)),
+            sorted(vec![deletion.id.clone(), mailbox.id.clone()])
+        );
+        assert!(event_ids(&who.send(&state, &tx, &by_id).await).is_empty());
+        assert!(event_ids(&who.send(&state, &tx, &search).await).is_empty());
+    }
+    // The account still reads its own.
+    assert_eq!(sorted(event_ids(&as_mallory.send(&state, &tx, &everything).await)), all);
+    assert_eq!(event_ids(&as_mallory.send(&state, &tx, &search).await), vec![note.id.clone()]);
+
+    sqlx::query("UPDATE relay.suspended_pubkeys SET lifted_at = NOW(), lifted_by = 'admin' WHERE pubkey = $1")
+        .bind(&mallory.pubkey)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sorted(event_ids(&anon.send(&state, &tx, &everything).await)), all);
+}
+
 /// Migration 008: a *shadowed* account keeps publishing (normal OK, event
 /// stored, it reads its own posts back) but nobody else is served them —
 /// not by stored query, not by NIP-50 search, not live.
