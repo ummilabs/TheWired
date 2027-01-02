@@ -39,10 +39,4 @@ export const SOOT_PACK: readonly PackEmoji[] = [
   { code: "soot_burn", label: "fire", sha: "faf900c298e51a236b283788d8ce3635f396cfe05d848a444deeab654a2726dd", earlier: [], src: "/emoji/soot/burn.png", motion: "/emoji/soot/motion/burn.webp" },
   { code: "soot_heart", label: "black heart", sha: "d207ade329391a9232c1eaf948232f7c5ef9e5a0b4b9aedef5dbdf3b797ba2e8", earlier: [], src: "/emoji/soot/heart.png", motion: "/emoji/soot/motion/heart.webp" },
   { code: "soot_paw", label: "paw up", sha: "a2cb43e349589621b6bf2cb839c452bf7f700c843cb19ba8843720cfc928a755", earlier: [], src: "/emoji/soot/paw.png", motion: "/emoji/soot/motion/paw.webp" },
-  { code: "soot_ostrich", label: "ostrich", sha: "5f347bd6f27abcc5cf47ea0b25b4e854f2af1e8c29617f6c947f8de7564860cd", earlier: [], src: "/emoji/soot/ostrich.png", motion: "/emoji/soot/motion/ostrich.webp" },
-  { code: "soot_ostrich_side_eye", label: "ostrich side eye", sha: "6a393c828c136b02aca0858d1fddf2221a79ce9b9d7100198f668dd29c69f725", earlier: [], src: "/emoji/soot/ostrich_side_eye.png" },
-  { code: "soot_ostrich_run", label: "ostrich running", sha: "c4bb55199a35ba2368d5f8273830b8694057df74a15da985ee00fc9e326088b4", earlier: [], src: "/emoji/soot/ostrich_run.png", motion: "/emoji/soot/motion/ostrich_run.webp" },
-  { code: "soot_ostrich_hide", label: "head in the sand", sha: "b81c0cec2a25e86874ea669f54c1f9f0f751c28c4789a528bec87a3b96271682", earlier: [], src: "/emoji/soot/ostrich_hide.png" },
-  { code: "soot_ostrich_zap", label: "zapped ostrich", sha: "ab6929b30af5c34e57f1be13c10e31ae042f3e1780a55196548e69188e8aade6", earlier: [], src: "/emoji/soot/ostrich_zap.png" },
-  { code: "soot_ostrich_egg", label: "ostrich in an egg", sha: "17b641969723310ef47bc02ecc162c8e63d7a17c17d152b4f982f578d2d71f28", earlier: [], src: "/emoji/soot/ostrich_egg.png", motion: "/emoji/soot/motion/ostrich_egg.webp" },
 ];
