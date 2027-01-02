@@ -63,6 +63,10 @@ serde_yaml_ng = "0.10"
 # Managed AI engine (llm.rs): total memory + free disk space for the
 # "will it run / will it fit" checks, and reaping a leftover engine process.
 sysinfo = { version = "0.36.1", default-features = false, features = ["system", "disk"] }
+# On-device translation (translate.rs): its files are served as zstd, and the
+# reader's languages are the system's. WebKit names only the first of them.
+ruzstd = "0.9"
+sys-locale = "0.3"
 # Starting the app again brings back the running copy's window (it may be
 # closed to the background) instead of failing on the fixed asset port.
 tauri-plugin-single-instance = "2"

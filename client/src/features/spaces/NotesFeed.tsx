@@ -4,7 +4,7 @@ import { useAppSelector } from "../../store/hooks";
 import { usePlaybackBarSpacing } from "../../hooks/usePlaybackBarSpacing";
 import { selectSpaceRootNotes, selectSpaceRootNoteIds, selectActiveSpace } from "./spaceSelectors";
 import { Avatar } from "../../components/ui/Avatar";
-import { RichContent } from "../../components/content/RichContent";
+import { PostText } from "@/features/translate/PostText";
 import { useProfile } from "../profile/useProfile";
 import { useUserPopover } from "../profile/UserPopoverContext";
 import { useMusicNote } from "../../lib/media/useNoteMedia";
@@ -89,14 +89,13 @@ const NoteCard = memo(function NoteCard({ event }: { event: NostrEvent }) {
 
       <ContentWarning event={event}>
         {cleanText && (
-          <div className="text-sm leading-relaxed text-body">
-            <RichContent
-              content={cleanText}
-              event={event}
-              onMentionClick={openUserPopover}
-              suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
-            />
-          </div>
+          <PostText
+            className="text-sm leading-relaxed text-body"
+            content={cleanText}
+            event={event}
+            onMentionClick={openUserPopover}
+            suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
+          />
         )}
 
         {quoteRef && (

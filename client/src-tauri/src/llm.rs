@@ -181,7 +181,7 @@ fn free_on_mount(path: &Path, mounts: &[(PathBuf, u64)]) -> Option<u64> {
         .map(|(_, free)| *free)
 }
 
-fn free_disk_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn free_disk_bytes(path: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let mounts: Vec<(PathBuf, u64)> = disks
         .iter()
@@ -567,7 +567,7 @@ fn local_client() -> Result<reqwest::Client, LlmError> {
         .map_err(|e| LlmError::new(ErrorCode::Io, format!("http client: {e}")))
 }
 
-fn download_client() -> Result<reqwest::Client, LlmError> {
+pub(crate) fn download_client() -> Result<reqwest::Client, LlmError> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(60))

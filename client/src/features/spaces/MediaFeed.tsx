@@ -16,7 +16,7 @@ import { useZap } from "../wallet/WalletProvider";
 import { parseVideoEvent, selectVideoSource } from "../media/imetaParser";
 import { orientationFromDimString } from "../../components/media";
 import { Avatar } from "../../components/ui/Avatar";
-import { RichContent } from "../../components/content/RichContent";
+import { PostText } from "@/features/translate/PostText";
 import { useProfile } from "../profile/useProfile";
 import { extractMediaUrls, stripMediaUrls } from "../../lib/media/mediaUrlParser";
 import { tokenizeEventMediaUrl } from "../../lib/media/eventMedia";
@@ -608,8 +608,8 @@ function ExpandedEmbedView({
         {text && (
           <div className="mt-4 w-full max-w-3xl rounded-lg border border-border bg-surface p-4">
             <AuthorBadge pubkey={item.event.pubkey} />
-            <div className="mt-2 text-sm leading-relaxed text-body">
-              <RichContent content={text} event={item.event} />
+            <div className="mt-2">
+              <PostText className="text-sm leading-relaxed text-body" content={text} event={item.event} />
             </div>
           </div>
         )}
@@ -700,8 +700,8 @@ function ExpandedVideoView({
       {text && (
         <div className="mt-4 w-full max-w-4xl rounded-lg border border-border bg-surface p-4 light:bg-card">
           <AuthorBadge pubkey={item.event.pubkey} />
-          <div className="mt-2 text-sm leading-relaxed text-body">
-            <RichContent content={text} event={item.event} />
+          <div className="mt-2">
+            <PostText className="text-sm leading-relaxed text-body" content={text} event={item.event} />
           </div>
         </div>
       )}
@@ -747,9 +747,7 @@ function ExpandedImageView({
       </div>
       {text && (
         <div className="border-t border-border px-4 py-3">
-          <div className="text-sm text-soft">
-            <RichContent content={text} event={item.event} />
-          </div>
+          <PostText className="text-sm text-soft" content={text} event={item.event} />
         </div>
       )}
     </div>

@@ -23,6 +23,7 @@
 13. [Phasing Strategy](#13-phasing-strategy)
 14. [Decentralized and Self-Hosted Spaces](#14-decentralized-and-self-hosted-spaces)
 15. [AI Engine](#15-ai-engine)
+16. [Translation (Desktop)](#16-translation-desktop)
 
 ---
 
@@ -1669,6 +1670,10 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 - `AIMarkdown` scheme-allowlists URLs (`safeUrl`), no `rehype-raw`/raw HTML; inline HTML is a strict attribute-free tag allowlist (`remarkInlineTags`).
 
 ---
+
+## 16. Translation (Desktop)
+
+Public posts are translated on the reader's computer with the engine Firefox uses. The webview runs it as WASM in a worker; `src-tauri/src/translate.rs` downloads the engine and one model per language against a pinned catalogue, once the reader agrees. See [docs/TRANSLATION.md](./docs/TRANSLATION.md).
 
 ## Critical First Files
 

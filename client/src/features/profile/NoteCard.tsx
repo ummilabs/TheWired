@@ -3,6 +3,7 @@ import { ChevronUp, ChevronDown, Image as ImageIcon, CornerUpLeft, MoreHorizonta
 import { Avatar } from "../../components/ui/Avatar";
 import { TimeAgo } from "../../components/ui/TimeAgo";
 import { RichContent } from "../../components/content/RichContent";
+import { PostText } from "@/features/translate/PostText";
 import { MusicEmbedCard } from "../../components/content/MusicEmbedCard";
 import { EmbedDepthContext } from "../../components/content/embedDepth";
 import { MusicPostMedia } from "../../components/content/MusicPostMedia";
@@ -343,14 +344,13 @@ function NoteCardInner({
         {event.kind === EVENT_KINDS.POLL ? (
           <PollCard event={event} variant="feed" />
         ) : cleanedContent ? (
-          <div className="text-sm leading-relaxed text-body">
-            <RichContent
-              content={cleanedContent}
-              event={event}
-              onMentionClick={openMention}
-              suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
-            />
-          </div>
+          <PostText
+            className="text-sm leading-relaxed text-body"
+            content={cleanedContent}
+            event={event}
+            onMentionClick={openMention}
+            suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
+          />
         ) : null}
         {mentionPopover && (
           <UserPopoverCard
