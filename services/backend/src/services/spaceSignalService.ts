@@ -44,6 +44,7 @@ export type SpaceChange =
   | "members" // roster or a member's roles
   | "moderation" // bans / mutes
   | "feed" // curated feed-source pubkeys
+  | "emoji" // the space's own emoji
   | "deleted";
 
 export const SPACE_CHANGE_KINDS: readonly SpaceChange[] = [
@@ -53,6 +54,7 @@ export const SPACE_CHANGE_KINDS: readonly SpaceChange[] = [
   "members",
   "moderation",
   "feed",
+  "emoji",
   "deleted",
 ];
 

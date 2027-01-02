@@ -8,6 +8,7 @@ import { blossomRoutes } from "./routes/blossom.js";
 import { healthRoutes } from "./routes/health.js";
 import { spacesRoutes } from "./routes/spaces.js";
 import { spaceRelaysRoutes } from "./routes/spaceRelays.js";
+import { spaceEmojiRoutes } from "./routes/spaceEmoji.js";
 import { relayTunnelRoutes } from "./routes/relayTunnels.js";
 import { invitesRoutes } from "./routes/invites.js";
 import { membersRoutes } from "./routes/members.js";
@@ -119,6 +120,7 @@ export async function createServer() {
   await server.register(healthRoutes);
   await server.register(spacesRoutes, { prefix: "/spaces" });
   await server.register(spaceRelaysRoutes, { prefix: "/spaces" });
+  await server.register(spaceEmojiRoutes, { prefix: "/spaces" });
   await server.register(relayTunnelRoutes, { prefix: "/relays" });
   await server.register(invitesRoutes, { prefix: "/invites" });
   await server.register(membersRoutes, { prefix: "/spaces" });
