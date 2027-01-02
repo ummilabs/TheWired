@@ -15,8 +15,9 @@ const reducer = feedPrefsSlice.reducer;
 const initial = reducer(undefined, { type: "@@INIT" });
 
 describe("feedPrefsSlice", () => {
-  it("defaults to replies/reposts off and no hidden accounts", () => {
+  it("defaults to the people followed, replies/reposts off and no hidden accounts", () => {
     expect(initial).toEqual({
+      source: "following",
       showReplies: false,
       showReposts: false,
       hiddenPubkeys: [],
@@ -25,6 +26,7 @@ describe("feedPrefsSlice", () => {
 
   it("setFeedPrefs replaces the whole state (hydration)", () => {
     const hydrated: FeedPrefs = {
+      source: "wired",
       showReplies: true,
       showReposts: true,
       hiddenPubkeys: ["pk-1"],
@@ -40,6 +42,7 @@ describe("feedPrefsSlice", () => {
     expect(state.showReposts).toBe(true);
     state = reducer(state, setShowReplies(false));
     expect(state).toEqual({
+      source: "following",
       showReplies: false,
       showReposts: true,
       hiddenPubkeys: [],

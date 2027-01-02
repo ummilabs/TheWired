@@ -80,6 +80,11 @@ export class ScriptedRelay {
     }
   }
 
+  /** Whether the client still has this subscription open. */
+  listening(subId: string): boolean {
+    return [...this.sockets].some((socket) => socket.subs.has(subId));
+  }
+
   /** Every connection to it breaks. The client dials again by itself. */
   hangUp(): void {
     for (const socket of [...this.sockets]) socket.drop();

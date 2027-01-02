@@ -12,6 +12,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useClickOutside } from "../../hooks/useClickOutside";
 import { focusableWithin, useEscapeLayer } from "./layer";
@@ -23,6 +24,8 @@ interface PopoverMenuProps {
   position?: "above" | "below";
   /** When provided, renders via portal with fixed positioning anchored to this element */
   anchorRef?: RefObject<HTMLElement | null>;
+  /** With `anchorRef`: the edge of the anchor the popup lines up with. */
+  align?: "start" | "end";
   /** Accessible name for the popup (e.g. "Message actions"). */
   label?: string;
 }
@@ -31,7 +34,7 @@ interface PopoverMenuProps {
 const MenuRoleContext = createContext(false);
 
 /**
- * A popup made of nothing but PopoverMenuItem / PopoverMenuSeparator is an
+ * A popup made of nothing but menu items and PopoverMenuSeparator is an
  * ARIA menu. Anything else (a slider, a text field, a custom list) is left as
  * a plain container: `role="menu"` forbids those children.
  */
@@ -41,7 +44,7 @@ function isItemsOnly(children: ReactNode): boolean {
     Children.toArray(nodes).every((child) => {
       if (!isValidElement(child)) return false;
       if (child.type === Fragment) return walk((child.props as { children?: ReactNode }).children);
-      if (child.type === PopoverMenuItem) {
+      if (child.type === PopoverMenuItem || child.type === PopoverMenuRadioItem) {
         items += 1;
         return true;
       }
@@ -50,7 +53,7 @@ function isItemsOnly(children: ReactNode): boolean {
   return walk(children) && items > 0;
 }
 
-export function PopoverMenu({ open, onClose, children, position = "above", anchorRef, label }: PopoverMenuProps) {
+export function PopoverMenu({ open, onClose, children, position = "above", anchorRef, align = "end", label }: PopoverMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [coords, setCoords] = useState<React.CSSProperties>({});
   const usePortal = !!anchorRef;
@@ -140,13 +143,13 @@ export function PopoverMenu({ open, onClose, children, position = "above", ancho
 
     // Anchor right edge to the anchor's right edge
     const rightOffset = window.innerWidth - rect.right;
-    if (rightOffset + 160 > window.innerWidth) {
+    if (align === "start" || rightOffset + 160 > window.innerWidth) {
       style.left = rect.left;
     } else {
       style.right = rightOffset;
     }
     setCoords(style);
-  }, [open, usePortal, anchorRef, position]);
+  }, [open, usePortal, anchorRef, position, align]);
 
   // Close on scroll when using portal (the fixed position goes stale) — but NOT
   // when the user is scrolling WITHIN the menu itself (e.g. a long, scrollable
@@ -233,6 +236,38 @@ export function PopoverMenuItem({
     >
       {icon}
       {label}
+    </button>
+  );
+}
+
+interface PopoverMenuRadioItemProps {
+  icon?: ReactNode;
+  label: string;
+  description?: string;
+  checked: boolean;
+  onClick: () => void;
+}
+
+/** One of several choices, of which exactly one is on. */
+export function PopoverMenuRadioItem({ icon, label, description, checked, onClick }: PopoverMenuRadioItemProps) {
+  const inMenu = useContext(MenuRoleContext);
+  return (
+    <button
+      type="button"
+      role={inMenu ? "menuitemradio" : "radio"}
+      aria-checked={checked}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      className="mx-1 flex w-[calc(100%-0.5rem)] items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-body transition-colors hover:bg-surface-hover hover:text-heading"
+    >
+      <span className={checked ? "text-primary-soft" : "text-muted"}>{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className={cn("block", checked && "font-medium text-heading")}>{label}</span>
+        {description && <span className="block text-xs text-muted">{description}</span>}
+      </span>
+      <Check size={14} className={cn("shrink-0 text-primary-soft", !checked && "invisible")} />
     </button>
   );
 }

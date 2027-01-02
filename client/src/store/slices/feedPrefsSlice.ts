@@ -1,20 +1,23 @@
 import { createSelector, createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import type { RootState } from "../index";
+import { DEFAULT_FEED_SOURCE, type FeedSourceId } from "../../features/friends/feedSources";
 
 /**
- * Per-account preferences for the Feed (the follow-list virtual space).
+ * Per-account preferences for the Feed.
  * Persisted via `userStateStore` ("feed_prefs") — see feedPrefsPersistence.ts.
  * `hiddenPubkeys` is a local-only hide list: accounts hidden from the Feed on
  * this device without publishing anything (unlike the NIP-51 mute list).
  */
 
 export interface FeedPrefs {
+  source: FeedSourceId;
   showReplies: boolean;
   showReposts: boolean;
   hiddenPubkeys: string[];
 }
 
 const initialState: FeedPrefs = {
+  source: DEFAULT_FEED_SOURCE,
   showReplies: false,
   showReposts: false,
   hiddenPubkeys: [],
@@ -27,6 +30,9 @@ export const feedPrefsSlice = createSlice({
     /** Replace the whole prefs object (hydration from IndexedDB at login). */
     setFeedPrefs(_state, action: PayloadAction<FeedPrefs>) {
       return action.payload;
+    },
+    setFeedSource(state, action: PayloadAction<FeedSourceId>) {
+      state.source = action.payload;
     },
     setShowReplies(state, action: PayloadAction<boolean>) {
       state.showReplies = action.payload;
@@ -49,12 +55,14 @@ export const feedPrefsSlice = createSlice({
 
 export const {
   setFeedPrefs,
+  setFeedSource,
   setShowReplies,
   setShowReposts,
   hideAccount,
   unhideAccount,
 } = feedPrefsSlice.actions;
 
+export const selectFeedSource = (state: RootState) => state.feedPrefs.source;
 export const selectShowReplies = (state: RootState) =>
   state.feedPrefs.showReplies;
 export const selectShowReposts = (state: RootState) =>

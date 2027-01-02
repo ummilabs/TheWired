@@ -15,6 +15,9 @@ export interface FeedMeta {
    *  relay, `timeout` = it was sent and no relay answered in time. Cleared when
    *  the next attempt starts, or when the list goes on after all. */
   loadMoreError?: LoadMoreError | null;
+  /** Posts newer than the list, in a feed that does not put them in by itself:
+   *  the reader is told, and asks for them. */
+  waiting?: string[];
 }
 
 export type LoadMoreError = "unreachable" | "timeout";
@@ -81,6 +84,10 @@ export const feedSlice = createSlice({
       meta.hasMore = hasMore;
     },
 
+    setWaiting(state, action: PayloadAction<{ contextId: string; ids: string[] }>) {
+      ensureMeta(state, action.payload.contextId).waiting = action.payload.ids;
+    },
+
     clearFeedMeta(state, action: PayloadAction<string>) {
       delete state.meta[action.payload];
     },
@@ -92,5 +99,6 @@ export const {
   setLoadingMore,
   setLoadMoreError,
   setLoaded,
+  setWaiting,
   clearFeedMeta,
 } = feedSlice.actions;

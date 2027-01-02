@@ -2,7 +2,7 @@ import { useCallback, useEffect } from "react";
 import { useAppSelector } from "../../store/hooks";
 import { enterFriendsFeed, switchSpaceChannel } from "../../lib/nostr/groupSubscriptions";
 import { loadMoreOf } from "../../lib/nostr/feedPager";
-import { selectActiveChannelType, selectActiveSpace } from "./spaceSelectors";
+import { selectActiveChannelType, selectActiveSpace, selectFeedKey } from "./spaceSelectors";
 import { FRIENDS_FEED_ID } from "../friends/friendsFeedConstants";
 import type { FeedMeta } from "../../store/slices/feedSlice";
 
@@ -23,14 +23,14 @@ export function useFeedPagination(channelType: string, channelId?: string) {
   const activeSpace = useAppSelector(selectActiveSpace);
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const isFriendsFeed = activeSpaceId === FRIENDS_FEED_ID;
-  const key = `${activeSpaceId}:${channelType}`;
+  const key = useAppSelector(selectFeedKey(channelType));
   const meta = useAppSelector((s) => s.feed.meta[key]);
   const follows = useAppSelector((s) => s.identity.followList.length);
   const onScreen = useAppSelector((s) => selectActiveChannelType(s) === channelType);
 
   // Opening a feed again asks for the newest posts and keeps what is loaded.
   const refresh = useCallback(() => {
-    if (isFriendsFeed) enterFriendsFeed(channelType);
+    if (isFriendsFeed) enterFriendsFeed(channelType, { refresh: true });
     else if (activeSpace) switchSpaceChannel(activeSpace, channelType, channelId);
   }, [activeSpace, isFriendsFeed, channelType, channelId]);
 
@@ -39,9 +39,9 @@ export function useFeedPagination(channelType: string, channelId?: string) {
     // Panels stay mounted while another channel is on screen, in the next space
     // too. Opening their feed there would close that channel.
     if (onScreen && !isOpen) refresh();
-  }, [onScreen, isOpen, refresh, follows]);
+  }, [onScreen, isOpen, refresh, follows, key]);
 
   const loadMore = useCallback(() => void loadMoreOf(key), [key]);
 
-  return { meta: meta ?? NOT_OPEN, refresh, loadMore };
+  return { key, meta: meta ?? NOT_OPEN, refresh, loadMore };
 }
