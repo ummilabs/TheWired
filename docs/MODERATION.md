@@ -352,27 +352,36 @@ or its posts.
 ### What apps show from other relays
 
 An app also reads relays this server doesn't run, where copies of a removed post
-and everything of a suspended account stay up. `GET /moderation/hidden` says what to
-leave out, wherever it came from:
+and everything of a suspended account stay up. It finds out what to leave out,
+wherever it came from, in two steps:
 
 ```
-{ version, accounts: [hash], posts: [hash], addresses: [[hash, until]] }
-{ version, unchanged: true }        with ?have=<version> while it is still that one
+GET  /moderation/hidden             { version, bits, slots: [number] }
+     ?have=<version>                { version, unchanged: true } while it is still that one
+POST /moderation/hidden/check       { hashes: [hash] }, 20 at most
+                                    { version, hidden: [[hash, until | null]] }
 ```
 
 A hash is the first 16 hex digits of the SHA-256 of `moderation/1/account:<pubkey>`,
-`moderation/1/post:<event id>` or `moderation/1/address:<kind>:<pubkey>:<d>`. The
-version at an address is hidden when it is dated `until` or earlier: a release its
-author publishes anew is not.
+`moderation/1/post:<event id>` or `moderation/1/address:<kind>:<pubkey>:<d>`. Its
+slot is the number its first `bits` bits make. A hash whose slot isn't in `slots` is
+not hidden, and nobody has to ask. There are 64 slots or more to each entry, so
+that settles all but one in 64 at most. The app asks about the others, and is told
+which of them are hidden. The version at an address is hidden when it is dated
+`until` or earlier: a release its author publishes anew is not.
 
-- The same answer for everyone, without signing in, so nobody has to say what they
-  are looking at.
-- Hashes, so that it isn't a directory of suspended people or of illegal posts. An
-  app can only compare it with something it already has.
-- Suspended and shadowed accounts are one list, without saying which is which. An
-  app leaves its own account out of it. Someone who looks for their own hash finds
-  out no more than by reading this relay signed out, where their posts are missing.
-- An app keeps the last list it got. An answer that isn't a list changes nothing.
+- The list itself is not given out. Keys and event ids are public: even a list of
+  hashes could be matched against everything on the other relays, and would then be
+  a directory of suspended people and of removed posts. The slots alone leave one
+  wrong match for every 64 things tried, and asking about the rest runs into the
+  gateway's limit (30 requests a minute for an address). That makes copying the list
+  slow, not impossible.
+- The same answers for everyone, without signing in. An app says nothing about most
+  of what it shows, and what it does ask goes in the body, which isn't logged.
+- Suspended and shadowed accounts aren't told apart. An app leaves its own account
+  out of it. Someone who asks about themselves finds out no more than by reading this
+  relay signed out, where their posts are missing.
+- An app keeps the last answers it got. One it can't read changes nothing.
 - The kinds that stay readable for a suspended account stay so here as well.
 
 **A reported post that only another relay has** can be taken down too: the reviewer's
@@ -513,7 +522,7 @@ the queue is listed or any report is opened or acted on.
 |---|---|
 | `GET /admin/reports?status&target&cursor&limit`, `GET /admin/reports/:id` | the queue (`target`: only what is about one account and its posts), and one report |
 | `POST /admin/reports/:id/resolve` | `{ action, note?, all?, keepFiles?, event? }`: `dismiss`, `escalate`, `remove_event`, `remove_music`, `suspend_pubkey`, `shadow_pubkey`. `all` closes the other open reports on the same target the same way. `keepFiles` and `event` go with a removal (above) |
-| `GET /moderation/hidden?have`, `GET /account/standing` | for the apps (above) |
+| `GET /moderation/hidden?have`, `POST /moderation/hidden/check`, `GET /account/standing` | for the apps (above) |
 | `GET /admin/suspensions?mode&cursor&limit`, `POST /admin/suspensions/:pubkey/lift` | who is suspended or shadowed now |
 | `GET /admin/removals?cursor&limit`, `POST /admin/tombstones/:eventId/restore` | what is taken down now |
 | `GET /admin/audit-log?action&target&actor&cursor&limit` | every action on record |
@@ -549,6 +558,6 @@ Platform entries are in the same table with `space_id` NULL: `report_dismiss`,
 The relay first, then the backend: the relay owns `relay.suspended_pubkeys` and
 `relay.tombstones`, and refuses what the backend records.
 
-The gateway and the proxy pass `/moderation/hidden` and `/account/standing` on like
+The gateway and the proxy pass `/moderation/hidden`, `/moderation/hidden/check` and `/account/standing` on like
 any other route. Held files stay in the backend's blob volume (`<BLOB_DIR>/held/`),
 so they need no volume of their own, and are in every backup that includes it.

@@ -13,7 +13,7 @@ import { db } from "../../src/db/connection.js";
 import { config } from "../../src/config.js";
 import { reportService } from "../../src/services/reportService.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
-import { forgetHiddenContent } from "../../src/services/hiddenContent.js";
+import { forgetHiddenContent, slotBits, slotOf } from "../../src/services/hiddenContent.js";
 import { liftSuspension, removeEvent, restoreEvent, suspendPubkey } from "../../src/services/platformModeration.js";
 
 let server: FastifyInstance;
@@ -47,41 +47,96 @@ afterEach(() => {
 const hash = (what: string) => createHash("sha256").update(`moderation/1/${what}`).digest("hex").slice(0, 16);
 const get = (url: string, pubkey?: string) =>
   server.inject({ method: "GET", url, headers: pubkey ? { "x-auth-pubkey": pubkey } : {} });
-const hidden = async () => (await get("/moderation/hidden")).json().data;
+const table = async () => (await get("/moderation/hidden")).json().data as { version: string; bits: number; slots: number[] };
+/** As an app finds the slot of a hash. */
+const slot = (h: string, bits: number) => Number(BigInt(`0x${h}`) >> BigInt(64 - bits));
+const check = (hashes: unknown, headers = {}) =>
+  server.inject({ method: "POST", url: "/moderation/hidden/check", payload: { hashes }, headers });
+const among = async (...hashes: string[]) => (await check(hashes)).json().data.hidden;
+/** Hidden, and an app that holds it would know to ask. */
+const isHidden = async (what: string) => {
+  const { bits, slots } = await table();
+  const answer = await among(hash(what));
+  expect(slots.includes(slot(hash(what), bits))).toBe(answer.length === 1);
+  return answer.length === 1;
+};
 
 describe("GET /moderation/hidden", () => {
   it("is empty, and open to everyone, when nothing is hidden", async () => {
     const res = await get("/moderation/hidden");
     expect(res.statusCode).toBe(200);
     expect(res.headers["cache-control"]).toBe("public, max-age=30");
-    expect(res.json().data).toEqual({ version: expect.any(String), accounts: [], posts: [], addresses: [] });
+    expect(res.json().data).toEqual({ version: expect.any(String), bits: 12, slots: [] });
   });
 
-  it("lists suspended and shadowed accounts together, as hashes and not as accounts", async () => {
+  it("says which slots have something in them, and nothing else about it", async () => {
     await suspendPubkey(MARCUS.pubkey, ctx);
     await suspendPubkey(SAGE.pubkey, ctx, "shadowed");
+    const hashes = [MARCUS, SAGE].map((u) => hash(`account:${u.pubkey}`));
     const res = await get("/moderation/hidden");
-    expect(res.json().data.accounts).toEqual([hash(`account:${MARCUS.pubkey}`), hash(`account:${SAGE.pubkey}`)].sort());
-    expect(res.body).not.toContain(MARCUS.pubkey);
-    expect(res.body).not.toMatch(/shadow|suspend/);
-
-    await liftSuspension(MARCUS.pubkey, ctx.actor);
-    expect((await hidden()).accounts).toEqual([hash(`account:${SAGE.pubkey}`)]);
+    const { bits, slots } = res.json().data;
+    expect(Object.keys(res.json().data).sort()).toEqual(["bits", "slots", "version"]);
+    expect(slots).toEqual(hashes.map((h) => slot(h, bits)).sort((a, b) => a - b));
+    for (const h of hashes) expect(res.body).not.toContain(h);
   });
 
-  it("lists a post that was taken down until it is put back", async () => {
+  it("has a version that can't be worked out from a guess at the entries", async () => {
+    await suspendPubkey(MARCUS.pubkey, ctx);
+    const guess = JSON.stringify([[hash(`account:${MARCUS.pubkey}`), null]]);
+    expect((await table()).version).not.toBe(createHash("sha256").update(guess).digest("hex").slice(0, 16));
+  });
+
+  it("answers 'unchanged' to whoever has it already, and not once it changed", async () => {
+    await suspendPubkey(MARCUS.pubkey, ctx);
+    const { version } = await table();
+    expect((await get(`/moderation/hidden?have=${version}`)).json().data).toEqual({ version, unchanged: true });
+    await suspendPubkey(SAGE.pubkey, ctx);
+    expect((await get(`/moderation/hidden?have=${version}`)).json().data.slots).toHaveLength(2);
+    expect((await get("/moderation/hidden?have=NOT-A-VERSION")).statusCode).toBe(400);
+  });
+
+  it("is an error, not an empty table, when it can't be read", async () => {
+    vi.spyOn(db, "execute").mockRejectedValue(new Error("down"));
+    expect((await get("/moderation/hidden")).statusCode).toBe(500);
+    expect((await check([hash("post:x")])).statusCode).toBe(500);
+  });
+
+  it("keeps 64 slots to an entry as the list grows", () => {
+    expect([0, 1, 36, 64, 65, 20_000].map(slotBits)).toEqual([12, 12, 12, 12, 13, 21]);
+    expect(slotBits(10_000_000)).toBe(24);
+    for (const bits of [12, 17, 24]) expect(slotOf("abcdef0123456789", bits)).toBe(slot("abcdef0123456789", bits));
+  });
+});
+
+describe("POST /moderation/hidden/check", () => {
+  it("answers about what was asked, suspended and shadowed alike, without a sign-in", async () => {
+    await suspendPubkey(MARCUS.pubkey, ctx);
+    await suspendPubkey(SAGE.pubkey, ctx, "shadowed");
+    const [marcus, sage, luna] = [MARCUS, SAGE, LUNA].map((u) => hash(`account:${u.pubkey}`));
+    const res = await check([luna, sage, sage]);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(res.json().data).toEqual({ version: (await table()).version, hidden: [[sage, null]] });
+    expect(await among(marcus, sage)).toEqual([[marcus, null], [sage, null]]);
+
+    await liftSuspension(MARCUS.pubkey, ctx.actor);
+    expect(await isHidden(`account:${MARCUS.pubkey}`)).toBe(false);
+    expect(await isHidden(`account:${SAGE.pubkey}`)).toBe(true);
+  });
+
+  it("knows a post that was taken down until it is put back", async () => {
     const note = finalizeEvent({ kind: 1, created_at: 1_700_000_000, tags: [], content: "x" }, MARCUS.secretKey);
     await insertRelayEvent(note);
     await removeEvent({ eventId: note.id }, ctx);
-    expect(await hidden()).toMatchObject({ posts: [hash(`post:${note.id}`)], addresses: [], accounts: [] });
+    expect(await isHidden(`post:${note.id}`)).toBe(true);
+    expect(await isHidden(`account:${MARCUS.pubkey}`)).toBe(false);
 
     // The relay is out of reach here, so the removal stays in force…
     expect((await restoreEvent(note.id, ctx.actor)).ok).toBe(false);
-    expect((await hidden()).posts).toHaveLength(1);
+    expect(await isHidden(`post:${note.id}`)).toBe(true);
     // …and once the relay has it again it is hidden no more.
     await db.execute("UPDATE relay.tombstones SET restored_at = NOW()");
     forgetHiddenContent();
-    expect((await hidden()).posts).toEqual([]);
+    expect(await isHidden(`post:${note.id}`)).toBe(false);
   });
 
   it("gives an addressable post's address with the date up to which it is hidden", async () => {
@@ -91,21 +146,21 @@ describe("GET /moderation/hidden", () => {
     );
     await insertRelayEvent(article);
     await removeEvent({ eventId: article.id }, ctx);
-    expect((await hidden()).addresses).toEqual([[hash(`address:30023:${MARCUS.pubkey}:essay`), 1_700_000_000]]);
+    const address = hash(`address:30023:${MARCUS.pubkey}:essay`);
+    expect(await among(address)).toEqual([[address, 1_700_000_000]]);
   });
 
-  it("answers 'unchanged' to whoever has it already, and not once it changed", async () => {
+  it("takes whole hashes only, and twenty at most", async () => {
+    const h = hash("post:x");
+    for (const bad of [[], ["abc"], [h.slice(0, 8)], [`${h}0`], Array(21).fill(h), h, null]) {
+      expect((await check(bad)).statusCode).toBe(400);
+    }
+    expect((await check(Array(20).fill(h))).statusCode).toBe(200);
+  });
+
+  it("is a read: a suspended account that is signed in may ask", async () => {
     await suspendPubkey(MARCUS.pubkey, ctx);
-    const { version } = await hidden();
-    expect((await get(`/moderation/hidden?have=${version}`)).json().data).toEqual({ version, unchanged: true });
-    await suspendPubkey(SAGE.pubkey, ctx);
-    expect((await get(`/moderation/hidden?have=${version}`)).json().data.accounts).toHaveLength(2);
-    expect((await get("/moderation/hidden?have=NOT-A-VERSION")).statusCode).toBe(400);
-  });
-
-  it("is an error, not an empty list, when it can't be read", async () => {
-    vi.spyOn(db, "execute").mockRejectedValue(new Error("down"));
-    expect((await get("/moderation/hidden")).statusCode).toBe(500);
+    expect((await check([hash("post:x")], { "x-auth-pubkey": MARCUS.pubkey })).statusCode).toBe(200);
   });
 });
 
