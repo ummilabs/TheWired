@@ -33,6 +33,22 @@ describe("RichContent message layout", () => {
     expect(parseFloat(card.style.aspectRatio)).toBeCloseTo(1080 / 1920);
   });
 
+  it("draws custom emoji big only when a few of them are the whole message", () => {
+    const tags = [["emoji", "cat", A], ["emoji", "dog", B]];
+    const big = (content: string, layout: "message" | "flow" = "message") => {
+      const { container, unmount } = renderWithProviders(<RichContent content={content} emojiTags={tags} layout={layout} />);
+      const sizes = [...container.querySelectorAll("img")].map((i) => i.classList.contains("h-11"));
+      unmount();
+      return sizes;
+    };
+    expect(big(":cat: :dog:")).toEqual([true, true]);
+    expect(big(":cat::dog:")).toEqual([true, true]);
+    expect(big("hi :cat:")).toEqual([false]);
+    expect(big(":cat: :nobody:")).toEqual([false]);
+    expect(big(Array(7).fill(":cat:").join(" "))).not.toContain(true);
+    expect(big(":cat:", "flow")).toEqual([false]);
+  });
+
   it("flow layout keeps media in place", () => {
     renderWithProviders(<RichContent content={`hi ${A} there`} />);
     expect(screen.getByText(/there/)).toBeTruthy();

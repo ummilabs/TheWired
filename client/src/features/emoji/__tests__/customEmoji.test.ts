@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { addEmojiSet, emojiSlice } from "@/store/slices/emojiSlice";
 import { aggregateReactions, selectMyReactionEventIds } from "@/store/slices/reactionsSlice";
 import type { RootState } from "@/store";
-import { BUILTIN_EMOJI, SOOT_PACK_ADDRESS, emojiSrc, emojiTag, reactionEmojiTag, reactionKey } from "../customEmoji";
+import { BUILTIN_EMOJI, SOOT_PACK_ADDRESS, emojiSrc, emojiTag, reactionEmojiTag, reactionKey, textEmojiTags } from "../customEmoji";
 import { reactionEmojiUrl } from "../emojiSetParser";
 import { SOOT_PACK } from "../sootPack";
 
@@ -76,4 +76,15 @@ it("an older version of a pack never replaces the newer one", () => {
   let state = emojiSlice.reducer(undefined, pack(20, "new"));
   state = emojiSlice.reducer(state, pack(10, "old"));
   expect(state.emojiSets["30030:p:d"].title).toBe("new");
+});
+
+it("a text brings the picture of every name in it that is known, picked or typed out", () => {
+  const space = [{ emojis: [{ shortcode: "tape", url: OTHER }, { shortcode: "door", url: OTHER }] }];
+  const picked = new Map([["door", "https://elsewhere.test/picked.png"]]);
+  expect(textEmojiTags(":tape: :door: :tape: :soot_lurk: :nobody: 10:30:45", picked, space)).toEqual([
+    ["emoji", "tape", OTHER],
+    ["emoji", "door", "https://elsewhere.test/picked.png"],
+    ["emoji", "soot_lurk", LURK.url, SOOT_PACK_ADDRESS],
+  ]);
+  expect(textEmojiTags("no names here")).toEqual([]);
 });

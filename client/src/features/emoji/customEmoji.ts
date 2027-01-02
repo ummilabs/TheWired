@@ -55,6 +55,25 @@ export function emojiTag({ shortcode, url }: Pick<CustomEmoji, "shortcode" | "ur
   return builtinEmoji(shortcode, url) ? ["emoji", shortcode, url, SOOT_PACK_ADDRESS] : ["emoji", shortcode, url];
 }
 
+/** The tags for the custom emoji in a text about to be sent, one per name:
+ *  those picked, and names typed out that are `offered` here or built in. */
+export function textEmojiTags(
+  text: string,
+  picked?: ReadonlyMap<string, string>,
+  offered: readonly { emojis: readonly CustomEmoji[] }[] = [],
+): string[][] {
+  const tags = new Map<string, string[]>();
+  for (const [, shortcode] of text.matchAll(/:([a-zA-Z0-9_]+):/g)) {
+    if (tags.has(shortcode)) continue;
+    const named = (e: CustomEmoji) => e.shortcode === shortcode;
+    const url =
+      picked?.get(shortcode) ??
+      (offered.find((g) => g.emojis.some(named))?.emojis ?? BUILTIN_EMOJI).find(named)?.url;
+    if (url) tags.set(shortcode, emojiTag({ shortcode, url }));
+  }
+  return [...tags.values()];
+}
+
 /** The tag for a reaction's content, when it needs one. */
 export function reactionEmojiTag(content: string, url?: string): string[] | undefined {
   const shortcode = shortcodeOf(content);
