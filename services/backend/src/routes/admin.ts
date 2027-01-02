@@ -21,7 +21,8 @@ import { LEDGER_PAGE_MAX, listPlatformAudit, listRemovals, listSuspensions } fro
  *   GET  /admin/reports/:id
  *        → { data: { report, reporter?, target: { priorReports, distinctReporters, event?, presence?, removed?,
  *                    profile?, account?, space?, suspended?, suspensionMode? } } }
- *   POST /admin/reports/:id/resolve  { action, note?, all? } → { data: { report, closedSiblings } }
+ *   POST /admin/reports/:id/resolve  { action, note?, all?, keepFiles?, event? }
+ *        → { data: { report, closedSiblings, filesKept? } }
  *   GET  /admin/suspensions?mode=suspended|shadowed   (who is suspended or shadowed now)
  *   POST /admin/suspensions/:pubkey/lift  { note? }   (reverses suspend_pubkey / shadow_pubkey)
  *   GET  /admin/removals                              (posts taken down now)
@@ -41,11 +42,27 @@ const listQuery = z.object({
 
 const idParams = z.object({ id: z.string().regex(REPORT_ID_PATTERN) });
 
+const signedEvent = z.object({
+  id: hexId,
+  pubkey: hexId,
+  created_at: z.number().int(),
+  kind: z.number().int().min(0).max(65535),
+  tags: z.array(z.array(z.string())).max(5000),
+  content: z.string().max(200_000),
+  sig: z.string().regex(/^[0-9a-f]{128}$/),
+});
+
 const resolveBody = z.object({
   action: z.enum(REPORT_ACTIONS),
   note: z.string().max(1000).nullish(),
   /** With `dismiss`: every open report about the same account, not just this. */
   all: z.boolean().optional(),
+  /** With a removal: keep its files as evidence instead of deleting them, or
+   *  don't. Unsaid, they are kept when the post was reported over a child. */
+  keepFiles: z.boolean().optional(),
+  /** With a removal: the reported post as another relay has it, for one this
+   *  server doesn't hold. */
+  event: signedEvent.optional(),
 });
 
 const noteBody = z.object({ note: z.string().max(1000).nullish() }).default({});
@@ -90,10 +107,14 @@ export const adminRoutes: FastifyPluginAsync = async (server) => {
     const body = validate(resolveBody, request.body ?? {}, reply);
     if (!body) return;
     const note = body.note?.trim() || null;
-    const result = await reportService.resolve(params.id, body.action, admin, note, { all: body.all });
+    const result = await reportService.resolve(params.id, body.action, admin, note, {
+      all: body.all,
+      keepFiles: body.keepFiles,
+      event: body.event,
+    });
     if (!result.ok) return reply.status(result.status).send({ error: result.error, code: result.code });
     const [report] = await serializeReports([result.report]);
-    return { data: { report, closedSiblings: result.siblings } };
+    return { data: { report, closedSiblings: result.siblings, filesKept: result.detail?.filesKept } };
   });
 
   server.get("/suspensions", async (request, reply) => {

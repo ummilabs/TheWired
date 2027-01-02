@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { FastifyPluginAsync } from "fastify";
 import { validate, hexId } from "../lib/validation.js";
 import { requirePubkey } from "../lib/authz.js";
+import { suspensionService } from "../services/suspensionService.js";
 import {
   accountDeletionService,
   undecidedSpaces,
@@ -15,6 +16,8 @@ import {
  *   intent, because the gateway's replay guard fails open on a Redis error
  *   and this cannot be undone.
  * GET /account/deletion — the current status, for polling.
+ * GET /account/standing — { data: { suspended: { since, reason? } | null } }.
+ *     A shadowed account gets null like anyone.
  *
  * 200 { data: { status: "complete", requestedAt, completedAt, deleted } }
  * 202 { data: { status: "pending", requestedAt, deleted } } — a step failed;
@@ -72,6 +75,12 @@ export const accountRoutes: FastifyPluginAsync = async (server) => {
 
     const result = await accountDeletionService.request(pubkey, body.vanishEvent, body.ownedSpaces ?? null);
     return reply.status(result.status === "complete" ? 200 : 202).send({ data: result });
+  });
+
+  server.get("/standing", async (request, reply) => {
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
+    return { data: { suspended: await suspensionService.ownStanding(pubkey) } };
   });
 
   server.get("/deletion", async (request, reply) => {

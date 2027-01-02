@@ -36,7 +36,7 @@ export const moderationAuditLog = appSchema.table("moderation_audit_log", {
   id: text("id").primaryKey(),
   spaceId: text("space_id").references(() => spaces.id, { onDelete: "cascade" }),
   actorPubkey: text("actor_pubkey").notNull(),
-  action: text("action").notNull(), // SPACE_AUDIT_ACTIONS (services/auditLog.ts), or report_* / suspension_lift / event_restore
+  action: text("action").notNull(), // SPACE_AUDIT_ACTIONS (services/auditLog.ts), or report_* / suspension_lift / event_restore / held_file_drop
   targetPubkey: text("target_pubkey"),
   details: text("details"), // JSON blob with extra context (reason, roleId, channelId, etc.)
   createdAt: timestamp("created_at").defaultNow(),

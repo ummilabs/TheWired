@@ -222,6 +222,10 @@ then served), `enforce`. Scope rows are recorded in every mode.
   reported event). Music routes refuse denylisted shas too (451). The removal and
   `storeBlob` take turns as above, so an upload of the same bytes at that moment
   goes with them or is refused.
+  Over a child's safety, or when the admin asks for it, the files aren't deleted:
+  they move to `<BLOB_DIR>/held/`, which nothing serves
+  ([MODERATION.md](./MODERATION.md) §Reports about a child). A backup or a copy of
+  the blob folder takes them along.
 - **Admins** pass the read gate, so reported space media can be reviewed.
 - **Not yet**: deleting a chat message (kind 5 / NIP-29 9005) doesn't delete
   its blob. The blob stays members-only. GC is a follow-up.

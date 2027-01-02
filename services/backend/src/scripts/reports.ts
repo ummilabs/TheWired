@@ -13,6 +13,8 @@
  *   pnpm reports triage [--apply]             (close the open reports that today's rules would not keep: foreign
  *                                              ones — outside reporter, outside target, no post of theirs here —
  *                                              and ones about an account suspended since)
+ *   pnpm reports held                         (files kept as evidence when a post was taken down, and where they are)
+ *   pnpm reports held-drop <sha256>           (deletes such a file for good)
  * Production (inside the backend container):
  *   node dist/scripts/reports.js <command> …
  *
@@ -21,7 +23,9 @@
  */
 import { config } from "../config.js";
 import { REPORT_ACTIONS, reportService, serializeReports, type ReportAction } from "../services/reportService.js";
-import { liftSuspension, restoreEvent, suspendPubkey } from "../services/platformModeration.js";
+import { removeUnclaimed } from "../services/blobStore.js";
+import { dropHeld, listHeld } from "../services/heldFiles.js";
+import { liftSuspension, logPlatformAudit, restoreEvent, suspendPubkey } from "../services/platformModeration.js";
 import { voiceModeration } from "../services/voiceModeration.js";
 
 const USAGE = `usage:
@@ -32,6 +36,8 @@ const USAGE = `usage:
   reports shadow <pubkey> [note…]
   reports lift <pubkey> [note…]
   reports restore <eventId> [note…]
+  reports held                   (files kept as evidence)
+  reports held-drop <sha256>     (delete one for good)
   reports triage [--apply]       (open relay-sourced reports: list the foreign and already-answered ones; --apply closes them)`;
 
 const HEX_PUBKEY = /^[0-9a-f]{64}$/;
@@ -119,6 +125,28 @@ async function main(): Promise<void> {
           `${result.answered.length} about a suspended account` +
           (apply ? `, ${result.closed} closed` : " (dry run; pass --apply to close them)"),
       );
+      return;
+    }
+    case "held": {
+      const held = await listHeld();
+      for (const f of held) {
+        console.log(`${f.sha256}  ${f.heldAt.toISOString().slice(0, 16)}  ${f.type ?? "?"}  ${f.size ?? "?"} bytes`);
+        console.log(`  event ${f.eventId}  account ${f.pubkey}  report ${f.reportId ?? "-"}  by ${f.heldBy}`);
+        console.log(`  ${f.path ?? "not on this server any more"}`);
+      }
+      console.log(`${held.length} file(s) kept`);
+      return;
+    }
+    case "held-drop": {
+      const sha = args[0];
+      if (!sha || !HEX_PUBKEY.test(sha)) throw new Error(USAGE);
+      const dropped = await dropHeld(sha);
+      // One that could not be moved is still in the blob folder.
+      if (dropped) {
+        await removeUnclaimed(sha);
+        await logPlatformAudit(actor, "held_file_drop", null, { sha256: sha });
+      }
+      console.log(dropped ? "deleted" : "no such file is kept");
       return;
     }
     default:

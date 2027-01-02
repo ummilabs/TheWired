@@ -22,7 +22,7 @@ There are two separate layers:
 | **Ban** | space | use the rest of the platform | read, post, join, or be in voice | when lifted |
 | **Remove a post / release** | platform | everything else | publish that event again | when restored |
 | **Shadow** | platform | post as usual, and are not told | reach anyone: only they see what they post | when lifted |
-| **Suspend** | platform | read, delete their own content, report, delete the account | post, message, join or create spaces, upload, call | when lifted |
+| **Suspend** | platform | read, delete their own content, report, delete the account | post, message, join or create spaces, upload, call; and nobody else sees what they posted before | when lifted |
 
 A "soft ban" is one of these, depending on what is wanted: a **mute** (quiet, but
 still in), a **kick** (out, free to return), a **timed ban** (out for a while), or
@@ -321,10 +321,24 @@ says nothing.
 | | Suspended | Shadowed |
 |---|---|---|
 | Relay writes | refused, except deletions (5) and vanish (62) | accepted with a normal OK, served only to the author, except a moderator's delete (9005) |
+| What they posted before | served only to the author, except what others need: see below | served only to the author |
 | Direct messages | refused | answered OK and dropped; their own copy is kept |
 | API writes | 403 `ACCOUNT_SUSPENDED` (`middleware/suspendedWriteGuard.ts`); every read and DELETE stays open, and so do reports, push and notification settings | accepted |
 | API results, search, profiles | hidden | hidden |
 | Voice rooms and calls | taken out, no new token | untouched |
+
+What a suspended account posted stays stored and is back for everyone when the
+suspension is lifted. Some of it stays readable meanwhile, because other people
+depend on it (`hidden_by_suspension` in `nostr/moderation_gate.rs`): its deletions,
+the keys it gave others to an encrypted space (4291), what it decided as a
+moderator (9000 to 9022), and where it gets its mail (10002, 10050).
+
+**What a suspended account is told.** The relay refuses with `blocked: this account
+is suspended on this relay`, the API with 403 `ACCOUNT_SUSPENDED`, and
+`GET /account/standing` answers `{ suspended: { since, reason? } }`. The reason is
+the one the report gave, never the admin's note, who reported or who decided. It is
+left out for `child_safety` and `illegal`, where it could warn someone the police
+should hear of first. A shadowed account gets `{ suspended: null }`, like everyone.
 
 A shadow is only worth something while it isn't noticed, which is why it leaves
 voice and the API alone. It covers what someone writes, not the spaces they look
@@ -335,11 +349,43 @@ An account in `ADMIN_PUBKEYS` can't be suspended or shadowed (409
 `TARGET_IS_ADMIN`). Acting on an account closes every other open report about it
 or its posts.
 
+### What apps show from other relays
+
+An app also reads relays this server doesn't run, where copies of a removed post
+and everything of a suspended account stay up. `GET /moderation/hidden` says what to
+leave out, wherever it came from:
+
+```
+{ version, accounts: [hash], posts: [hash], addresses: [[hash, until]] }
+{ version, unchanged: true }        with ?have=<version> while it is still that one
+```
+
+A hash is the first 16 hex digits of the SHA-256 of `moderation/1/account:<pubkey>`,
+`moderation/1/post:<event id>` or `moderation/1/address:<kind>:<pubkey>:<d>`. The
+version at an address is hidden when it is dated `until` or earlier: a release its
+author publishes anew is not.
+
+- The same answer for everyone, without signing in, so nobody has to say what they
+  are looking at.
+- Hashes, so that it isn't a directory of suspended people or of illegal posts. An
+  app can only compare it with something it already has.
+- Suspended and shadowed accounts are one list, without saying which is which. An
+  app leaves its own account out of it. Someone who looks for their own hash finds
+  out no more than by reading this relay signed out, where their posts are missing.
+- An app keeps the last list it got. An answer that isn't a list changes nothing.
+- The kinds that stay readable for a suspended account stay so here as well.
+
+**A reported post that only another relay has** can be taken down too: the reviewer's
+app sends the event along (`event` in the resolve call). Its signature says whose it
+is, and it has to be the one the report names (400 `EVENT_MISMATCH`). Its id is then
+refused here and hidden in the apps. A copy this server holds always comes first.
+
 ### Take down and put back
 
 A takedown deletes the event, refuses its id from then on (`relay.tombstones`) and
 keeps a copy of the event. The files its author uploaded here with it are deleted
-and refused for good, and removed music loses its audio. Someone may be sending the
+and refused for good, and removed music loses its audio, unless they are
+[kept as evidence](#reports-about-a-child). Someone may be sending the
 event again at that very moment: the relay and the backend take turns on one lock per
 event (`event_lock_key` in `db/event_store.rs`), so the copy is either there for the
 delete or refused. A moderator's delete works the same way.
@@ -349,6 +395,32 @@ of its author since: muted, banned from the space, no longer in it, suspended. T
 holds for this one id, for a minute after the restore (`put_back` in
 `nostr/moderation_gate.rs`), and never past a deletion. Nobody is pushed about it a
 second time.
+
+### Reports about a child
+
+`child_safety` is the one reason that can't wait:
+
+- It comes first in the open queue, whenever it was sent.
+- The push says "urgent report" and isn't replaced by the next ordinary one; the
+  webhook says URGENT and has a limit of its own.
+- A reporter's other open reports don't count against it
+  (`REPORTS_MAX_OPEN_PER_REPORTER` applies to these by themselves).
+- Someone who reported the same thing for another reason before raises that report.
+
+**Its files are kept, not deleted**, when the post is taken down: also when only
+another report of the same post gave this reason, or when the admin asks for it
+(`keepFiles`). They stop being served and are refused if uploaded again, like any
+file that is taken down, and move to `<BLOB_DIR>/held/<sha256>`, which nothing
+serves, not even to an admin (`services/heldFiles.ts`, `app.held_files`).
+
+`pnpm reports held` lists them with the account, the post, the report and the path.
+Nothing deletes them by itself, not even the deletion of the account: what has to be
+reported to whom, and for how long they have to be kept, is the law's to say where
+the server is run. `pnpm reports held-drop <sha256>` deletes one and is recorded.
+
+Only a takedown keeps anything. Files the author or a moderator deletes before that
+are gone, and a suspension leaves them up to the author: take the post down first,
+then suspend.
 
 ### Reports
 
@@ -440,7 +512,8 @@ the queue is listed or any report is opened or acted on.
 | Route | |
 |---|---|
 | `GET /admin/reports?status&target&cursor&limit`, `GET /admin/reports/:id` | the queue (`target`: only what is about one account and its posts), and one report |
-| `POST /admin/reports/:id/resolve` | `{ action, note?, all? }`: `dismiss`, `escalate`, `remove_event`, `remove_music`, `suspend_pubkey`, `shadow_pubkey`. `all` closes the other open reports on the same target the same way |
+| `POST /admin/reports/:id/resolve` | `{ action, note?, all?, keepFiles?, event? }`: `dismiss`, `escalate`, `remove_event`, `remove_music`, `suspend_pubkey`, `shadow_pubkey`. `all` closes the other open reports on the same target the same way. `keepFiles` and `event` go with a removal (above) |
+| `GET /moderation/hidden?have`, `GET /account/standing` | for the apps (above) |
 | `GET /admin/suspensions?mode&cursor&limit`, `POST /admin/suspensions/:pubkey/lift` | who is suspended or shadowed now |
 | `GET /admin/removals?cursor&limit`, `POST /admin/tombstones/:eventId/restore` | what is taken down now |
 | `GET /admin/audit-log?action&target&actor&cursor&limit` | every action on record |
@@ -453,7 +526,7 @@ seconds; only a backend that has never read it lets everyone through.
 Platform entries are in the same table with `space_id` NULL: `report_dismiss`,
 `report_escalate`, `report_remove_event`, `report_remove_music`,
 `report_suspend_pubkey`, `report_shadow_pubkey`, `report_foreign`,
-`report_already_suspended`, `suspension_lift`, `event_restore`.
+`report_already_suspended`, `suspension_lift`, `event_restore`, `held_file_drop`.
 
 ## What this can't do
 
@@ -462,17 +535,20 @@ Platform entries are in the same table with `space_id` NULL: `report_dismiss`,
   over a connection it doesn't sign in on, or through other relays. Blocking is
   what protects the recipient.
 - **Other relays.** Nothing here removes a post from a relay this server doesn't
-  run.
+  run. Apps that ask for [what is hidden](#what-apps-show-from-other-relays) leave
+  it out; other Nostr apps go on showing it.
 - **Public posts of someone muted.** A space's notes, media and music channels also
   show what its members post publicly, outside the space. A mute stops what is
   posted in the space, not that.
 - **What someone already has.** A banned member keeps the messages their app
   stored. In an encrypted space, the key is changed when someone is removed
   ([E2EE_SPACES.md](./E2EE_SPACES.md)).
-- **Old posts of a suspended account** stay readable on the relay; the API and
-  search hide them.
 
 ## Deploying a change here
 
 The relay first, then the backend: the relay owns `relay.suspended_pubkeys` and
 `relay.tombstones`, and refuses what the backend records.
+
+The gateway and the proxy pass `/moderation/hidden` and `/account/standing` on like
+any other route. Held files stay in the backend's blob volume (`<BLOB_DIR>/held/`),
+so they need no volume of their own, and are in every backup that includes it.
