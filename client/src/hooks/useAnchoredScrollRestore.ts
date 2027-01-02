@@ -198,6 +198,9 @@ export function useAnchoredScrollRestore({
     const el = nodeRef.current;
     if (!el || !activeRef.current) return;
     restoredKeyRef.current = keyRef.current;
+    // Another list now: the one before it may still be on its way to its place.
+    cancelRepin();
+    restoringRef.current = false;
 
     const saved = readRef.current();
     // No remembered position (first visit / unvisited tab) → start at the top
@@ -208,7 +211,6 @@ export function useAnchoredScrollRestore({
     }
 
     restoringRef.current = true;
-    cancelRepin();
     // A virtualized list keeps the reader's place on its own while idle; tell
     // it this scrolling is ours, so it does not put the old position back. The
     // mark is renewed every frame of the loop below and lapses soon after it.

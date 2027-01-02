@@ -288,6 +288,27 @@ describe("useAnchoredScrollRestore with a virtualized list", () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
+  it("another list while it is on its way: that one starts at its top and stays there", () => {
+    const container = makeContainer();
+    const places: Record<string, SavedScrollPosition | undefined> = { old: { scrollTop: 9000, anchorId: "shared", anchorOffset: 30 } };
+    const ask = vi.fn(() => true);
+    const hook = renderHook(
+      ({ key }: { key: string }) =>
+        useAnchoredScrollRestore({ key, read: () => places[key], write: () => {}, cardAttr: ATTR, scrollToAnchor: ask }),
+      { initialProps: { key: "old" } },
+    );
+    act(() => hook.result.current.containerRef(container));
+    runFrames(2);
+    hook.rerender({ key: "new" });
+    expect(container.scrollTop).toBe(0);
+    ask.mockClear();
+    // The note they were reading is in the new list too.
+    addCard(container, "shared", 4200);
+    runFrames(5);
+    expect(container.scrollTop).toBe(0);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it("keeps re-pinning after StrictMode's mount-time effect replay", () => {
     // React (development) runs the unmount cleanup once right after mount,
     // which cancelled the loop started when the container attached during

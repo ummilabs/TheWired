@@ -20,7 +20,9 @@ import { parseQuoteRef } from "./noteParser";
 import { useMutedBy } from "../../hooks/useMutedBy";
 import { FRIENDS_FEED_ID } from "../friends/friendsFeedConstants";
 import { FeedPlaceholder } from "../friends/FeedPlaceholder";
+import { FeedOrderPicker } from "../friends/FeedOrderPicker";
 import { FeedSourcePicker } from "../friends/FeedSourcePicker";
+import { RankedListNotice } from "../friends/RankedListNotice";
 import { NewPostsButton } from "../friends/NewPostsButton";
 import { QuotedNote } from "./notes/QuotedNote";
 import { NoteFooter } from "./notes/NoteFooter";
@@ -219,8 +221,9 @@ export function NotesFeed() {
     isFriendsFeed ? selectFriendsFeedNoteIds : selectSpaceRootNoteIds,
   );
   const { key: feedKey, meta, refresh, loadMore } = useFeedPagination("notes");
-  // Each source of the Feed is a list of its own, with its own place.
-  const listId = isFriendsFeed ? feedKey : activeChannelId;
+  // Each source and order of the Feed is a list of its own, with its own place.
+  // A new list in the place of an old one starts at its top.
+  const listId = !isFriendsFeed ? activeChannelId : meta.list ? `${feedKey}#${meta.list.no}` : feedKey;
   const { scrollPaddingClass } = usePlaybackBarSpacing();
 
   // A space's feed has no content of its own: it shows the public notes of its
@@ -331,8 +334,14 @@ export function NotesFeed() {
         onRefresh={refresh}
         rightSlot={isFriendsFeed ? <FeedPrefsButton channelType="notes" /> : undefined}
       >
-        {isFriendsFeed && <FeedSourcePicker />}
+        {isFriendsFeed && (
+          <>
+            <FeedSourcePicker />
+            <FeedOrderPicker />
+          </>
+        )}
       </FeedToolbar>
+      {isFriendsFeed && <RankedListNotice list={meta.list} />}
       {isFriendsFeed && <NewPostsButton channelType="notes" feedKey={feedKey} scroller={scrollEl} />}
       <div ref={attachScroller} className={`flex-1 overflow-y-auto p-5 ${scrollPaddingClass}`}>
         {/* One composer for the Feed and for spaces, so a draft survives

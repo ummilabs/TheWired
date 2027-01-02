@@ -3,6 +3,7 @@ import { selectFeedSource } from "@/store/slices/feedPrefsSlice";
 import type { FeedMeta } from "@/store/slices/feedSlice";
 import { EmptyState } from "@/features/discover/components/EmptyState";
 import { LoadMoreButton } from "@/features/spaces/LoadMoreButton";
+import { shownFeedOrder } from "./feedOrders";
 import type { FeedSourceId } from "./feedSources";
 
 type FeedChannel = "notes" | "media" | "articles";
@@ -33,6 +34,7 @@ interface FeedPlaceholderProps {
  *  reach, or empty. */
 export function FeedPlaceholder({ channelType, meta, onRefresh, onLoadMore }: FeedPlaceholderProps) {
   const source = useAppSelector(selectFeedSource);
+  const isRanked = useAppSelector((s) => shownFeedOrder(s, channelType) !== "live");
 
   if (meta.isRefreshing) return <FeedSkeleton channelType={channelType} />;
 
@@ -41,7 +43,13 @@ export function FeedPlaceholder({ channelType, meta, onRefresh, onLoadMore }: Fe
     return (
       <div role="alert">
         <EmptyState
-          title={source === "wired" ? "Couldn't reach The Wired's relay" : "Couldn't reach your relays"}
+          title={
+            isRanked
+              ? "Couldn't reach the server"
+              : source === "wired"
+                ? "Couldn't reach The Wired's relay"
+                : "Couldn't reach your relays"
+          }
           message="Check your connection and try again."
           action={{ label: "Retry", onClick: onRefresh }}
         />
@@ -53,11 +61,13 @@ export function FeedPlaceholder({ channelType, meta, onRefresh, onLoadMore }: Fe
   if (meta.hasMore) {
     return (
       <div>
-        <EmptyState title={`None of the newest ${channelType} show here`} message="There may be some further down." />
+        <EmptyState title={`None of the ${isRanked ? "first" : "newest"} ${channelType} show here`} message="There may be some further down." />
         <LoadMoreButton isLoading={meta.isLoadingMore} hasMore onLoadMore={onLoadMore} error={meta.loadMoreError} />
       </div>
     );
   }
+
+  if (isRanked) return <EmptyState title="No notes in this list" message="Choose another order, or come back later." />;
 
   const { title, message } = EMPTY[source];
   return <EmptyState title={title(channelType)} message={message} />;

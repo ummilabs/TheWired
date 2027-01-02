@@ -1,5 +1,6 @@
 import { createSelector, createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import type { RootState } from "../index";
+import { DEFAULT_FEED_ORDER, type FeedOrderId } from "../../features/friends/feedOrders";
 import { DEFAULT_FEED_SOURCE, type FeedSourceId } from "../../features/friends/feedSources";
 
 /**
@@ -11,6 +12,8 @@ import { DEFAULT_FEED_SOURCE, type FeedSourceId } from "../../features/friends/f
 
 export interface FeedPrefs {
   source: FeedSourceId;
+  /** As chosen. What is shown can differ: see shownFeedOrder. */
+  order: FeedOrderId;
   showReplies: boolean;
   showReposts: boolean;
   hiddenPubkeys: string[];
@@ -18,6 +21,7 @@ export interface FeedPrefs {
 
 const initialState: FeedPrefs = {
   source: DEFAULT_FEED_SOURCE,
+  order: DEFAULT_FEED_ORDER,
   showReplies: false,
   showReposts: false,
   hiddenPubkeys: [],
@@ -33,6 +37,9 @@ export const feedPrefsSlice = createSlice({
     },
     setFeedSource(state, action: PayloadAction<FeedSourceId>) {
       state.source = action.payload;
+    },
+    setFeedOrder(state, action: PayloadAction<FeedOrderId>) {
+      state.order = action.payload;
     },
     setShowReplies(state, action: PayloadAction<boolean>) {
       state.showReplies = action.payload;
@@ -56,6 +63,7 @@ export const feedPrefsSlice = createSlice({
 export const {
   setFeedPrefs,
   setFeedSource,
+  setFeedOrder,
   setShowReplies,
   setShowReposts,
   hideAccount,

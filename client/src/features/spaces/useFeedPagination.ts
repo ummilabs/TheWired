@@ -3,7 +3,9 @@ import { useAppSelector } from "../../store/hooks";
 import { enterFriendsFeed, switchSpaceChannel } from "../../lib/nostr/groupSubscriptions";
 import { loadMoreOf } from "../../lib/nostr/feedPager";
 import { selectActiveChannelType, selectActiveSpace, selectFeedKey } from "./spaceSelectors";
+import { shownFeedOrder } from "../friends/feedOrders";
 import { FRIENDS_FEED_ID } from "../friends/friendsFeedConstants";
+import { loadMoreRanked } from "../friends/rankedFeed";
 import type { FeedMeta } from "../../store/slices/feedSlice";
 
 const NOT_OPEN: FeedMeta = {
@@ -25,6 +27,7 @@ export function useFeedPagination(channelType: string, channelId?: string) {
   const isFriendsFeed = activeSpaceId === FRIENDS_FEED_ID;
   const key = useAppSelector(selectFeedKey(channelType));
   const meta = useAppSelector((s) => s.feed.meta[key]);
+  const isRanked = useAppSelector((s) => isFriendsFeed && shownFeedOrder(s, channelType) !== "live");
   const follows = useAppSelector((s) => s.identity.followList.length);
   const onScreen = useAppSelector((s) => selectActiveChannelType(s) === channelType);
 
@@ -41,7 +44,7 @@ export function useFeedPagination(channelType: string, channelId?: string) {
     if (onScreen && !isOpen) refresh();
   }, [onScreen, isOpen, refresh, follows, key]);
 
-  const loadMore = useCallback(() => void loadMoreOf(key), [key]);
+  const loadMore = useCallback(() => void (isRanked ? loadMoreRanked(key) : loadMoreOf(key)), [isRanked, key]);
 
   return { key, meta: meta ?? NOT_OPEN, refresh, loadMore };
 }

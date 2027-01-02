@@ -4,6 +4,7 @@ import { stableArray } from "../../store/eventSelectors";
 import { mutedBy, selectMuteRules, type MuteRules } from "../../lib/content/muted";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { articleTime } from "../longform/articleTime";
+import { shownFeedOrder } from "../friends/feedOrders";
 import { FRIENDS_FEED_ID, friendsFeedKey } from "../friends/friendsFeedConstants";
 import type { Space, SpaceChannel, SpaceChannelType } from "../../types/space";
 
@@ -40,10 +41,10 @@ const selectSpaceFeedIds = (state: RootState, contextId: string) =>
   state.events.spaceFeeds[contextId] ?? [];
 
 /** The key under which the active space's feed of this type is kept. In the
- *  Friends Feed each source has its own. */
+ *  Friends Feed each source has its own, and each order. */
 export const selectFeedKey = (channelType: string) => (state: RootState): string =>
   state.spaces.activeSpaceId === FRIENDS_FEED_ID
-    ? friendsFeedKey(channelType, state.feedPrefs.source)
+    ? friendsFeedKey(channelType, state.feedPrefs.source, shownFeedOrder(state, channelType))
     : `${state.spaces.activeSpaceId}:${channelType}`;
 
 /** Where the list of a feed ends while there is more to load (see FeedMeta).
@@ -115,19 +116,25 @@ export const selectSpaceFeedEvents = createSelector(
  */
 export const withoutMuted = (events: NostrEvent[], rules: MuteRules) => events.filter((e) => !mutedBy(e, rules));
 
+/** The notes on screen come in an order that the server made. */
+const selectNotesAreRanked = (state: RootState) =>
+  state.spaces.activeSpaceId === FRIENDS_FEED_ID && shownFeedOrder(state, "notes") !== "live";
+
 const selectAllSpaceNotes = createSelector(
-  [selectActiveSpaceId, selectFeedKey("notes"), selectSpaceFeeds, selectEntities, selectActiveFeedAuthors, selectLoadedTo("notes")],
-  (activeSpaceId, key, spaceFeeds, entities, authors, loadedTo) => {
+  [selectActiveSpaceId, selectFeedKey("notes"), selectSpaceFeeds, selectEntities, selectActiveFeedAuthors, selectLoadedTo("notes"), selectNotesAreRanked],
+  (activeSpaceId, key, spaceFeeds, entities, authors, loadedTo, ranked) => {
     if (!activeSpaceId) return [];
     const ids = spaceFeeds[key] ?? [];
-    return eventsBy(ids, entities, authors)
+    const notes = eventsBy(ids, entities, authors);
+    if (ranked) return notes;
+    return notes
       .filter((e) => e.created_at >= loadedTo)
       .sort((a, b) => b.created_at - a.created_at);
   },
   stableArray,
 );
 
-/** Memoized: notes for active space, sorted desc */
+/** Memoized: notes for active space, sorted desc, or as the server ranked them */
 export const selectSpaceNotes = createSelector([selectAllSpaceNotes, selectMuteRules], withoutMuted, stableArray);
 
 /** True when a kind:1 note is a thread root (not a reply). A root note has no

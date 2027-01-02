@@ -252,6 +252,10 @@ export const eventsSlice = createSlice({
     ) {
       addToFeeds(state, state.spaceFeeds, [[action.payload.contextId, action.payload.eventId]]);
     },
+    /** The whole of a list whose order was made elsewhere. */
+    setSpaceFeed(state, action: PayloadAction<{ contextId: string; eventIds: string[] }>) {
+      state.spaceFeeds[action.payload.contextId] = action.payload.eventIds;
+    },
     clearSpaceFeed(state, action: PayloadAction<string>) {
       delete state.spaceFeeds[action.payload];
     },
@@ -492,6 +496,7 @@ export const {
   indexLiveStream,
   indexNote,
   indexSpaceFeed,
+  setSpaceFeed,
   clearSpaceFeed,
   removeEventFromAllSpaceFeeds,
   indexMusicTrack,

@@ -5,6 +5,7 @@ import {
   isValidElement,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -28,6 +29,8 @@ interface PopoverMenuProps {
   align?: "start" | "end";
   /** Accessible name for the popup (e.g. "Message actions"). */
   label?: string;
+  /** A line under the items about all of them. */
+  hint?: string;
 }
 
 /** True inside a PopoverMenu that is a real menu (items and separators only). */
@@ -53,8 +56,9 @@ function isItemsOnly(children: ReactNode): boolean {
   return walk(children) && items > 0;
 }
 
-export function PopoverMenu({ open, onClose, children, position = "above", anchorRef, align = "end", label }: PopoverMenuProps) {
+export function PopoverMenu({ open, onClose, children, position = "above", anchorRef, align = "end", label, hint }: PopoverMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const hintId = useId();
   const [coords, setCoords] = useState<React.CSSProperties>({});
   const usePortal = !!anchorRef;
   const isMenu = isItemsOnly(children);
@@ -170,6 +174,7 @@ export function PopoverMenu({ open, onClose, children, position = "above", ancho
       ref={ref}
       role={isMenu ? "menu" : undefined}
       aria-label={label}
+      aria-describedby={hint ? hintId : undefined}
       tabIndex={-1}
       // The popup stays mounted while closed (it fades out). `inert` keeps its
       // controls out of the tab order and the accessibility tree meanwhile;
@@ -187,6 +192,12 @@ export function PopoverMenu({ open, onClose, children, position = "above", ancho
       style={usePortal ? coords : undefined}
     >
       <MenuRoleContext.Provider value={isMenu}>{children}</MenuRoleContext.Provider>
+      {/* Read as the popup's description: a menu may hold nothing but items. */}
+      {hint && (
+        <p id={hintId} aria-hidden className="mt-1.5 w-0 min-w-full border-t border-border px-4 pb-1 pt-2 text-xs text-muted">
+          {hint}
+        </p>
+      )}
     </div>
   );
 

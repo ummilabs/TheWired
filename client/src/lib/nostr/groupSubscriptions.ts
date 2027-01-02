@@ -244,6 +244,7 @@ export function stopAllBgChatSubs(): void {
   spaceLayoutSubs.clear();
   clientSpaceMetaSubs.clear();
   forgetFeeds();
+  forgetRankedFeeds();
 }
 
 // On reconnect, RelayConnection.resubscribe() re-sends the bg sub's original
@@ -562,6 +563,8 @@ export function leaveAnySpace(spaceId: string): void {
 
 import { FRIENDS_FEED_ID, friendsFeedKey, getFriendsFeedKinds } from "../../features/friends/friendsFeedConstants";
 import { feedSource } from "../../features/friends/feedSources";
+import { feedOrder, shownFeedOrder } from "../../features/friends/feedOrders";
+import { checkRankedFeeds, forgetRankedFeeds, openRankedFeed, stopRankedFeed } from "../../features/friends/rankedFeed";
 import { APP_RELAY } from "./constants";
 import { hasEmbedUrls, hasMediaUrls } from "../media/mediaUrlParser";
 
@@ -594,13 +597,32 @@ function belongsInOpenFeed(channelType: string): (post: NostrEvent) => boolean {
  * (feedSources.ts). Whatever the Feed had open is closed first, another source
  * too. What is new since the last time waits in a feed that takes posts from
  * anyone, unless the person asks for a `refresh`.
+ *
+ * In an order that the server makes, no relay is asked. Whether it has any is
+ * found out on the way (features/friends/rankedFeed.ts), and the Feed is opened
+ * again if that changes what it shows.
  */
-export function enterFriendsFeed(channelType: string, { refresh }: { refresh?: boolean } = {}): void {
+export function enterFriendsFeed(channelType: string, opts: { refresh?: boolean } = {}): void {
+  openFriendsFeed(channelType, { ...opts, check: true });
+}
+
+function openFriendsFeed(channelType: string, { refresh, check }: { refresh?: boolean; check: boolean }): void {
   closeSpaceChannelSubs(FRIENDS_FEED_ID + ":");
+  stopRankedFeed();
 
   const { identity, feedPrefs } = store.getState();
   const route = getSpaceChannelRoute(channelType);
   if (!route) return;
+
+  // The server has just answered, so it is not asked again.
+  const reopen = () => openFriendsFeed(channelType, { check: false });
+  const { id: order, query } = feedOrder(shownFeedOrder(store.getState(), channelType));
+  if (query) {
+    void openRankedFeed(friendsFeedKey(channelType, feedPrefs.source, order), { id: order, query }, !!refresh, reopen);
+    return;
+  }
+  if (check && channelType === "notes" && feedPrefs.source === "everything") void checkRankedFeeds(reopen);
+
   const kinds = getFriendsFeedKinds(channelType, feedPrefs.showReposts) ?? route.kinds;
   const source = feedSource(feedPrefs.source);
   const key = friendsFeedKey(channelType, source.id);
@@ -629,4 +651,5 @@ export function switchFriendsFeedChannel(channelType: string): void {
 /** Leave the Friends Feed: close all subscriptions */
 export function leaveFriendsFeed(): void {
   closeSpaceChannelSubs(FRIENDS_FEED_ID + ":");
+  stopRankedFeed();
 }

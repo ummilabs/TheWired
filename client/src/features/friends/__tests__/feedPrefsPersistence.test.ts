@@ -10,8 +10,8 @@ import { loadFeedPrefs, saveFeedPrefs } from "../feedPrefsPersistence";
 
 describe("the remembered feed source", () => {
   it("comes back as it was saved", async () => {
-    await saveFeedPrefs({ source: "everything", showReplies: true, showReposts: false, hiddenPubkeys: [] });
-    expect(await loadFeedPrefs()).toMatchObject({ source: "everything", showReplies: true });
+    await saveFeedPrefs({ source: "everything", order: "top-7d", showReplies: true, showReposts: false, hiddenPubkeys: [] });
+    expect(await loadFeedPrefs()).toMatchObject({ source: "everything", order: "top-7d", showReplies: true });
   });
 
   it("is the default for prefs saved before there was a choice, or naming a source we do not have", async () => {
@@ -19,5 +19,12 @@ describe("the remembered feed source", () => {
     expect(await loadFeedPrefs()).toMatchObject({ source: "following", showReplies: true });
     db.stored = { source: "ranked", hiddenPubkeys: ["x"] };
     expect(await loadFeedPrefs()).toMatchObject({ source: "following", hiddenPubkeys: ["x"] });
+  });
+
+  it("has its order, newest first for prefs without one or with one we do not have", async () => {
+    db.stored = { source: "everything" };
+    expect(await loadFeedPrefs()).toMatchObject({ source: "everything", order: "live" });
+    db.stored = { source: "everything", order: "top-1y" };
+    expect(await loadFeedPrefs()).toMatchObject({ source: "everything", order: "live" });
   });
 });

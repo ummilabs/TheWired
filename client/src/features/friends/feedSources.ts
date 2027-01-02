@@ -1,7 +1,7 @@
 /**
  * Where the Feed's posts come from. A source says whose posts are asked for and
  * which relays are asked, and nothing else: in which order they are shown is a
- * separate question, and no source may answer it.
+ * separate question, and no source may answer it (feedOrders.ts).
  *
  * A post says nothing about the app it was written in. So there is no source
  * for "posts made in this app": `wired` is what The Wired's own relay holds.
@@ -37,7 +37,7 @@ export const FEED_SOURCES: readonly FeedSource[] = [
   {
     id: "everything",
     label: "Everything",
-    description: "Everyone on all your relays. Nobody filters it",
+    description: "Everyone on all your relays",
     authors: "anyone",
     relays: "own",
   },
